@@ -5,6 +5,12 @@ name: Publish images
 # CI-profile packaging checks without registry access; this workflow alone
 # builds the release-profile aggregate and performs the privileged registry
 # side effects.
+#
+# For a repo-wide Actions event policy, allow only pull_request, push, and
+# workflow_dispatch. Evaluate a new policy in a test repo first: a custom
+# policy can replace GitHub's default pull_request_target protection even
+# in Evaluate mode.
+# https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution
 on:
   push:
     branches:
