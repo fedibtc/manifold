@@ -188,6 +188,7 @@ async fn transfer_recovery_preserves_callback_choice_and_matching_fi_retry_resto
                 plan: document.plan.clone(),
                 federation_size: document.federation_size,
                 payment: None,
+                seat_grant: None,
             },
         )
         .await;
@@ -475,6 +476,48 @@ async fn a_recovered_backup_rebuilds_the_fleet() {
 
     // The money came back with them.
     assert!(db.payment(&formed.seat_id).await.unwrap().is_some());
+}
+
+/// SPEC-seat-grant: a restore is a new install, so no grant issued before it
+/// redeems after it. The restored install draws its own installation, starts
+/// with an empty list of issued grants, and still shows which grant a
+/// restored seat came from.
+#[tokio::test]
+async fn a_restore_is_a_new_seat_grant_installation() {
+    use fedi_decentralized_service_manifold_guardian::{SeatGrantLabel, SeatGrantNonce};
+
+    let identity = test_identity();
+    let mut granted = SeatBackupDocument::new(
+        &SeatFacts {
+            plan: Plan::InfiniteBestEffort { price_msats: 0 },
+            ..facts(1)
+        },
+        None,
+        None,
+        None,
+    );
+    granted.seat_grant = Some(crate::facts::SeatGrantRedemption {
+        grant_nonce: SeatGrantNonce::from_bytes([0x3c; 32]),
+        label: Some(SeatGrantLabel::new("Cedar family").unwrap()),
+    });
+    let recovered = recovered(vec![granted.clone()], Vec::new());
+
+    let original = TempDir::new().unwrap();
+    let original = test_db(&original).await;
+    let temp = TempDir::new().unwrap();
+    let process = process(&temp);
+    let db = test_db(&temp).await;
+    install(&db, &process, &identity, &recovered).await.unwrap();
+
+    assert_ne!(
+        db.seat_grant_installation().await.unwrap(),
+        original.seat_grant_installation().await.unwrap()
+    );
+    assert_eq!(
+        db.seat_grant_redemption(&granted.seat_id).await.unwrap(),
+        granted.seat_grant
+    );
+    assert!(db.seat_grants().await.unwrap().is_empty());
 }
 
 /// Two hosts that ran one mnemonic at once numbered their new seats

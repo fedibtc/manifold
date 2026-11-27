@@ -20,7 +20,11 @@ request_id: string,
 /**
  * Absent means Lightning.
  */
-method?: "lightning" | "ecash", } } | { "PayoutStatus": { request_id: string, } } | { "AwaitPayout": { request_id: string, } } | "ListPayouts" | { "ConfirmEcashPayout": { request_id: string, } } | { "CancelEcashPayout": { request_id: string, } } | "ListSeats" | { "SeatStatus": { seat_id: SeatId, } } | { "DecommissionSeat": { seat_id: SeatId, } } | "ReenrollTelemetry" | "SupportChat" | { "SendSupportMessage": { body: string, } } | { "MarkSupportRead": { ids: Array<string>, } } | { "GuardianFees": { seat_id: SeatId, limit: number | null, } } | { "CollectGuardianFees": { seat_id: SeatId, } } | { "SweepGuardianFees": { seat_id: SeatId,
+method?: "lightning" | "ecash", } } | { "PayoutStatus": { request_id: string, } } | { "AwaitPayout": { request_id: string, } } | "ListPayouts" | { "ConfirmEcashPayout": { request_id: string, } } | { "CancelEcashPayout": { request_id: string, } } | "ListSeats" | { "SeatStatus": { seat_id: SeatId, } } | { "DecommissionSeat": { seat_id: SeatId, } } | "ListSeatGrants" | { "CreateSeatGrant": { label: string | null, } } | { "RevokeSeatGrant": {
+/**
+ * The grant's nonce, 64 lowercase hex characters.
+ */
+grant_nonce: string, } } | "ReenrollTelemetry" | "SupportChat" | { "SendSupportMessage": { body: string, } } | { "MarkSupportRead": { ids: Array<string>, } } | { "GuardianFees": { seat_id: SeatId, limit: number | null, } } | { "CollectGuardianFees": { seat_id: SeatId, } } | { "SweepGuardianFees": { seat_id: SeatId,
 /**
  * Caller-generated idempotency identity.
  */

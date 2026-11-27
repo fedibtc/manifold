@@ -25,40 +25,86 @@ const SEAT_GRANT_URI_PATH: &str = "seat-grant";
 /// Longest operator label a grant carries, in characters.
 pub const SEAT_GRANT_LABEL_MAX_CHARS: usize = 32;
 
+/// Federation sizes a seat redeemed from a grant may be bound to: 4 through
+/// 20, wider than the verified path's
+/// [`FEDERATION_SIZES_0_1`](crate::FEDERATION_SIZES_0_1). The operator gets no
+/// say: the size is delegated to the FA with the grant.
+pub const SEAT_GRANT_FEDERATION_SIZES: std::ops::RangeInclusive<u16> = 4..=20;
+
 /// Random identity of one grant. The MG refuses a nonce that is already
 /// used or revoked. Hex on the wire, which keeps the shared code short.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SeatGrantNonce([u8; 32]);
 
-impl SeatGrantNonce {
-    /// Wraps persisted or test bytes; MG issuance uses fresh CSPRNG bytes.
-    #[must_use]
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
+/// Random identity of one MG install, drawn when its database is created and
+/// never backed up. A grant names the install that issued it, and an MG
+/// refuses a grant naming any other: a restore, or another host on the same
+/// mnemonic, is another install, so no code outlives the install that can
+/// list and revoke it.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SeatGrantInstallation([u8; 32]);
 
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
+/// 32 random bytes, hex on the wire.
+macro_rules! hex_nonce {
+    ($name:ident, $error:ident, $what:literal) => {
+        impl $name {
+            /// Wraps persisted, random or test bytes.
+            #[must_use]
+            pub fn from_bytes(bytes: [u8; 32]) -> Self {
+                Self(bytes)
+            }
+
+            #[must_use]
+            pub fn as_bytes(&self) -> &[u8; 32] {
+                &self.0
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&hex::encode(self.0))
+            }
+        }
+
+        #[doc = concat!("A ", $what, " that is not 32 hex-encoded bytes.")]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+        #[error("{} is not 32 hex bytes", $what)]
+        pub struct $error;
+
+        impl std::str::FromStr for $name {
+            type Err = $error;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                hex::decode(value)
+                    .ok()
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map(Self)
+                    .ok_or($error)
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                String::deserialize(deserializer)?
+                    .parse()
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+    };
 }
 
-impl Serialize for SeatGrantNonce {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&hex::encode(self.0))
-    }
-}
-
-impl<'de> Deserialize<'de> for SeatGrantNonce {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        hex::decode(&value)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(Self)
-            .ok_or_else(|| serde::de::Error::custom("seat grant nonce is not 32 hex bytes"))
-    }
-}
+hex_nonce!(SeatGrantNonce, InvalidSeatGrantNonce, "seat grant nonce");
+hex_nonce!(
+    SeatGrantInstallation,
+    InvalidSeatGrantInstallation,
+    "seat grant installation"
+);
 
 /// The operator's label for a grant: non-empty and at most
 /// [`SEAT_GRANT_LABEL_MAX_CHARS`] characters. A grant without a label has
@@ -98,6 +144,8 @@ impl<'de> Deserialize<'de> for SeatGrantLabel {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SeatGrant {
     pub grant_nonce: SeatGrantNonce,
+    /// The install that issued it, which alone redeems it.
+    pub installation: SeatGrantInstallation,
     pub issued_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<SeatGrantLabel>,

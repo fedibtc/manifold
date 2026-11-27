@@ -312,6 +312,7 @@ pub(crate) async fn install(
                     federation_invite: guardian.federation_invite.clone(),
                 }),
             decommissioned_at_ms: seat.decommissioned_at_ms,
+            seat_grant: seat.seat_grant.clone(),
             incoming_transfer,
             outgoing_transfer: seat
                 .transfer

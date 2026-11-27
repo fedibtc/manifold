@@ -2,12 +2,13 @@
 
 ## Status
 
-The wire format applies: the grant payload, its `seat_grant` signature label,
-the URI, and the optional grant on `GetQuoteRequest` exist in
-`service-manifold-guardian`. Nothing else does yet: the MG ignores a presented
-grant and quotes from its public offer, the operator surfaces cannot issue
-grants, and formation from grants in `fa-client` and the Fedi app does not
-exist.
+The wire format and the MG side apply: the MG issues, lists and revokes
+grants over its admin socket
+([SPEC-admin-socket](./SPEC-admin-socket.md#operations)), redeems them at
+`GetQuote` and `CreateSeat`, and backs up their used and revoked nonces
+([SPEC-nostr-backup-restore](./SPEC-nostr-backup-restore.md#seatgrant-extension-version-4)).
+The operator dashboard page, and formation from grants in `fa-client` and the
+Fedi app, do not exist yet.
 
 ## Record justification
 
@@ -29,8 +30,9 @@ setup code (`GuardianCode`) and to the transfer grant of
 A grant is a payload that the MG signs with its commitment-signing key, using
 the manager response signature with its own `seat_grant` label
 ([SPEC-signed-envelopes](../../service-manifold-guardian/specs/SPEC-signed-envelopes.md)).
-The payload holds a random 32-byte `grant_nonce`, `issued_at`, and an optional
-non-empty operator label of at most 32 characters. A grant carries no FA identity,
+The payload holds a random 32-byte `grant_nonce`, the issuing install's
+32-byte `installation` (see below), `issued_at`, and an optional non-empty
+operator label of at most 32 characters. A grant carries no FA identity,
 federation size or expiry: all of those are delegated to whoever redeems it.
 
 The shared form is one URI:
@@ -51,22 +53,32 @@ decision about who redeems it. The MG keeps a list of issued grants (nonce,
 label, issue time, and whether each is unused, used or revoked) so the
 operator can see them and revoke one individually. That list grants nothing:
 authority comes from the signature, and refusal from the used and revoked
-nonces.
+nonces. The list keeps each grant's exact signed bytes, so an unused grant's
+code is shown again exactly as issued: the signature is randomized, and
+re-signing would show a different code each time. Only an unused grant can be
+revoked; revoking it again succeeds. `issued_at` is in Unix seconds.
 
-A restore must not make a used or revoked grant usable again
-([SPEC-nostr-backup-restore](./SPEC-nostr-backup-restore.md)). Each seat
-created from a grant carries its grant nonce and label in its seat document,
-which is backed up from the moment the seat exists, so restore rebuilds the used
-nonces with their seats. Revoked nonces are carried in a fleet-level backup
-document, republished on each revocation. An unused, unrevoked grant needs no
-backup, because its signature stays valid.
+A restore must not make a used or revoked grant usable again, and must not
+leave an unused grant redeemable that the operator can no longer list or
+revoke. So no grant survives a restore. Each install draws a random
+`installation` when its database is created and never backs it up, as with
+the offer generation. Every grant it issues names it, and an MG refuses a
+grant naming any other install. A restored MG is a new install: it starts with
+an empty list, and every code from before the restore is refused, whether it
+was unused, used or revoked. The operator issues new codes. Another host
+running the same mnemonic is another install too, and redeems only its own
+codes. Grant state therefore needs no backup
+([SPEC-nostr-backup-restore](./SPEC-nostr-backup-restore.md)). A seat created
+from a grant still carries the grant's nonce and label in its seat document,
+so a restored seat shows which code it came from.
 
 ## Redeeming
 
 `GetQuoteRequest` takes an optional grant. With a grant, the MG:
 
-- verifies its own signature over the grant and refuses a nonce that is
-  already used or revoked, with one error code for both (see below);
+- verifies its own signature over the grant and refuses a grant of another
+  install or a nonce that is already used or revoked, with one error code for
+  all of them (see below);
 - requires the free `InfiniteBestEffort` plan and no payment fields, and quotes
   it free whatever price the MG offers publicly;
 - applies its usual seat capacity, the release's fedimintd version, and the
@@ -80,6 +92,8 @@ backup, because its signature stays valid.
 - skips the advertised federation-size list and setup-payment membership.
   The size must still be 4 through 20.
 
+A grant this MG did not sign is refused with `Unauthorized`.
+
 It returns an ordinary signed free quote bound to the FA, size, fedimintd
 version and current offer epoch. The quote's terms echo the request, so they
 carry the signed grant, and with it the `grant_nonce` and label, with no
@@ -88,14 +102,23 @@ separate copy to keep in agreement.
 often as it likes.
 
 `CreateSeat` is unchanged for the FA. For a quote that carries a grant,
-the MG refuses a revoked nonce and records the nonce as used in the same
-transaction that admits the seat. Replaying the same quote returns the same
-seat. Any other quote for a used nonce is refused.
+the MG verifies the grant's signature again rather than trust that quoting
+did. Inside the transaction that admits the seat, it refuses a grant of
+another install or a revoked nonce, and records the nonce as used. Replaying
+the same quote returns the same seat, even after a restore. Any other quote
+for a used nonce is refused.
 
-A used and a revoked grant are refused with the same error code, at `GetQuote`
-and at `CreateSeat`. Telling them apart helps only someone who holds a leaked
-code: it reveals whether the operator revoked it or another FA redeemed it
-first. Either way the FA does the same thing: it asks the operator for a new
+That a grant means the free plan is a rule of the quote terms themselves
+([SPEC-locked-payment](./SPEC-locked-payment.md#quote)): terms that carry a
+grant are coherent only as `InfiniteBestEffort` at price 0 with no payment.
+Both sides check coherence, so an FA never pays against a grant quote, and a
+signed grant quote with any other terms is refused at `CreateSeat`.
+
+A used grant, a revoked grant and a grant of another install are refused with
+the same error code, `SeatGrantUnusable`, at `GetQuote` and at `CreateSeat`.
+Telling them apart helps only someone who holds a leaked code: it reveals
+whether the operator revoked it, another FA redeemed it first, or the MG was
+restored. Either way the FA does the same thing: it asks the operator for a new
 code. The operator sees each grant's state in its own list. The seat records
 that it came from a grant, and its label, in its backup.
 

@@ -28,6 +28,7 @@ fn new_seat(quote: u8) -> NewSeat {
         payment: Some(NewPayment {
             evidence: crate::wallet::EcashClaimEvidence::test(quote),
         }),
+        seat_grant: None,
     }
 }
 
@@ -347,6 +348,57 @@ async fn durable_acceptance_precedes_a_later_epoch_mismatch() {
     ));
 }
 
+/// Admission answers a replay before it checks a grant's install, so a quote
+/// that already created its seat still returns it however the grant is
+/// judged now; a new seat from a grant of another install is refused.
+#[tokio::test]
+async fn a_grant_replay_returns_its_seat_and_another_install_is_refused() {
+    use fedi_decentralized_service_manifold_guardian::{SeatGrantInstallation, SeatGrantNonce};
+
+    let (_dir, db) = open_db().await;
+    set_max_seats(&db, 3).await.unwrap();
+    let epoch = db.offer_epoch().await.unwrap();
+    let base = crate::facts::PortBase::new(30_000).unwrap();
+    let own = db.seat_grant_installation().await.unwrap();
+    let other = SeatGrantInstallation::from_bytes([0xee; 32]);
+    assert_ne!(own, other);
+    let granted = |quote, installation, nonce| NewSeat {
+        payment: None,
+        seat_grant: Some(NewSeatGrant {
+            installation,
+            redemption: crate::facts::SeatGrantRedemption {
+                grant_nonce: SeatGrantNonce::from_bytes([nonce; 32]),
+                label: None,
+            },
+        }),
+        ..new_seat(quote)
+    };
+
+    assert!(matches!(
+        db.admit_seat(granted(31, own, 1), epoch, base)
+            .await
+            .unwrap(),
+        SeatAdmissionResult::Inserted(_)
+    ));
+    assert!(matches!(
+        db.admit_seat(granted(31, other, 1), epoch, base)
+            .await
+            .unwrap(),
+        SeatAdmissionResult::Existing(_)
+    ));
+    assert!(matches!(
+        db.admit_seat(granted(32, other, 2), epoch, base)
+            .await
+            .unwrap(),
+        SeatAdmissionResult::SeatGrantUnusable
+    ));
+    assert!(
+        !db.is_seat_grant_refused(&SeatGrantNonce::from_bytes([2; 32]))
+            .await
+            .unwrap()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn duplicate_snapshots_resolve_to_one_acceptance_without_a_refusal() {
     let (_dir, db) = open_db().await;
@@ -479,7 +531,9 @@ async fn admission_and_offer_change_share_the_sqlite_writer_order() {
             assert_eq!(db.list_seats().await.unwrap().len(), 1)
         }
         SeatAdmissionResult::OfferChanged => assert!(db.list_seats().await.unwrap().is_empty()),
-        SeatAdmissionResult::Existing(_) => panic!("the quote was not previously accepted"),
+        SeatAdmissionResult::Existing(_) | SeatAdmissionResult::SeatGrantUnusable => {
+            panic!("the quote was not previously accepted and redeems no grant")
+        }
     }
 }
 
@@ -864,7 +918,9 @@ async fn memory_limit_and_admission_share_the_sqlite_writer_order() {
         // slot, which admission would hit as its capacity assertion.
         match admitted.unwrap() {
             SeatAdmissionResult::Inserted(_) | SeatAdmissionResult::OfferChanged => {}
-            SeatAdmissionResult::Existing(_) => panic!("no earlier acceptance exists"),
+            SeatAdmissionResult::Existing(_) | SeatAdmissionResult::SeatGrantUnusable => {
+                panic!("no earlier acceptance exists and no grant is redeemed")
+            }
         }
         assert_ne!(db.offer_epoch().await.unwrap(), epoch);
         assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 0);

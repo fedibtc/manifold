@@ -1,10 +1,5 @@
 # SPEC-nostr-backup-restore: Mnemonic-only fleet recovery through Nostr
 
-## Status
-
-SeatGrant state is not backed up yet: seat documents carry no grant nonce,
-and the fleet-level grant revocation document does not exist.
-
 ## Record justification
 
 Mnemonic-only recovery necessarily spans mg-core's data path, the MG Nostr
@@ -274,11 +269,12 @@ it is read back.
   succeed. Documents from older builds carry a `seat_no`, which readers
   ignore.
 
-**There is one fleet-wide event: SeatGrant revocations.** It holds the
-revoked grant nonces, so that a restore cannot make a revoked grant usable
-again ([SPEC-seat-grant](./SPEC-seat-grant.md)); used nonces travel in the
-seat documents of the seats they created. Nothing else is fleet-wide.
-Operator settings and offered plans are the
+**Nothing is fleet-wide.** SeatGrant state needs no backup: every grant names
+the install that issued it, and a restore is a new install that refuses them
+all ([SPEC-seat-grant](./SPEC-seat-grant.md)). A seat redeemed from a grant
+carries the grant's nonce and label in its document, for display only; older
+readers drop the field and lose nothing that refuses a grant, so the document
+keeps its ordinary version. Operator settings and offered plans are the
 operator's to re-enter, and the offer generation must *not* survive a restore:
 a fresh install's generation refuses every quote issued before the loss, which
 is the wanted outcome — those quotes were priced against an advertisement the

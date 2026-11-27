@@ -27,6 +27,11 @@
     }
   },
   "CreateGuardianLinkOffer": "CreateGuardianLinkOffer",
+  "CreateSeatGrant": {
+    "CreateSeatGrant": {
+      "label": "Book club"
+    }
+  },
   "DecommissionSeat": {
     "DecommissionSeat": {
       "seat_id": "0707070707070707070707070707070707070707070707070707070707070707"
@@ -41,6 +46,7 @@
   "GuardianLink": "GuardianLink",
   "ListPaymentFederations": "ListPaymentFederations",
   "ListPayouts": "ListPayouts",
+  "ListSeatGrants": "ListSeatGrants",
   "ListSeats": "ListSeats",
   "MarkSupportRead": {
     "MarkSupportRead": {
@@ -70,6 +76,11 @@
   "ReenrollTelemetry": "ReenrollTelemetry",
   "RefreshHolderAuthorizations": "RefreshHolderAuthorizations",
   "RevokeGuardianLink": "RevokeGuardianLink",
+  "RevokeSeatGrant": {
+    "RevokeSeatGrant": {
+      "grant_nonce": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+    }
+  },
   "SeatStatus": {
     "SeatStatus": {
       "seat_id": "0707070707070707070707070707070707070707070707070707070707070707"

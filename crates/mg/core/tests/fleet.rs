@@ -251,6 +251,7 @@ fn input(
         } else {
             VerifiedPayment::Free
         },
+        seat_grant: None,
     }
 }
 
