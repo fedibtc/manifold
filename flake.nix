@@ -1689,10 +1689,6 @@
         # this output and serving it from their own listener, so there is no
         # second origin and no reverse proxy to keep in step.
         #
-        # Unlike the daemon closures this derivation carries no private
-        # PeerBadge SDK -- `src` is the JavaScript workspace alone -- so
-        # SECURITY.md's prohibition on pushing to the public Cachix does not
-        # apply to it.
         # Include the lockfile digest in the fixed-output derivation name. Nix
         # may otherwise reuse an already-valid dependency store path when the
         # lockfile changes but the manually maintained hash does not, masking a
@@ -1943,8 +1939,12 @@
     );
 
   nixConfig = {
-    extra-substituters = [ "https://fedimint.cachix.org" ];
+    extra-substituters = [
+      "https://fedibtc-public.cachix.org"
+      "https://fedimint.cachix.org"
+    ];
     extra-trusted-public-keys = [
+      "fedibtc-public.cachix.org-1:mfQdWhP6FRvPKgQJ02b7K14BWZTll/nZx64E/7AU9KE="
       "fedimint.cachix.org-1:FpJJjy1iPVlvyv4OMiN5y9+/arFLPcnZhZVVCHCDYTs="
     ];
   };

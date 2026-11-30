@@ -14,13 +14,12 @@ The default development shell's PeerBadge SDK, Fedi, and Fedimint source
 inputs are public and pinned in the lockfiles. Neither local builds nor CI need
 a cross-repository GitHub token to fetch them.
 
-SelfCI configures the public `fedibtc` Cachix cache as pull-only with
-`skipPush: true`; pull-request jobs must never hold cache write access, because
-a fork or compromised PR that can push to the cache can poison binaries every
-consumer substitutes. The publish workflow — which runs only on `master` pushes
-and manual dispatch — pushes the built release image closures with an explicit
-`cachix push` of named paths, deliberately avoiding daemon/watch-store modes
-that could pick up other jobs' paths on the shared runner.
+The flake and Docker CI wrapper advertise the public `fedibtc-public` Cachix
+cache alongside the Fedimint cache. SelfCI and the release workflow read
+`fedibtc-public` and retain `fedibtc` for existing cached paths. Both workflows
+use anonymous reads with `skipPush: true`. CI must not hold cache write access:
+anyone who can publish signed paths can affect the binaries consumers
+substitute. The release workflow still delivers container images to GHCR.
 
 ## Cloud MG telemetry private listener
 
