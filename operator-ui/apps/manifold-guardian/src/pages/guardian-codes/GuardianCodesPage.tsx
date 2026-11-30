@@ -1,7 +1,7 @@
 import { Banner, Button, SectionCard } from '@operator-ui/common-ui';
 import type { SeatGrantEntry } from '@operator-ui/types';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useRevokeSeatGrant } from '@/features/guardian-codes/api/hooks/use-revoke-seat-grant/useRevokeSeatGrant';
 import { useSeatGrants } from '@/features/guardian-codes/api/hooks/use-seat-grants/useSeatGrants';
 import { GuardianCodeCreate } from '@/features/guardian-codes/components/guardian-code-create/GuardianCodeCreate';
@@ -13,8 +13,10 @@ import {
 } from '@/features/guardian-codes/components/guardian-code-share/GuardianCodeShare';
 import { RevokeGuardianCodeConfirm } from '@/features/guardian-codes/components/revoke-guardian-code-confirm/RevokeGuardianCodeConfirm';
 import { useCapacity } from '@/shared/api/hooks/use-capacity/useCapacity';
+import { useOnboarding } from '@/shared/api/hooks/use-onboarding/useOnboarding';
 import { QuerySurface } from '@/shared/components/query-surface/QuerySurface';
 import { useQueryDisposition } from '@/shared/query/use-query-disposition/useQueryDisposition';
+import { guardianCodesAvailable } from '@/shared/utils/authorization';
 import { describeActionError } from '@/shared/utils/describeActionError';
 import styles from './GuardianCodesPage.module.css';
 
@@ -23,7 +25,17 @@ type View =
   | { kind: 'create' }
   | { kind: 'share'; grant: ShareableGrant; isNew: boolean };
 
+// Where the network offers no guardian codes the page does not exist, as the
+// nav item does not: nothing mounts and nothing is queried until onboarding
+// says which.
 export const GuardianCodesPage = () => {
+  const onboarding = useOnboarding();
+  if (onboarding.data === undefined) return null;
+  if (!guardianCodesAvailable(onboarding.data)) return <Navigate to="/" replace />;
+  return <GuardianCodes />;
+};
+
+const GuardianCodes = () => {
   const grants = useSeatGrants();
   const capacity = useCapacity();
   const revoke = useRevokeSeatGrant();
@@ -48,6 +60,16 @@ export const GuardianCodesPage = () => {
   };
 
   const list = grants.data?.grants ?? [];
+  // The share view follows the code's current status: once the list says it
+  // was used or revoked, its QR and copy button go away. A code just created
+  // may not be listed yet, so until then the create answer stands.
+  const listed =
+    view.kind === 'share'
+      ? list.find((grant) => grant.grant_nonce === view.grant.grant_nonce)
+      : undefined;
+  const sharing =
+    view.kind === 'share' && (listed === undefined || isShareable(listed)) ? view : null;
+  const shown: View['kind'] = view.kind === 'share' && sharing === null ? 'list' : view.kind;
 
   return (
     <div className={styles.root}>
@@ -75,11 +97,15 @@ export const GuardianCodesPage = () => {
         <GuardianCodeCreate onCreated={handleCreated} onCancel={handleBack} />
       ) : null}
 
-      {view.kind === 'share' ? (
-        <GuardianCodeShare grant={view.grant} isNew={view.isNew} onDone={handleBack} />
+      {sharing ? (
+        <GuardianCodeShare
+          grant={listed && isShareable(listed) ? listed : sharing.grant}
+          isNew={sharing.isNew}
+          onDone={handleBack}
+        />
       ) : null}
 
-      {view.kind === 'list' ? (
+      {shown === 'list' ? (
         <div className={styles.actions}>
           <Button onClick={() => setView({ kind: 'create' })}>Create a guardian code</Button>
         </div>

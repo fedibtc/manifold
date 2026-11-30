@@ -55,7 +55,9 @@ describe('GuardianCodeCreate', () => {
     renderCreate();
 
     expect(
-      screen.getByText(/Shown to the Federation Ambassador as this guardian's name/)
+      screen.getByText(
+        /Optional label to help you identify this code\. The Federation Ambassador can also see it\./
+      )
     ).toBeTruthy();
     expect(screen.queryByText(/Only you see/)).toBeNull();
   });

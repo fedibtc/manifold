@@ -42,7 +42,7 @@ export const GuardianCodeCreate = ({ onCreated, onCancel }: GuardianCodeCreatePr
             label="Label (optional)"
             value={label}
             onChange={setLabel}
-            hint={`Shown to the Federation Ambassador as this guardian's name, and in your list below. ${length}/${LABEL_MAX_CHARS} characters.`}
+            hint={`Optional label to help you identify this code. The Federation Ambassador can also see it. ${length}/${LABEL_MAX_CHARS} characters.`}
             error={tooLong ? `Use ${LABEL_MAX_CHARS} characters or fewer.` : undefined}
             placeholder="For example, Lisbon meetup"
           />
