@@ -807,9 +807,10 @@ async fn run_fake_child(
 }
 
 /// A first port base for a test fleet whose fake children bind their seats'
-/// API ports, reserved through `defe-portalloc` so that concurrently running
-/// tests and defe resources (other test processes, real `fedimintd`s of e2e
-/// tests) are never handed the same ports.
+/// API ports, reserved through `defe-portalloc`. For the reservation's 120 s,
+/// concurrently running tests and defe resources (other test processes, real
+/// `fedimintd`s of e2e tests) are not handed the same ports; after that, the
+/// allocator skips them only while they are bound.
 ///
 /// `lifetime_seats` bounds the seat numbers the fleet assigns over the whole
 /// test, which can exceed its concurrent seat limit: seat `n` takes the
