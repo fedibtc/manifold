@@ -6448,6 +6448,7 @@ dependencies = [
  "bls12_381",
  "ciborium",
  "constant_time_eq",
+ "defe-portalloc",
  "fedi-decentralized-domain",
  "fedi-decentralized-manifold-environment",
  "fedi-decentralized-nostr",

@@ -94,7 +94,7 @@ async fn running_seat_retries_and_durably_completes_callback_without_fa_polling(
     let gateway = FakeCallbackGateway::default();
 
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 1, 30_250).await;
+    let mut fleet_config = config(&temp, 1, reserved_port_base(1)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -184,7 +184,7 @@ async fn running_seat_retries_and_durably_completes_callback_without_fa_polling(
 async fn periodic_scan_delivers_when_every_wake_is_missed() {
     let gateway = FakeCallbackGateway::with_responses([CallbackAttemptOutcome::Delivered]);
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 1, 30_252).await;
+    let mut fleet_config = config(&temp, 1, reserved_port_base(1)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -231,7 +231,7 @@ async fn definitive_callback_rejection_is_terminal_and_clears_bearer_across_reop
     )]);
 
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 1, 30_254).await;
+    let mut fleet_config = config(&temp, 1, reserved_port_base(1)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -283,7 +283,7 @@ async fn missing_origin_blocks_without_network_and_restored_origin_resumes() {
     let gateway = FakeCallbackGateway::default();
 
     let temp = TempDir::new().unwrap();
-    let mut configured = config(&temp, 1, 30_258).await;
+    let mut configured = config(&temp, 1, reserved_port_base(1)).await;
     configured.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -409,7 +409,7 @@ async fn decommission_terminalizes_in_flight_callback_and_ignores_late_success()
     let gateway = GatedCallbackGateway::default();
 
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 1, 30_262).await;
+    let mut fleet_config = config(&temp, 1, reserved_port_base(1)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -450,7 +450,7 @@ async fn decommission_terminalizes_in_flight_callback_and_ignores_late_success()
 async fn restart_formation_race_delivers_without_reconstructing_a_dkg_attempt() {
     let gateway = FakeCallbackGateway::with_responses([CallbackAttemptOutcome::Delivered]);
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 1, 30_264).await;
+    let mut fleet_config = config(&temp, 1, reserved_port_base(1)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -573,7 +573,7 @@ impl CompletionCallbackInvoker for SelectiveBlockingInvoker {
 async fn hung_callback_does_not_block_another_seat() {
     let invoker = SelectiveBlockingInvoker::default();
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 2, 30_675).await;
+    let mut fleet_config = config(&temp, 2, reserved_port_base(2)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -633,7 +633,7 @@ impl CompletionCallbackInvoker for PanickingThenDeliveredInvoker {
 async fn panicking_callback_invoker_rearms_retry_and_keeps_lifecycle_live() {
     let invoker = PanickingThenDeliveredInvoker::default();
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 1, 30_670).await;
+    let mut fleet_config = config(&temp, 1, reserved_port_base(1)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -674,7 +674,7 @@ async fn panicking_callback_invoker_rearms_retry_and_keeps_lifecycle_live() {
 async fn shutdown_cancels_and_joins_callback_before_drop_and_reopen() {
     let blocking = BlockingCallbackInvoker::default();
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 1, 30_680).await;
+    let mut fleet_config = config(&temp, 1, reserved_port_base(1)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -722,7 +722,7 @@ async fn shutdown_cancels_and_joins_callback_before_drop_and_reopen() {
 async fn bare_drop_cancels_callback_and_retains_data_root_lock_until_seat_cleanup() {
     let blocking = BlockingCallbackInvoker::default();
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 1, 30_690).await;
+    let mut fleet_config = config(&temp, 1, reserved_port_base(1)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
@@ -773,7 +773,7 @@ async fn bare_drop_cancels_callback_and_retains_data_root_lock_until_seat_cleanu
 #[tokio::test]
 async fn blocked_callback_decommission_clears_runtime_bearer_and_status() {
     let temp = TempDir::new().unwrap();
-    let mut fleet_config = config(&temp, 2, 30_266).await;
+    let mut fleet_config = config(&temp, 2, reserved_port_base(2)).await;
     fleet_config.push_gateway_origin = Some(
         crate::push_callback::PushGatewayOrigin::parse(
             CALLBACK_ORIGIN,
