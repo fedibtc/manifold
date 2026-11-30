@@ -199,17 +199,24 @@ async fn run_join_retry() -> anyhow::Result<()> {
         read_locator(&mut daemon, index).await?;
         guardians.push(daemon);
     }
-    let probe = FedimintCli {
-        bin: &fedimint_cli_bin,
-        data_dir: temp.join("reachability-probe"),
-        iroh_overrides: &overrides,
-    };
     tokio::time::timeout(Duration::from_secs(120), async {
-        while probe
-            .run(&["join-federation", &invite], FEDIMINT_CLI_JOIN_TIMEOUT)
-            .await
-            .is_err()
-        {
+        for attempt in 0_u32.. {
+            // Each join gets a fresh client directory: one that timed out may
+            // have left a partial client behind, possibly while its process is
+            // still exiting, and every later join into it fails with "Client
+            // database already initialized".
+            let probe = FedimintCli {
+                bin: &fedimint_cli_bin,
+                data_dir: temp.join(format!("reachability-probe-{attempt}")),
+                iroh_overrides: &overrides,
+            };
+            match probe
+                .run(&["join-federation", &invite], FEDIMINT_CLI_JOIN_TIMEOUT)
+                .await
+            {
+                Ok(_) => return,
+                Err(error) => eprintln!("reachability probe join {attempt} failed: {error:#}"),
+            }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     })
