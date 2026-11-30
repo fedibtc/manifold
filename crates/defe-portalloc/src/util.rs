@@ -21,7 +21,10 @@ where
     T: Serialize,
 {
     Ok(store_to_file_with(path, |f| {
-        serde_json::to_writer_pretty(f, val).map_err(Into::into)
+        let mut writer = io::BufWriter::new(f);
+        serde_json::to_writer_pretty(&mut writer, val)?;
+        writer.flush()?;
+        Ok::<_, io::Error>(())
     })
     .and_then(|res| res)?)
 }

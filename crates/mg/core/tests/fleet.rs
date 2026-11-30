@@ -16,7 +16,8 @@ use crate::fedimint_api::FedimintApi;
 use crate::seat::SeatPhase;
 use crate::seat_process::fake::{
     FAKE_LNV2_INSTANCE_ID, FAKE_META_INSTANCE_ID, FakeApiState, FakeDkgStep, FakeSeatChildHandle,
-    FakeSeatProcessSpawner, FakeWalletSampling, block_forever, write_fake_fedimintd,
+    FakeSeatProcessSpawner, FakeWalletSampling, block_forever, reserved_port_base,
+    write_fake_fedimintd,
 };
 use crate::seat_process::{BitcoindConfig, seat_data_dir};
 use crate::seat_readiness::{
@@ -48,7 +49,7 @@ async fn restored_retirement_fences_override_missing_directory_and_never_spawn()
     use crate::transfer_state::OutgoingTransfer;
     for phase in [OutgoingTransfer::Stopped, OutgoingTransfer::Removed] {
         let temp = TempDir::new().unwrap();
-        let mut config = config(&temp, 1, 31_213).await;
+        let mut config = config(&temp, 1, reserved_port_base(1)).await;
         // The same retirement fences apply on the production Bitcoin network.
         config.process.bitcoin_network = bitcoin::Network::Bitcoin;
         let spawner = Arc::new(FakeSeatProcessSpawner::default());
@@ -237,6 +238,7 @@ fn input(
                 plan: Plan::InfiniteBestEffort { price_msats: 0 },
                 payment_federation_id: None,
                 refund_issuance: None,
+                seat_grant: None,
             },
             price_msats,
             payment: None,
@@ -268,10 +270,6 @@ async fn current_input(
     )
 }
 
-/// Tests that probe or fake a child's API must use disjoint
-/// `first_port_base` values: the lib tests run concurrently in one
-/// process, so a shared base lets one test's fake answer another
-/// test's probe.
 /// A data root a fleet can be opened against: onboarded, as a real one is
 /// before its daemon reaches [`Fleet::open`].
 /// A setup-payment policy that lets MGs start guardian transfers.
@@ -311,7 +309,7 @@ fn policy_with_transfer_flag(
     tokio::sync::watch::channel(Some(policy)).1
 }
 
-async fn config(temp: &TempDir, max_seats: u32, first_port_base: u16) -> FleetConfig {
+async fn config(temp: &TempDir, max_seats: u32, first_port_base: PortBase) -> FleetConfig {
     let db = Db::open(temp.path()).await.unwrap();
     if db.load_identity().await.unwrap().is_none() {
         crate::onboarding::onboard_as_new(&db).await.unwrap();
@@ -331,7 +329,7 @@ async fn config(temp: &TempDir, max_seats: u32, first_port_base: u16) -> FleetCo
         )),
         manifold_environment:
             fedi_decentralized_manifold_environment::ManifoldEnvironment::Development,
-        first_port_base: PortBase::new(first_port_base).unwrap(),
+        first_port_base,
         respawn: RespawnPolicy::default(),
         setup_payments_configured: true,
         guardian_verification_fee_account: Some(guardian_verification_fee_account()),
@@ -526,7 +524,7 @@ async fn healthy_seat_samples_wallets_promptly_after_session_zero() {
     use fedimint_lnv2_common::LightningConsensusItem;
 
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_280).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 142).await;
     let (finish_session, session_zero) = tokio::sync::watch::channel(None);
@@ -814,7 +812,7 @@ async fn create_free_seat(fleet: &Fleet, quote: u8) -> (FaId, SeatId) {
 #[tokio::test]
 async fn create_is_atomic_idempotent_and_rebuilds_as_live() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_000).await;
+    let config = config(&temp, 1, reserved_port_base(2)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -878,9 +876,12 @@ async fn create_is_atomic_idempotent_and_rebuilds_as_live() {
 #[tokio::test]
 async fn accepted_replay_repairs_a_missing_runtime_registry_entry() {
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 1, 30_070).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 1, reserved_port_base(1)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let epoch = fleet.db.offer_epoch().await.unwrap();
     let accepted = fleet
         .create_seat(
@@ -918,7 +919,7 @@ async fn imported_startup_and_replay_use_original_keys_and_refuse_missing_materi
     use fedi_decentralized_service_manifold_guardian::{Locator, SeatTransferGrant, Timestamp};
 
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_225).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.guardian_config_validator = Arc::new(CoreConfigValidator);
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
@@ -1124,9 +1125,12 @@ async fn imported_startup_and_replay_use_original_keys_and_refuse_missing_materi
 async fn availability_is_bounded_by_the_remaining_lifetime_port_grid() {
     let temp = TempDir::new().unwrap();
     // Exactly two complete four-port blocks remain: 65528 and 65532.
-    let fleet = open_fleet(config(&temp, 3, 65_528).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 3, PortBase::new(65_528).unwrap()).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     assert_eq!(fleet.available_slots().await, 2);
 
     let (_, first_id) = create_free_seat(&fleet, 31).await;
@@ -1166,7 +1170,7 @@ async fn availability_is_bounded_by_the_remaining_lifetime_port_grid() {
 #[tokio::test]
 async fn accepted_paid_quote_cannot_become_a_refund_after_restart() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_000).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -1204,9 +1208,12 @@ async fn accepted_paid_quote_cannot_become_a_refund_after_restart() {
 async fn advertisement_eligibility_changes_wake_publication_without_waiting_for_the_wallet() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 1, 30_620).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 1, reserved_port_base(1)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     fleet.set_seat_readiness(readiness(true)).await.unwrap();
     let host = FleetNostrHost::new(
@@ -1251,9 +1258,12 @@ async fn advertisement_eligibility_changes_wake_publication_without_waiting_for_
 async fn advertisement_reports_the_compared_uptime_scores() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 1, 31_700).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 1, reserved_port_base(1)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     fleet.set_offered_price(Some(Msats(0))).await.unwrap();
     fleet.set_seat_readiness(readiness(true)).await.unwrap();
@@ -1329,9 +1339,12 @@ fn journaled_seat_capacity(directory: &std::path::Path) -> Vec<serde_json::Value
 async fn runtime_limits_divide_the_data_budget_by_the_published_data_per_seat() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 20, 31_700).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 20, reserved_port_base(20)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let policy = |field: &str| {
         fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
@@ -1387,9 +1400,12 @@ async fn advertisement_cycle_shares_seat_capacity() {
     );
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 3, 31_660).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 3, reserved_port_base(3)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     fleet.set_seat_readiness(readiness(true)).await.unwrap();
     fleet.set_offered_price(Some(Msats(0))).await.unwrap();
@@ -1542,9 +1558,12 @@ async fn cpu_limit_becomes(fleet: &Fleet, expected: Option<u32>) {
 async fn runtime_seat_limits_divide_the_total_iterations_by_the_published_budget() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 12, 31_800).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     // The single-worker rate divides to 1 seat, so a limit from it fails.
     let cpu = crate::cpu_capacity::CpuCapacity {
@@ -1597,9 +1616,12 @@ async fn disk_limit_becomes(fleet: &Fleet, expected: Option<u32>) {
 async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_figure() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 12, 31_900).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let policy = |figure: Option<(&str, u32)>| {
         let mut content = serde_json::json!({
@@ -1713,7 +1735,8 @@ impl crate::seat_readiness::OrderingLatencySource for SeatReadings {
 #[tokio::test]
 async fn readiness_verdict_survives_restart() {
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 2, 30_680).await, Arc::new(NoWallet))
+    let ports = reserved_port_base(2);
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     fleet.set_offered_price(Some(Msats(0))).await.unwrap();
@@ -1722,7 +1745,7 @@ async fn readiness_verdict_survives_restart() {
     fleet.shutdown().await;
     drop(fleet);
 
-    let fleet = open_fleet(config(&temp, 2, 30_680).await, Arc::new(NoWallet))
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     assert_eq!(fleet.seat_readiness(), None);
@@ -1736,7 +1759,7 @@ async fn readiness_verdict_survives_restart() {
     fleet.shutdown().await;
     drop(fleet);
 
-    let fleet = open_fleet(config(&temp, 2, 30_680).await, Arc::new(NoWallet))
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     assert!(!fleet.availability_snapshot().await.accepting_seats);
@@ -1750,10 +1773,11 @@ async fn readiness_verdict_survives_restart() {
 #[tokio::test]
 async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
     let temp = TempDir::new().unwrap();
+    let ports = reserved_port_base(2);
     let slot = |n: u64| {
         std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + n * UPTIME_SLOT_SECS)
     };
-    let fleet = open_fleet(config(&temp, 2, 30_740).await, Arc::new(NoWallet))
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     assert_eq!(
@@ -1776,7 +1800,7 @@ async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
     fleet.shutdown().await;
     drop(fleet);
 
-    let fleet = open_fleet(config(&temp, 2, 30_740).await, Arc::new(NoWallet))
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     // A day passes unrecorded; the slot after it is up.
@@ -1802,9 +1826,12 @@ async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
 async fn uptime_records_alongside_concurrent_writes() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 2, 30_760).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 2, reserved_port_base(2)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
     let mut tasks = Vec::new();
@@ -1836,9 +1863,12 @@ async fn uptime_records_alongside_concurrent_writes() {
 async fn readiness_gates_new_seats_and_refuses_outstanding_quotes() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 2, 30_660).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 2, reserved_port_base(2)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let host = FleetNostrHost::new(
         fleet.clone(),
@@ -1938,9 +1968,12 @@ async fn the_readiness_worker_follows_the_policy_gates_and_keeps_uptime_up() {
 
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 2, 31_500).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 2, reserved_port_base(2)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let host = FleetNostrHost::new(
         fleet.clone(),
@@ -2131,7 +2164,7 @@ async fn the_ordering_latency_check_closes_new_seats_without_costing_uptime() {
     }
 
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 2, 31_700).await;
+    let config = config(&temp, 2, reserved_port_base(2)).await;
     let open = || async {
         let fleet = Arc::new(
             open_fleet(config.clone(), Arc::new(NoWallet))
@@ -2352,7 +2385,7 @@ async fn the_pressure_history_survives_restart() {
     }
 
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 2, 31_600).await;
+    let config = config(&temp, 2, reserved_port_base(2)).await;
     let start = std::time::SystemTime::now();
     let origin = start - Duration::from_secs(25 * 60 * 60);
     let minutes = |n: u64| Duration::from_secs(n * 60);
@@ -2534,7 +2567,7 @@ async fn seed_pressure(
 #[tokio::test]
 async fn a_fleet_refuses_a_different_environment_after_restart() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_640).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -2557,7 +2590,7 @@ async fn a_fleet_refuses_a_different_environment_after_restart() {
 #[tokio::test]
 async fn a_nonzero_price_is_refused_without_a_setup_payment_publisher() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 30_640).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.setup_payments_configured = false;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
 
@@ -2574,7 +2607,7 @@ async fn a_nonzero_price_is_refused_without_a_setup_payment_publisher() {
 #[tokio::test]
 async fn operator_settings_are_database_owned_and_persisted() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_600).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -2623,7 +2656,7 @@ async fn operator_settings_are_database_owned_and_persisted() {
 #[tokio::test]
 async fn unformed_idle_seat_keeps_a_parked_child() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_205).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     config.respawn.max_backoff = Duration::from_millis(20);
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
@@ -2653,9 +2686,12 @@ async fn guardian_code_name_is_stable_and_seat_distinct() {
     use fedimint_core::setup_code::PeerSetupCode;
 
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 2, 31_270).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 2, reserved_port_base(2)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let (first_fa, first_seat) = create_free_seat(&fleet, 138).await;
     let (second_fa, second_seat) = create_free_seat(&fleet, 139).await;
 
@@ -2687,7 +2723,7 @@ async fn guardian_code_name_is_stable_and_seat_distinct() {
 #[tokio::test]
 async fn ceremony_child_failure_respawns_a_parked_child() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_206).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     config.respawn.max_backoff = Duration::from_millis(20);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![
@@ -2714,9 +2750,9 @@ async fn ceremony_child_failure_respawns_a_parked_child() {
     fleet.shutdown().await;
 }
 
-async fn assert_terminal_start_cleans_session(step: FakeDkgStep, quote: u8, first_port: u16) {
+async fn assert_terminal_start_cleans_session(step: FakeDkgStep, quote: u8) {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, first_port).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![step], vec![]]]));
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
@@ -2763,7 +2799,6 @@ async fn every_terminal_start_outcome_leaves_a_clean_retry_slot() {
             reason: "invalid params".to_owned(),
         }),
         133,
-        31_209,
     )
     .await;
     assert_terminal_start_cleans_session(
@@ -2771,16 +2806,15 @@ async fn every_terminal_start_outcome_leaves_a_clean_retry_slot() {
             reason: "local DKG failure".to_owned(),
         }),
         134,
-        31_210,
     )
     .await;
-    assert_terminal_start_cleans_session(FakeDkgStep::Crash, 135, 31_211).await;
+    assert_terminal_start_cleans_session(FakeDkgStep::Crash, 135).await;
 }
 
 #[tokio::test]
 async fn acknowledged_dkg_failure_clears_the_session_before_replacement() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_212).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
         vec![
@@ -2819,7 +2853,7 @@ async fn acknowledged_dkg_failure_clears_the_session_before_replacement() {
 #[tokio::test]
 async fn daemon_reopen_replays_validated_codes_without_fa_and_preserves_identity() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_213).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
@@ -2894,7 +2928,7 @@ async fn daemon_reopen_replays_validated_codes_without_fa_and_preserves_identity
 #[tokio::test]
 async fn explicit_restart_replaces_retained_inputs_without_changing_seat() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_214).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
@@ -2939,7 +2973,7 @@ async fn explicit_restart_replaces_retained_inputs_without_changing_seat() {
 #[tokio::test]
 async fn committed_inputs_replay_even_if_daemon_dies_before_sending_them() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_217).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
@@ -2971,7 +3005,7 @@ async fn committed_inputs_replay_even_if_daemon_dies_before_sending_them() {
 #[tokio::test]
 async fn invalid_retained_inputs_reap_child_and_recover_after_repair() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_215).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(50);
     config.respawn.max_backoff = Duration::from_millis(50);
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
@@ -3026,7 +3060,7 @@ async fn invalid_retained_inputs_reap_child_and_recover_after_repair() {
 #[tokio::test]
 async fn explicit_restart_preserves_parameter_rejection_error() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_216).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
         vec![],
         vec![FakeDkgStep::Message(ChildMessage::ParamsRejected {
@@ -3048,7 +3082,7 @@ async fn explicit_restart_preserves_parameter_rejection_error() {
 #[tokio::test]
 async fn start_ack_timeout_reaps_and_replaces_the_child() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_208).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted(std::iter::once(vec![
         vec![FakeDkgStep::Hang],
@@ -3080,7 +3114,7 @@ async fn start_ack_timeout_reaps_and_replaces_the_child() {
 #[tokio::test]
 async fn failed_child_stop_permanently_refuses_replacement_but_records_decommission() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_207).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![
         FakeDkgStep::FailStop,
         FakeDkgStep::Message(ChildMessage::DkgStarted {}),
@@ -3141,7 +3175,7 @@ async fn failed_child_stop_permanently_refuses_replacement_but_records_decommiss
 #[tokio::test]
 async fn driven_dkg_persists_config_before_a_later_child_death() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_230).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let invite = InviteCode(fixture_invite_code(&fixture_client_config(), 0));
     config.respawn.initial_backoff = Duration::from_millis(10);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
@@ -3201,7 +3235,7 @@ async fn driven_dkg_persists_config_before_a_later_child_death() {
 #[tokio::test]
 async fn configured_child_hello_repairs_missing_invite_without_status_request() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_240).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let invite = InviteCode(fixture_invite_code(&fixture_client_config(), 0));
     config.process_spawner =
         SeatProcessSpawner::Fake(Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![
@@ -3250,7 +3284,7 @@ async fn configured_child_hello_repairs_missing_invite_without_status_request() 
 #[tokio::test]
 async fn formed_seat_without_its_final_directory_reports_data_loss() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_245).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
@@ -3320,7 +3354,7 @@ async fn formed_seat_without_its_final_directory_reports_data_loss() {
 #[tokio::test]
 async fn decommission_retains_the_final_guardian_data_directory() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_249).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -3346,7 +3380,7 @@ async fn decommission_retains_the_final_guardian_data_directory() {
 #[tokio::test]
 async fn formed_watchdog_tracks_health_without_refetching_the_durable_invite() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_247).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -3418,7 +3452,7 @@ async fn formed_watchdog_tracks_health_without_refetching_the_durable_invite() {
 #[tokio::test]
 async fn status_is_prompt_while_the_seat_loop_is_waiting_on_health() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_248).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -3470,7 +3504,7 @@ async fn status_is_prompt_while_the_seat_loop_is_waiting_on_health() {
 #[tokio::test]
 async fn watchdog_restarts_a_child_unresponsive_for_the_whole_limit() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_252).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     // Longer than the API client's reconnect after a restart, which the
     // replacement's first probe can wait out (see below).
@@ -3543,7 +3577,7 @@ async fn watchdog_restarts_a_child_unresponsive_for_the_whole_limit() {
 #[tokio::test]
 async fn watchdog_never_probes_unformed_data_loss_or_decommissioned_seats() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 3, 31_249).await;
+    let config = config(&temp, 3, reserved_port_base(3)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
 
     let (_, unformed_id) = create_free_seat(&fleet, 129).await;
@@ -3603,7 +3637,7 @@ async fn watchdog_never_probes_unformed_data_loss_or_decommissioned_seats() {
 #[tokio::test]
 async fn restart_losing_the_completion_race_reports_formed_without_starting_again() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_246).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let invite = InviteCode(fixture_invite_code(&fixture_client_config(), 0));
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
         vec![
@@ -3663,7 +3697,7 @@ async fn restart_losing_the_completion_race_reports_formed_without_starting_agai
 #[tokio::test]
 async fn restart_from_uninitialized_replaces_the_child_and_starts_dkg() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_250).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
@@ -3710,7 +3744,7 @@ async fn restart_from_uninitialized_replaces_the_child_and_starts_dkg() {
 #[tokio::test]
 async fn restart_replaces_an_acknowledged_ceremony_while_start_refuses_it() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_251).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
@@ -3739,9 +3773,12 @@ async fn start_dkg_rejects_invalid_bare_codes_before_any_side_effect() {
     use fedimint_core::setup_code::PeerSetupCode;
 
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 1, 30_220).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 1, reserved_port_base(1)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let (fa_id, seat_id) = create_free_seat(&fleet, 53).await;
     let _seat = fleet.seat_by_id(&seat_id).unwrap();
     let fake = fleet
@@ -3847,7 +3884,7 @@ fn fixture_directory_bound_to(
 #[tokio::test]
 async fn peer_attestation_binds_this_seats_own_config_hash_and_peer() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_930).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 61).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -3876,7 +3913,7 @@ async fn peer_attestation_binds_this_seats_own_config_hash_and_peer() {
 #[tokio::test]
 async fn register_gateway_uses_the_discovered_lnv2_module_and_admin_auth() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_940).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 66).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -3913,7 +3950,7 @@ async fn register_gateway_uses_the_discovered_lnv2_module_and_admin_auth() {
 #[tokio::test]
 async fn federation_binding_is_refused_before_consensus() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_950).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 62).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -3934,7 +3971,7 @@ async fn federation_binding_is_refused_before_consensus() {
 #[tokio::test]
 async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 2, 30_960).await;
+    let config = config(&temp, 2, reserved_port_base(2)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -4009,7 +4046,7 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
 #[tokio::test]
 async fn global_telemetry_rotation_survives_restart() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_970).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -4037,7 +4074,7 @@ async fn global_telemetry_rotation_survives_restart() {
 #[tokio::test]
 async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_960).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 63).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4154,7 +4191,7 @@ async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
 #[tokio::test]
 async fn set_meta_refuses_formation_owned_directory_and_recipient_keys() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_965).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 68).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4188,7 +4225,7 @@ async fn set_meta_refuses_formation_owned_directory_and_recipient_keys() {
 #[tokio::test]
 async fn meta_write_submits_the_directory_and_keeps_the_other_fields() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_970).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 64).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4277,7 +4314,7 @@ async fn meta_write_submits_the_directory_and_keeps_the_other_fields() {
 #[tokio::test]
 async fn app_setting_write_submits_the_exact_string_and_refuses_fedi_operated_keys() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_967).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 74).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4334,7 +4371,7 @@ async fn app_setting_write_submits_the_exact_string_and_refuses_fedi_operated_ke
 #[tokio::test]
 async fn generic_meta_write_preserves_formation_owned_fields_without_revalidating_them() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_972).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 70).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4396,7 +4433,7 @@ async fn generic_meta_write_preserves_formation_owned_fields_without_revalidatin
 #[tokio::test]
 async fn live_structural_policy_excluding_our_account_reports_no_matching_share() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_973).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 70).await;
     let verification = guardian_verification_fee_account();
@@ -4449,7 +4486,7 @@ async fn live_structural_policy_excluding_our_account_reports_no_matching_share(
 #[tokio::test]
 async fn malformed_live_fee_metadata_reports_a_policy_error() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_974).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 70).await;
     let malformed = serde_json::to_vec(&std::collections::BTreeMap::from([(
@@ -4474,7 +4511,7 @@ async fn malformed_live_fee_metadata_reports_a_policy_error() {
 #[tokio::test]
 async fn meta_write_refuses_a_stale_base_without_submitting() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_975).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 65).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4516,7 +4553,7 @@ async fn meta_write_enforces_the_complete_object_cap_before_parse_and_submit() {
     }
 
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_976).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 66).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4602,7 +4639,7 @@ async fn meta_write_enforces_the_complete_object_cap_before_parse_and_submit() {
 #[tokio::test]
 async fn same_base_admission_fences_a_handler_delayed_before_the_seat_queue() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_977).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 67).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4696,7 +4733,7 @@ async fn same_base_admission_fences_a_handler_delayed_before_the_seat_queue() {
 #[tokio::test]
 async fn same_base_admission_survives_an_ambiguous_submit_response() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_978).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 68).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4755,7 +4792,7 @@ async fn same_base_admission_survives_an_ambiguous_submit_response() {
 #[tokio::test]
 async fn recurring_content_under_a_fresh_revision_stales_a_delayed_handler() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_979).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 69).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4837,7 +4874,7 @@ async fn recurring_content_under_a_fresh_revision_stales_a_delayed_handler() {
 #[tokio::test]
 async fn superseded_pin_is_discarded_when_the_base_moves() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_983).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 72).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4903,7 +4940,7 @@ async fn superseded_pin_is_discarded_when_the_base_moves() {
 #[tokio::test]
 async fn revert_then_depart_in_a_new_direction_does_not_wedge() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_982).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 71).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4976,7 +5013,7 @@ async fn revert_then_depart_in_a_new_direction_does_not_wedge() {
 #[tokio::test]
 async fn formation_meta_requires_paired_endpoint_proof_identity_and_key() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_982).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 71).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5062,7 +5099,7 @@ async fn formation_meta_requires_paired_endpoint_proof_identity_and_key() {
 #[tokio::test]
 async fn formation_meta_rejects_rate_below_floor_before_child_access() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_983).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 72).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5092,7 +5129,7 @@ async fn formation_meta_rejects_rate_below_floor_before_child_access() {
 #[tokio::test]
 async fn formation_meta_distinguishes_an_already_published_directory() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_984).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 73).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5128,7 +5165,7 @@ async fn formation_meta_distinguishes_an_already_published_directory() {
 #[tokio::test]
 async fn fee_and_metadata_proposals_cross_block_on_a_shared_admitted_base() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_981).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 70).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5182,7 +5219,7 @@ async fn fee_and_metadata_proposals_cross_block_on_a_shared_admitted_base() {
 #[tokio::test]
 async fn set_meta_fee_rate_refuses_invalid_values_without_child_access() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_980).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 65).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5217,7 +5254,7 @@ async fn set_meta_fee_rate_refuses_invalid_values_without_child_access() {
 #[tokio::test]
 async fn seat_status_guardian_fee_reads_the_seat_without_a_wallet_client() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_985).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 66).await;
     let _seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5262,7 +5299,7 @@ async fn seat_status_guardian_fee_reads_the_seat_without_a_wallet_client() {
 #[tokio::test]
 async fn guardian_fee_rate_update_preserves_partial_live_metadata() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_990).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 66).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5305,7 +5342,7 @@ async fn guardian_fee_rate_update_preserves_partial_live_metadata() {
 #[tokio::test]
 async fn guardian_fee_proposal_below_the_published_minimum_casts_no_vote() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_020).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 71).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5429,9 +5466,12 @@ async fn canonical_guardian_fee_submission(
 #[tokio::test]
 async fn guardian_fee_proposal_canonicalizes_meta_map_independent_of_input_order() {
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 1, 31_000).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 1, reserved_port_base(1)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 67).await;
     let directory = guardian_fee_directory(
         &fixture_client_config(),
@@ -5551,7 +5591,7 @@ async fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
 #[tokio::test]
 async fn opening_the_fleet_migrates_formed_seats_to_the_plaintext_layout() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 2, 31_300).await;
+    let mut config = config(&temp, 2, reserved_port_base(2)).await;
     config.process_spawner = SeatProcessSpawner::Fake(Arc::new(FakeSeatProcessSpawner::default()));
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
@@ -5619,7 +5659,7 @@ async fn fleet_with_backup(config: FleetConfig, sink: Arc<FakeBackupSink>) -> Fl
 #[tokio::test]
 async fn a_wedged_relay_never_withholds_an_invite_code() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_100).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let sink = FakeBackupSink::new();
     let fleet = fleet_with_backup(config.clone(), sink.clone()).await;
     let (fa_id, seat_id) = create_free_seat(&fleet, 41).await;
@@ -5703,7 +5743,7 @@ async fn a_wedged_relay_never_withholds_an_invite_code() {
 #[tokio::test]
 async fn a_missing_guardian_archive_holds_the_publication_not_the_seat() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_104).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let sink = FakeBackupSink::new();
     let fleet = fleet_with_backup(config.clone(), sink.clone()).await;
     let (fa_id, seat_id) = create_free_seat(&fleet, 42).await;
@@ -5740,7 +5780,7 @@ async fn a_missing_guardian_archive_holds_the_publication_not_the_seat() {
 #[tokio::test]
 async fn a_formed_seats_document_carries_its_federation_guard_and_tombstone() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_112).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let sink = FakeBackupSink::new();
     let fleet = fleet_with_backup(config.clone(), sink.clone()).await;
     let (fa_id, seat_id) = create_free_seat(&fleet, 44).await;
@@ -5808,7 +5848,7 @@ async fn a_formed_seats_document_carries_its_federation_guard_and_tombstone() {
 #[tokio::test]
 async fn a_later_publication_never_drops_a_seats_payment() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 2, 31_116).await;
+    let config = config(&temp, 2, reserved_port_base(2)).await;
     let sink = FakeBackupSink::new();
     let wallet = Arc::new(GatedRefundWallet::settling(ClaimOutcome::Success));
     let fleet = Fleet::open_with_wallet(

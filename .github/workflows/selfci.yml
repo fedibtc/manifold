@@ -34,7 +34,8 @@ jobs:
         run: .github/scripts/root-flake-archive "$RUNNER_TEMP/selfci-flake-archive.json" "$RUNNER_TEMP/selfci-nix-roots"
       - uses: cachix/cachix-action@ad2ddac53f961de1989924296a1f236fcfbaa4fc # v15
         with:
-          name: fedibtc
+          name: fedibtc-public
+          extraPullNames: fedibtc
           skipPush: true
         continue-on-error: true
       - name: Run selfci
