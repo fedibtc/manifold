@@ -4816,6 +4816,23 @@ struct NostrEnv<'a> {
     setup_payment_publisher: &'a str,
 }
 
+/// Set by `scripts/test-e2e-local.sh`: each spawned MG logs at INFO, as
+/// production does, into `<data dir>.log`, appended across restarts. A failed
+/// test leaves the file in its temp dir. Without it, as in the Nix check whose
+/// sandbox is discarded, the MG logs ERROR only, to the test's own stderr.
+const MG_E2E_LOG_FILES_ENV: &str = "MG_E2E_LOG_FILES";
+
+fn manifold_guardian_log(data_dir: &Path) -> std::io::Result<Stdio> {
+    if let Some(parent) = data_dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.with_extension("log"))?;
+    Ok(Stdio::from(file))
+}
+
 #[expect(clippy::too_many_arguments)]
 fn spawn_manifold_guardian(
     manifold_guardian_bin: &Path,
@@ -4883,13 +4900,19 @@ fn spawn_routed_manifold_guardian(
         .arg("--first-port-base")
         .arg(first_port_base.to_string())
         .env("MG_E2E_LOCAL_IROH", "1")
-        // Seven fedimintd children otherwise emit tens of MiB of INFO logs,
-        // swamping the CI runner and obscuring the test's own milestones.
-        .env("RUST_LOG", "error")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
         .kill_on_drop(true);
+    // Seven fedimintd children emit tens of MiB at INFO, which would swamp
+    // the test's own output, so INFO goes to a file or not at all.
+    if env::var_os(MG_E2E_LOG_FILES_ENV).is_some() {
+        command
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .stderr(manifold_guardian_log(data_dir)?);
+    } else {
+        command.env("RUST_LOG", "error").stderr(Stdio::inherit());
+    }
     if let Some(overrides) = iroh_overrides {
         // 0.11 uses NodeTickets; 0.12 accepts plain socket addresses.
         // Both point at the same isolated local guardian identities.
