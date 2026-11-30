@@ -626,8 +626,10 @@ mod tests {
             1024,
             256 * 1024,
             2,
-            Duration::from_secs(1),
-            Duration::from_secs(1),
+            Duration::from_secs(10),
+            // The attacker's slow writers hold the shared pool until this
+            // deadline, so a call starved by them would take this long.
+            Duration::from_secs(60),
         )
         .with_method_response_write_limits([("unrelated", 1)]);
         let router = Router::builder(server_endpoint)
@@ -656,7 +658,7 @@ mod tests {
             unread_streams.push(recv);
         }
 
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while protocol.response_write_permits.available_permits() != 0
                 || protocol.stream_permits.available_permits() != 2
             {
@@ -672,8 +674,9 @@ mod tests {
         let legitimate_connection = legitimate_endpoint
             .connect(router.endpoint().addr(), ALPN)
             .await?;
+        // Well under the writer deadline, with room for a loaded CI host.
         let response = tokio::time::timeout(
-            Duration::from_millis(250),
+            Duration::from_secs(10),
             RpcClient::new(legitimate_connection).call::<_, Vec<u8>>("unrelated", ()),
         )
         .await??;
