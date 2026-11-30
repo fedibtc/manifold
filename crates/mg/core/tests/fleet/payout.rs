@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use anyhow::Context as _;
 use fedi_decentralized_domain::{AdmittedFeaturePolicy, FeatureConfigContent};
 use fedi_decentralized_service_manifold_guardian::{
     InviteCode, LockedBlindedSignature, PaymentTerms, QuoteTerms, RefundIssuance, RefundTransaction,

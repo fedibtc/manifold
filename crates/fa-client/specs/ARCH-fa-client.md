@@ -160,7 +160,9 @@ signed `StartDkg` wave. The ordinary entry point leaves the optional
 callback absent. An ordinary resume repeats the idempotent `StartDkg` wave
 with the same durable guardian codes; each MG retains the first start
 callback it accepts for delivery, while an MG without callback delivery
-configured discards it and proceeds callback-free.
+configured discards it and proceeds callback-free. A seat that answers
+`StartDkg` with `SeatUnavailable` while its guardian restarts, as after a
+failed ceremony, is retried until the run deadline.
 Callback state is deliberately absent from `FormationSnapshot`: a push is
 non-authoritative transport, while the durable formation driver remains the
 only source of lifecycle progress after the app resumes.
@@ -685,7 +687,9 @@ observes success or replays the idempotent typed mutation.
 `federation_stats` asks every formed seat's MG for its guardian's FA Stats
 in one pass, with no lease, retries or stored state. Custody comes from
 consensus; active wallets come from guardian-local client backups, so a moved
-or restored guardian reports that window as partial. Volume covers the 1008
+or restored guardian undercounts for its first 30 days. Its count is still
+complete: the median below keeps a minority of such guardians from pulling
+the figure below every other guardian's count. Volume covers the 1008
 and 4320 module consensus blocks before the current 144-block bucket, which is
 about 7 and 30 days, not calendar spans. For each figure the FA
 takes the lower median of the complete answers once at least 2f+1 guardians

@@ -16,7 +16,7 @@ use fedimint_core::core::OperationId;
 use fedimint_core::{Amount, TieredMulti};
 use fedimint_mint_client::{
     MintClientModule, MintOperationMeta, MintOperationMetaVariant, NotesSelector, OOBNotes,
-    ReissueExternalNotesState,
+    ReissueExternalNotesState, SelectNotesError,
 };
 use fedimint_mint_common::config::FeeConsensus;
 use fedimint_mintv2_client::{
@@ -105,9 +105,11 @@ impl<Note: Send> NotesSelector<Note> for AllNotes {
         stream: impl futures::Stream<Item = (Amount, Note)> + Send,
         _requested_amount: Amount,
         _fee_consensus: FeeConsensus,
-    ) -> anyhow::Result<TieredMulti<Note>> {
+    ) -> Result<TieredMulti<Note>, SelectNotesError> {
         let notes: TieredMulti<Note> = stream.collect::<Vec<_>>().await.into_iter().collect();
-        anyhow::ensure!(notes.count_items() > 0, "no balance to pay out");
+        if notes.count_items() == 0 {
+            return Err(SelectNotesError::Custom("no balance to pay out".into()));
+        }
         Ok(notes)
     }
 }

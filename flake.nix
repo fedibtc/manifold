@@ -21,9 +21,11 @@
       url = "github:fedibtc/peerbadge-sdk";
       flake = false;
     };
-    # fedi34 is fedi33 plus client APIs that start a payout (Lightning or
-    # ecash) under an operation id the caller names.
-    fedimint.url = "github:fedibtc/fedimint/v0.12.0-fedi34";
+    # Fedi's 0.13 fork: v0.12.0-fedi34 merged into upstream releases/v0.13,
+    # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
+    # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
+    # MGs.
+    fedimint.url = "github:fedibtc/fedimint/v0.13.1-fedi1";
     # Stability Pool v2 module crates. MG bundles the server module; FLIP and
     # fa-client use the client.
     stability-pool = {
@@ -224,7 +226,11 @@
         stabilityPoolPatched = pkgs.applyPatches {
           name = "stability-pool-config-version";
           src = stability-pool;
-          patches = [ ./patches/stability-pool-config-version.patch ];
+          patches = [
+            ./patches/stability-pool-config-version.patch
+            # Adapts the stability-pool module to the Fedimint 0.13 API.
+            ./patches/stability-pool-fedimint-0.13.patch
+          ];
         };
         linkExternalDeps = pkgs.writeShellScriptBin "link-external-deps" ''
           set -eu
@@ -311,7 +317,7 @@
           "crates"
           # The cloud telemetry policy checks its reviewed source manifest from
           # Rust tests, so it must be present in the filtered Nix build source.
-          "docs/telemetry/fedimint-metrics-v0.12.0-fedi34.tsv"
+          "docs/telemetry/fedimint-metrics-v0.13.1-fedi1.tsv"
           # Same arrangement for the captured guardian response those tests
           # replay through the shipped policy. The manifest above records what
           # the pinned source registers; this records what a running producer
@@ -1028,13 +1034,14 @@
         # Single source of truth for the bundled fedimintd's fork release.
         # `fleetManagerReleaseSync` binds this to the Fedimint source revision,
         # the package README, and the OCI label. DKG uses a separate typed
-        # major/minor/vendor identity, independent of the fork tag revision.
-        fedimintdRelease = "0.12.0-fedi34";
+        # major/minor/vendor identity, independent of the fork tag revision: this
+        # 0.13 line advertises the 0.12 one, so it forms federations with 0.12 MGs.
+        fedimintdRelease = "0.13.1-fedi1";
         fedimintdDkgVersion = "0.12.0+fedi";
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
-        fedimintdMetricVersion = "0.12.0";
-        fedimintSourceRev = "9868aaa30b26c9cebdcdb7720a02d6714727c207";
+        fedimintdMetricVersion = "0.13.1";
+        fedimintSourceRev = "b106236579484d42bf861730e7d4fd4b6cc43ac6";
         stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
         fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
@@ -1247,7 +1254,7 @@
             ''
               set -euo pipefail
 
-              manifest=${./docs/telemetry/fedimint-metrics-v0.12.0-fedi34.tsv}
+              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi1.tsv}
               privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
               source=${fedimint.outPath}
               stability_pool_source=${stabilityPoolPatched}

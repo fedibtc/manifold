@@ -67,6 +67,13 @@ pub const DEFAULT_SEAT_MONTHLY_DATA_GB: u32 = 65;
 /// the figure gets [`DEFAULT_SEAT_MONTHLY_DATA_GB`].
 pub const SETUP_PAYMENT_SEAT_MONTHLY_DATA_GB_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000;
 
+/// Smallest and largest Aleph idle round delay a publication may set, in
+/// milliseconds. A federation formed by MGs orders 3600 rounds per session
+/// and a seat's fedimintd exits when a session lasts over an hour, so an
+/// idle session, at one round per delay, must stay under one second per
+/// round with room for the network.
+pub const SETUP_PAYMENT_ALEPH_IDLE_ROUND_DELAY_MS_RANGE: std::ops::RangeInclusive<u64> = 1..=900;
+
 const DEFAULT_SEAT_MONTHLY_DATA: NonZeroU32 =
     NonZeroU32::new(DEFAULT_SEAT_MONTHLY_DATA_GB).expect("the default is nonzero");
 
@@ -452,6 +459,30 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardian_link: Option<bool>,
 
+    /// The delay, in milliseconds, between the consensus units of an MG
+    /// seat's fedimintd while it has nothing to order: slow idle rounds
+    /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
+    /// Optional on the wire: absent means off, every unit at the normal
+    /// pace. A change reaches every running seat without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aleph_idle_round_delay_ms: Option<u64>,
+
+    /// Kill switch: MGs start their seats' fedimintd with 0.12's iroh QUIC
+    /// timeouts, 60s idle and 30s keep-alive, instead of 0.13's 5s and 1s
+    /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
+    /// Optional on the wire: absent means off. A change reaches a seat when
+    /// its fedimintd next starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iroh_legacy_timeouts: Option<bool>,
+
+    /// Kill switch: seats' fedimintd vote the walletv2 block count as 0.12
+    /// does, one block further behind the chain tip than 0.13
+    /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
+    /// Optional on the wire: absent means off. A change reaches every running
+    /// seat without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walletv2_legacy_vote_delay: Option<bool>,
+
     /// Whether MGs refuse to start new ecash payouts, so Fedi can switch the
     /// payout method off without a release. Optional on the wire: absent or
     /// `false` means ecash payouts are on. Lightning payouts, and the status
@@ -503,6 +534,9 @@ pub struct AdmittedFeaturePolicy {
     max_pressure_percent: MaxPressurePercent,
     guardian_transfer_v2: Option<bool>,
     guardian_link: Option<bool>,
+    aleph_idle_round_delay_ms: Option<u64>,
+    iroh_legacy_timeouts: bool,
+    walletv2_legacy_vote_delay: bool,
     ecash_payouts_disabled: bool,
     min_mg_version: Option<MgVersion>,
     recommended_min_mg_version: Option<MgVersion>,
@@ -692,6 +726,13 @@ impl FeaturePolicy {
         {
             return Err(SetupPaymentFederationsContentError::InvalidMaxPressure);
         }
+        if content
+            .aleph_idle_round_delay_ms
+            .is_some_and(|delay| !SETUP_PAYMENT_ALEPH_IDLE_ROUND_DELAY_MS_RANGE.contains(&delay))
+        {
+            return Err(SetupPaymentFederationsContentError::AlephIdleRoundDelayOutOfRange);
+        }
+        let aleph_idle_round_delay_ms = content.aleph_idle_round_delay_ms;
         let max_guardian_offline_secs = content
             .max_guardian_offline_secs
             .unwrap_or(DEFAULT_MAX_GUARDIAN_OFFLINE_SECS);
@@ -743,6 +784,9 @@ impl FeaturePolicy {
             max_pressure_percent,
             guardian_transfer_v2: content.guardian_transfer_v2,
             guardian_link: content.guardian_link,
+            aleph_idle_round_delay_ms,
+            iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(false),
+            walletv2_legacy_vote_delay: content.walletv2_legacy_vote_delay.unwrap_or(false),
             ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
             min_mg_version: content.min_mg_version,
             recommended_min_mg_version: content.recommended_min_mg_version,
@@ -844,6 +888,28 @@ impl AdmittedFeaturePolicy {
         self.guardian_link
     }
 
+    /// Return the delay, in milliseconds, between a seat's consensus units
+    /// while it has nothing to order; `None`, the normal pace, when the
+    /// event omits it.
+    #[must_use]
+    pub fn aleph_idle_round_delay_ms(&self) -> Option<u64> {
+        self.aleph_idle_round_delay_ms
+    }
+
+    /// Return whether seats start with 0.12's iroh timeouts; off when the
+    /// event omits the flag.
+    #[must_use]
+    pub fn iroh_legacy_timeouts(&self) -> bool {
+        self.iroh_legacy_timeouts
+    }
+
+    /// Return whether seats vote the walletv2 block count as 0.12 does; off
+    /// when the event omits the flag.
+    #[must_use]
+    pub fn walletv2_legacy_vote_delay(&self) -> bool {
+        self.walletv2_legacy_vote_delay
+    }
+
     /// Whether MGs refuse to start new ecash payouts; `false` when the event
     /// omits the switch.
     #[must_use]
@@ -910,6 +976,9 @@ pub enum PolicyContentError {
     /// The published per-seat disk figure is outside the admitted range.
     SeatDiskOutOfRange,
 
+    /// The published Aleph idle round delay is outside the admitted range.
+    AlephIdleRoundDelayOutOfRange,
+
     /// The published per-MG seat limit is above the admitted maximum.
     MaxSeatsPerMgTooHigh,
 
@@ -962,6 +1031,9 @@ impl core::fmt::Display for PolicyContentError {
             }
             Self::SeatDiskOutOfRange => {
                 "setup-payment federation set sets a per-seat disk figure outside the admitted range"
+            }
+            Self::AlephIdleRoundDelayOutOfRange => {
+                "setup-payment federation set sets an Aleph idle round delay outside the admitted range"
             }
             Self::MaxSeatsPerMgTooHigh => {
                 "setup-payment federation set sets a per-MG seat limit above the admitted maximum"

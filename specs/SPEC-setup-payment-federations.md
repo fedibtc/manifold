@@ -283,6 +283,25 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   Optional: absent means the Manifold environment's default, on in
   development and staging and off in production. Older MGs and FAs that
   admit unknown fields ignore it;
+- `aleph_idle_round_delay_ms`, the delay in milliseconds between the
+  consensus units of an MG seat's fedimintd while it has nothing to order,
+  from 1 to 900: a federation formed by MGs orders 3600 rounds per session,
+  and fedimintd exits when a session lasts over an hour. Optional: absent
+  means off, every unit at the normal pace, in every environment. MGs apply
+  a change to their running seats without restarting them, so omitting it
+  is the rollback. Older MGs and FAs that admit unknown fields ignore it;
+- `iroh_legacy_timeouts` and `walletv2_legacy_vote_delay`, booleans that
+  turn off a fedimint 0.13 behaviour in the MG's seats. Each restores what
+  fedimint 0.12 did, so publishing `true` is the rollback of that behaviour.
+  `iroh_legacy_timeouts` starts each seat's fedimintd with 0.12's iroh QUIC
+  timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1;
+  a seat takes a change when its fedimintd next starts.
+  `walletv2_legacy_vote_delay` makes each seat vote the walletv2 block count
+  one block further behind the chain tip, as 0.12 does; MGs apply a change
+  to their running seats without restarting them. Guardians with a switch
+  on and guardians with it off agree on every consensus outcome. Optional:
+  absent means off in every environment. MGs before the 0.13 line run 0.12
+  and ignore both, as do FAs that admit unknown fields;
 - `ecash_payouts_disabled`, a boolean that stops MGs from starting new ecash
   payouts ([SPEC-admin-socket](../crates/mg/specs/SPEC-admin-socket.md)).
   Optional: absent, `null` or `false` means ecash payouts are on. A running

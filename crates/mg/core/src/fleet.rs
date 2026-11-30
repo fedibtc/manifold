@@ -19,7 +19,7 @@ use std::sync::{
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, anyhow};
+use anyhow::anyhow;
 use fedi_decentralized_domain::Pubkey;
 use fedi_decentralized_service_manifold_guardian::{
     CreateSeatResponse, FaId, FederationId, GuardianTelemetrySeat, Plan, QuoteId, QuoteTerms,
@@ -93,6 +93,11 @@ pub struct FleetConfig {
     /// Fresh destination trust admission, independent of the FA's grant.
     pub replacement_guardian_verifier:
         Arc<dyn crate::replacement_guardian::ReplacementGuardianVerifier>,
+    /// The admitted feature policy the seats' fedimintd switches follow
+    /// ([`crate::fedimintd_features`]). The fleet reads it before its first
+    /// seat starts, because some switches are fixed at process start.
+    pub fedimintd_features_policy:
+        tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
 }
 
 /// Payment has already been authenticated and verified offline. Fleet owns
@@ -273,7 +278,7 @@ impl FleetNostrHost {
 /// membership — bumping the offer epoch when a member was removed — in one
 /// database transaction ([`Db::replace_setup_payment_policy`]).
 pub struct FleetSetupPaymentPolicyStore {
-    fleet: Arc<Fleet>,
+    db: Db,
 }
 
 /// Durable cache owned by the fleet and populated only by explicit
@@ -285,12 +290,6 @@ pub struct FleetHolderAuthorizationStore {
 impl FleetHolderAuthorizationStore {
     pub fn new(db: Db) -> Self {
         Self { db }
-    }
-
-    pub fn for_fleet(fleet: &Fleet) -> Self {
-        Self {
-            db: fleet.db.clone(),
-        }
     }
 
     pub async fn load(&self, max_issued_at: u64) -> anyhow::Result<Option<String>> {
@@ -314,13 +313,13 @@ impl FleetHolderAuthorizationStore {
 }
 
 impl FleetSetupPaymentPolicyStore {
-    pub fn new(fleet: Arc<Fleet>) -> Self {
-        Self { fleet }
+    pub fn new(db: Db) -> Self {
+        Self { db }
     }
 
     /// Load the durably retained complete event JSON, if any.
     pub async fn load(&self) -> anyhow::Result<Option<String>> {
-        Ok(self.fleet.db.setup_payment_event_json().await?)
+        Ok(self.db.setup_payment_event_json().await?)
     }
 
     /// Atomically retain a newly admitted event (already authenticated and
@@ -341,8 +340,7 @@ impl FleetSetupPaymentPolicyStore {
             .iter()
             .map(|(federation_id, _)| FederationId(federation_id.0.clone()))
             .collect();
-        self.fleet
-            .db
+        self.db
             .replace_setup_payment_policy(event_json, &member_ids)
             .await?;
         Ok(())
@@ -380,6 +378,9 @@ pub struct Fleet {
     /// The operator's linked phone: offer and evaluator memory
     /// ([`crate::guardian_link`]).
     pub(crate) guardian_link: crate::guardian_link::GuardianLinkState,
+    /// The runtime switches seats set on their fedimintd
+    /// ([`crate::fedimintd_features`]); every seat loop watches them.
+    pub(crate) fedimintd_features: tokio::sync::watch::Sender<crate::fedimintd_features::Features>,
     /// The admitted feature policy, bound once by the daemon when its Nostr
     /// boundary exists. Unbound reads as no policy admitted yet.
     feature_policy: std::sync::OnceLock<
@@ -528,9 +529,10 @@ impl Fleet {
         let fedimint_connectors =
             fedimint_connectors::ConnectorRegistry::build_from_server_defaults()
                 .bind()
-                .await
-                .context("bind native Fedimint API connectors")?;
+                .await;
         let transfer_wake = crate::transfer_worker::TransferWake::default();
+        let fedimintd_features =
+            crate::fedimintd_features::follow_policy(config.fedimintd_features_policy.clone());
         let mut map = HashMap::new();
         for seat in db.list_seats().await? {
             let SeatRecord {
@@ -563,6 +565,7 @@ impl Fleet {
                     completion_hooks: completion_hooks.wake_handle(),
                     transfer_wake: transfer_wake.clone(),
                     process_spawner: config.process_spawner.clone(),
+                    fedimintd_features: fedimintd_features.subscribe(),
                 },
             );
             map.insert(seat.facts().seat_id.clone(), seat);
@@ -596,6 +599,7 @@ impl Fleet {
             replacement_admissions: Semaphore::new(4),
             seat_readiness: Mutex::new(None),
             guardian_link: Default::default(),
+            fedimintd_features,
             feature_policy: std::sync::OnceLock::new(),
             iroh_endpoint_id: std::sync::OnceLock::new(),
         };
@@ -1174,6 +1178,7 @@ impl Fleet {
                 completion_hooks: self.completion_hooks.wake_handle(),
                 transfer_wake: self.transfers.wake_handle(),
                 process_spawner: self.config.process_spawner.clone(),
+                fedimintd_features: self.fedimintd_features.subscribe(),
             },
         );
         seats.insert(seat.facts().seat_id.clone(), seat.clone());

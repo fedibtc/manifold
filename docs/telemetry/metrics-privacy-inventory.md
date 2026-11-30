@@ -9,8 +9,8 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`9868aaa30b26c9cebdcdb7720a02d6714727c207` (tag `v0.12.0-fedi34`). The machine-checked
-[`fedimint-metrics-v0.12.0-fedi34.tsv`](./fedimint-metrics-v0.12.0-fedi34.tsv)
+`b106236579484d42bf861730e7d4fd4b6cc43ac6` (tag `v0.13.1-fedi1`). The machine-checked
+[`fedimint-metrics-v0.13.1-fedi1.tsv`](./fedimint-metrics-v0.13.1-fedi1.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or
 that source registration set drifts. Compared with fedi13, the fedi15 source
@@ -38,7 +38,11 @@ database and read through an admin API endpoint; it registers no metrics. fedi30
 AlephBFT backup units in batches and tunes the RocksDB WAL; it registers no metrics either. fedi33
 reports deposit progress from the wallet and walletv2 modules and guards the connector pool with
 a std mutex, and fedi34 adds client APIs that start a payout under a caller-named operation id;
-neither registers metrics. The existing
+neither registers metrics.
+fedi30-idle lets an idle guardian create AlephBFT units at a slower pace, switched at
+runtime over the driven control channel, and adds the
+`consensus_transaction_ordering_latency_seconds` histogram: the ordering latency of
+batches that carry a transaction, without labels. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
@@ -54,8 +58,8 @@ register no Prometheus metric families of their own. "Including SPv2" and
 Cargo-selected `fedibtc/stability-pool` and `fedixyz/fedi` server sources, not
 that they can be omitted from future review.
 
-The bundled Fedimint release label is `0.12.0-fedi34`, while `fedimintd` emits its
-upstream Cargo package version `0.12.0` in `app_start_ts{version=...}`. That
+The bundled Fedimint release label is `0.13.1-fedi1`, while `fedimintd` emits its
+Cargo package version `0.13.1` in `app_start_ts{version=...}`. That
 reviewed baseline selects the current safe shapes; it is not a collector
 target-version requirement. The collector accepts bounded release metadata from
 older and newer sources when the marker is otherwise valid, and still admits
@@ -72,7 +76,7 @@ All names below receive the registry's `fm_` prefix.
 | backups / active-wallet proxy | `backup_counts` | gauge | `timeframe`, restricted to `1d`, `1w`, `1m`, `3m`, `all_time` |
 | backups | `backup_write_size_bytes` | histogram | none; aggregate size distribution |
 | consensus | `consensus_session_count` | gauge | none |
-| consensus | `consensus_tx_processed_inputs`, `consensus_tx_processed_outputs`, `consensus_ordering_latency_seconds` | histogram | none; transaction shape and timing |
+| consensus | `consensus_tx_processed_inputs`, `consensus_tx_processed_outputs`, `consensus_ordering_latency_seconds`, `consensus_transaction_ordering_latency_seconds` | histogram | none; transaction shape and timing |
 | consensus | `consensus_items_processed_total` | counter | `peer_id`, an at-most-five-byte value parseable as `u16`; bounded producer-owned operational dimension, not collector-verified config membership |
 | consensus | `consensus_item_processing_duration_seconds` | histogram | `peer_id`, an at-most-five-byte value parseable as `u16`; bounded producer-owned operational dimension, not collector-verified config membership |
 | consensus | `consensus_item_processing_module_audit_duration_seconds` | histogram | `module_id` is exactly `65535`; `module_kind` is exactly one of `lnv2`, `meta`, `mintv2`, `walletv2`, `multi_sig_stability_pool` |

@@ -313,7 +313,11 @@ impl V2Fallback {
 fn v2_fallback_reason(error: &SelectGatewayError) -> V2Fallback {
     match error {
         SelectGatewayError::NoGatewaysAvailable => V2Fallback::NoAnnouncements,
-        SelectGatewayError::GatewaysUnresponsive => V2Fallback::NoResponsiveSupportedGateway,
+        // Only receive-gateway selection reports `NoGatewayAcceptsReceives`;
+        // a gateway that answered without the routing the payout needs.
+        SelectGatewayError::GatewaysUnresponsive | SelectGatewayError::NoGatewayAcceptsReceives => {
+            V2Fallback::NoResponsiveSupportedGateway
+        }
         SelectGatewayError::FailedToRequestGateways(_) => V2Fallback::AnnouncementQueryFailed,
     }
 }
