@@ -1284,7 +1284,7 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
             &temp,
             port_base,
             &iroh_overrides,
-            None,
+            Some(nostr),
             &invite,
             &EcashPayoutSource::GuardianFee { seat_id },
             MintGeneration::V2,
