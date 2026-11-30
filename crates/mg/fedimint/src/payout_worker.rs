@@ -132,27 +132,27 @@ impl EcashPayoutWorker for PayoutWorker {
         &self,
         request_id: &PayoutRequestId,
     ) -> anyhow::Result<PayoutJobStatusWire> {
-        Ok(self.cancel(request_id).await?.to_wire(true))
+        Ok(self.cancel(request_id).await?.to_wire_with_token())
     }
     async fn list_payouts(&self) -> anyhow::Result<Vec<PayoutJobStatusWire>> {
         Ok(self
             .list()
             .await?
             .iter()
-            .map(|status| status.to_wire(false))
+            .map(|status| status.to_listed_wire())
             .collect())
     }
     async fn payout_status(
         &self,
         request_id: &PayoutRequestId,
     ) -> anyhow::Result<PayoutJobStatusWire> {
-        Ok(self.status(request_id, false).await?.to_wire(true))
+        Ok(self.status(request_id, false).await?.to_wire_with_token())
     }
     async fn await_payout(
         &self,
         request_id: &PayoutRequestId,
     ) -> anyhow::Result<PayoutJobStatusWire> {
-        Ok(self.status(request_id, true).await?.to_wire(true))
+        Ok(self.status(request_id, true).await?.to_wire_with_token())
     }
     async fn payment_drain_status(&self, federation_id: &FederationId) -> WalletDrainStatusWire {
         let status = match (self.wallet.as_ref(), federation_id.0.parse()) {
@@ -1086,9 +1086,14 @@ mod tests {
         newer.push("a-old-open".to_owned());
         assert_eq!(ids(&worker.list().await.unwrap()), newer);
         // The single-job answer still hands the token over.
-        let status =
-            serde_json::to_value(worker.status(&old_open, false).await.unwrap().to_wire(true))
-                .unwrap();
+        let status = serde_json::to_value(
+            worker
+                .status(&old_open, false)
+                .await
+                .unwrap()
+                .to_wire_with_token(),
+        )
+        .unwrap();
         assert_eq!(status["ecash"]["state"], "issued");
         assert!(status["ecash"]["token"].is_string());
         drop(lightning);
@@ -1472,6 +1477,15 @@ impl PayoutNative for WalletPayoutNative {
     }
 }
 
+/// Whether Fedimint has cached the operation's outcome.
+async fn has_cached_outcome(client: &ClientHandleArc, id: &PayoutOperationId) -> bool {
+    client
+        .operation_log()
+        .get_operation(id.to_native())
+        .await
+        .is_some_and(|entry| entry.outcome_time().is_some())
+}
+
 /// How long a status read may take to replay a finished payment's updates.
 const SETTLED_REPLAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1479,7 +1493,9 @@ const SETTLED_REPLAY_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// caches an operation's outcome only when a subscriber drains its updates,
 /// so a payment nobody awaited reads `unknown` once its state machines stop.
 /// Its updates then replay from the database at once, so draining them here
-/// caches and reports the real outcome.
+/// caches and reports the real outcome. An outcome already cached that still
+/// reads `unknown` (an unexpected error) is final, so it is not replayed on
+/// every read.
 async fn settled_status(
     client: &ClientHandleArc,
     id: &PayoutOperationId,
@@ -1487,6 +1503,7 @@ async fn settled_status(
     let status = crate::payout_status(client, id).await?;
     if status.state() != crate::wallet_drain::OutgoingState::Unknown
         || status.has_active_state_machines()
+        || has_cached_outcome(client, id).await
     {
         return Ok(status);
     }
