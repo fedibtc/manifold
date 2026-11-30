@@ -513,30 +513,26 @@ impl TryFrom<CompletionCallbackRow> for CompletionCallbackRecord {
 impl Db {
     /// Resolve immutable replay and already-stale requests from a read snapshot,
     /// then make every potentially accepting decision again at SQLite's writer
-    /// boundary. An existing seat always wins over a later epoch change.
+    /// boundary. An existing seat always wins over a later epoch change. A
+    /// request carrying a grant skips the snapshot and is decided at the writer
+    /// boundary alone.
     pub(crate) async fn admit_seat(
         &self,
         new_seat: NewSeat,
         offer_epoch: OfferEpoch,
         first_port_base: crate::facts::PortBase,
     ) -> Result<SeatAdmissionResult, DbError> {
-        let (existing, epoch) = self.admission_snapshot(&new_seat.seat_id).await?;
-        if let Some(facts) = existing {
-            return Ok(SeatAdmissionResult::Existing(facts));
-        }
-        // Same order as the writer boundary below. A refusal read here stays
-        // true: an install never changes, and a nonce is never unused or
-        // unrevoked again.
-        if seat_grant_unusable(
-            &mut *self.pool().acquire().await?,
-            new_seat.seat_grant.as_ref(),
-        )
-        .await?
-        {
-            return Ok(SeatAdmissionResult::SeatGrantUnusable);
-        }
-        if epoch != offer_epoch {
-            return Ok(SeatAdmissionResult::OfferChanged);
+        // A grant is judged inside the admission transaction alone: reads
+        // outside it could see no seat and then the grant used by that very
+        // seat, refusing a concurrent replay that should return it.
+        if new_seat.seat_grant.is_none() {
+            let (existing, epoch) = self.admission_snapshot(&new_seat.seat_id).await?;
+            if let Some(facts) = existing {
+                return Ok(SeatAdmissionResult::Existing(facts));
+            }
+            if epoch != offer_epoch {
+                return Ok(SeatAdmissionResult::OfferChanged);
+            }
         }
 
         self.admit_seat_at_writer_boundary(new_seat, offer_epoch, first_port_base)
