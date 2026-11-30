@@ -90,3 +90,39 @@ it.each([
   expect(screen.queryByRole('button', { name: 'Copy guardian code' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Create a guardian code' })).toBeTruthy();
 });
+
+// The daemon confirmed the revocation; a list read failing afterwards must not
+// leave the code shown as unused with its Show code and Revoke still offered.
+it('should show a confirmed revocation even when the next list read fails', async () => {
+  let listReads = 0;
+  vi.spyOn(adminCallModule, 'adminCall').mockImplementation((request) => {
+    if (request === 'Onboarding') return Promise.resolve({ badgeless_mg: true });
+    if (request === 'ShowCapacity') return Promise.resolve({ available_slots: 2 });
+    if (request === 'ListSeatGrants') {
+      listReads += 1;
+      return listReads === 1
+        ? Promise.resolve({ grants: [unused] })
+        : Promise.reject(new Error('relay down'));
+    }
+    if (typeof request === 'object' && 'RevokeSeatGrant' in request) {
+      return Promise.resolve({ ...unused, status: { state: 'revoked' } });
+    }
+    return Promise.resolve({});
+  });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '/', element: <GuardianCodesPage /> }]);
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  );
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke code' }));
+
+  await screen.findByText('Revoked');
+  await waitFor(() => expect(listReads).toBeGreaterThan(1));
+  expect(screen.getByText('Revoked')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Show code' })).toBeNull();
+  expect(screen.queryByText('Unused')).toBeNull();
+});
