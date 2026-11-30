@@ -71,7 +71,10 @@ const GUARDIAN_COUNT: usize = 7;
 const MG_PORT_STRIDE: u16 = 100;
 const PAID_GUARDIAN_COUNT: usize = 7;
 const LOCATOR_TIMEOUT: Duration = Duration::from_secs(5);
-const FA_CLI_TIMEOUT: Duration = Duration::from_secs(60);
+/// One fa-cli formation run. Its DKG alone took 8 to 40 s, 24 s median, on 16
+/// CPUs shared with the rest of the local suite. A 60 s bound left little
+/// room for startup and the first session, and loaded runs overran it.
+const FA_CLI_TIMEOUT: Duration = Duration::from_secs(150);
 const FEDIMINT_CLI_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// One consensus meta read against an already-joined federation.
 const FEDIMINT_CLI_META_TIMEOUT: Duration = Duration::from_secs(15);
