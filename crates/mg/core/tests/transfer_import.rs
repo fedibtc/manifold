@@ -121,9 +121,8 @@ impl Destination {
     }
 }
 
-async fn destination(port: u16) -> Destination {
+async fn destination() -> Destination {
     destination_with_capabilities(
-        port,
         Arc::new(crate::transfer_source::UnavailableTransferSource),
         Arc::new(crate::transfer_native::tests::CoreConfigValidator),
     )
@@ -131,13 +130,11 @@ async fn destination(port: u16) -> Destination {
 }
 
 async fn destination_with_capabilities(
-    port: u16,
     source: Arc<dyn crate::transfer_source::TransferSource>,
     validator: Arc<dyn crate::transfer_native::GuardianConfigValidator>,
 ) -> Destination {
     destination_in(
         TempDir::new().unwrap(),
-        port,
         source,
         validator,
         fedi_decentralized_manifold_environment::ManifoldEnvironment::Development,
@@ -148,13 +145,12 @@ async fn destination_with_capabilities(
 
 async fn destination_in(
     root: TempDir,
-    port: u16,
     source: Arc<dyn crate::transfer_source::TransferSource>,
     validator: Arc<dyn crate::transfer_native::GuardianConfigValidator>,
     environment: fedi_decentralized_manifold_environment::ManifoldEnvironment,
     first_child: Vec<FakeDkgStep>,
 ) -> Destination {
-    let mut config = config(&root, 1, port).await;
+    let mut config = config(&root, 1, reserved_port_base(1)).await;
     config.manifold_environment = environment;
     config.guardian_config_validator = validator;
     config.transfer_source = source;
@@ -251,7 +247,6 @@ async fn worker_pull_authenticates_imports_and_retries_without_refetching_accept
     use fedi_decentralized_service_manifold_guardian::{ManifoldGuardianService, PullSeatRequest};
     let (source, mut calls) = tokio::sync::mpsc::unbounded_channel();
     let d = destination_with_capabilities(
-        32_145,
         Arc::new(ControlledSource(source)),
         Arc::new(crate::transfer_native::tests::CoreConfigValidator),
     )
@@ -312,7 +307,6 @@ async fn worker_pull_authenticates_imports_and_retries_without_refetching_accept
 #[tokio::test]
 async fn a_development_worker_asks_again_promptly_while_the_source_reports_progress() {
     let wait = wait_after_four_progress_answers(
-        32_173,
         fedi_decentralized_manifold_environment::ManifoldEnvironment::Development,
     )
     .await;
@@ -325,7 +319,6 @@ async fn a_development_worker_asks_again_promptly_while_the_source_reports_progr
 #[tokio::test]
 async fn a_staging_worker_backs_off_while_the_source_reports_progress() {
     let wait = wait_after_four_progress_answers(
-        32_174,
         fedi_decentralized_manifold_environment::ManifoldEnvironment::Staging,
     )
     .await;
@@ -338,14 +331,12 @@ async fn a_staging_worker_backs_off_while_the_source_reports_progress() {
 /// Answers the destination's first four requests with progress and returns
 /// how long it waits before the fifth. Backing off from 500ms waits 4s.
 async fn wait_after_four_progress_answers(
-    port: u16,
     environment: fedi_decentralized_manifold_environment::ManifoldEnvironment,
 ) -> Duration {
     use fedi_decentralized_service_manifold_guardian::ManifoldGuardianError;
     let (source, mut calls) = tokio::sync::mpsc::unbounded_channel();
     let d = destination_in(
         TempDir::new().unwrap(),
-        port,
         Arc::new(ControlledSource(source)),
         Arc::new(crate::transfer_native::tests::CoreConfigValidator),
         environment,
@@ -380,7 +371,6 @@ async fn wait_after_four_progress_answers(
 async fn a_grant_signed_again_for_the_same_move_keeps_the_outstanding_rpc() {
     let (source, mut calls) = tokio::sync::mpsc::unbounded_channel();
     let mut d = destination_with_capabilities(
-        32_149,
         Arc::new(ControlledSource(source)),
         Arc::new(crate::transfer_native::tests::CoreConfigValidator),
     )
@@ -446,12 +436,8 @@ async fn worker_shutdown_joins_native_validation_before_returning_or_accepting()
         release: std::sync::Condvar::new(),
     });
     let _release_on_panic = ReleaseValidator(validator.clone());
-    let d = destination_with_capabilities(
-        32_153,
-        Arc::new(ControlledSource(source)),
-        validator.clone(),
-    )
-    .await;
+    let d =
+        destination_with_capabilities(Arc::new(ControlledSource(source)), validator.clone()).await;
     d.admit().await;
     let call = tokio::time::timeout(Duration::from_secs(5), calls.recv())
         .await
@@ -490,7 +476,6 @@ async fn worker_shutdown_joins_native_validation_before_returning_or_accepting()
 async fn worker_reopens_accepted_import_without_source_authority() {
     let (source, mut calls) = tokio::sync::mpsc::unbounded_channel();
     let d = destination_with_capabilities(
-        32_157,
         Arc::new(ControlledSource(source)),
         Arc::new(crate::transfer_native::tests::CoreConfigValidator),
     )
@@ -521,7 +506,7 @@ async fn worker_reopens_accepted_import_without_source_authority() {
 #[tokio::test]
 async fn worker_bounds_outbound_attempts_and_cancels_permit_waiters() {
     let root = TempDir::new().unwrap();
-    let mut config = config(&root, 5, 32_169).await;
+    let mut config = config(&root, 5, reserved_port_base(5)).await;
     let (source, mut calls) = tokio::sync::mpsc::unbounded_channel();
     config.transfer_source = Arc::new(ControlledSource(source));
     let db = Db::open(root.path()).await.unwrap();
@@ -602,7 +587,7 @@ async fn worker_bounds_outbound_attempts_and_cancels_permit_waiters() {
 /// does for a natively formed seat. A failing relay delays nothing.
 #[tokio::test]
 async fn install_accepts_and_starts_the_imported_guardian_without_a_backup_barrier() {
-    let d = destination(32_137).await;
+    let d = destination().await;
     let record = d.admit().await;
     assert_eq!(d.spawner.spawn_count(), 1);
     d.sink.fails.store(true, Ordering::SeqCst);
@@ -685,7 +670,7 @@ async fn install_accepts_and_starts_the_imported_guardian_without_a_backup_barri
 
 #[tokio::test]
 async fn import_owner_rejects_wrong_local_identity_and_another_move() {
-    let d = destination(32_147).await;
+    let d = destination().await;
     let signed = SignedRequest::create(&d.grant, &d.fa).unwrap();
     assert!(
         d.seat
@@ -729,7 +714,7 @@ async fn import_owner_rejects_wrong_local_identity_and_another_move() {
 /// there and completes without touching the files.
 #[tokio::test]
 async fn install_accepts_the_directory_a_crashed_attempt_left_in_place() {
-    let d = destination(32_169).await;
+    let d = destination().await;
     let record = d.admit().await;
     let process = &d.fleet.config.process;
     let data = seat_data_dir(process, d.seat.facts().seat_no);
@@ -784,7 +769,7 @@ async fn install_accepts_the_directory_a_crashed_attempt_left_in_place() {
 
 #[tokio::test]
 async fn accepted_import_does_not_overwrite_conflicting_installed_identity() {
-    let d = destination(32_157).await;
+    let d = destination().await;
     let record = d.admit().await;
     let data = seat_data_dir(&d.fleet.config.process, d.seat.facts().seat_no);
     tokio::fs::create_dir_all(&data).await.unwrap();
@@ -825,7 +810,6 @@ async fn a_stored_incoming_transfer_resumes_without_a_policy_that_enables_transf
         Arc::new(ControlledSource(source));
     let d = destination_in(
         TempDir::new().unwrap(),
-        32_171,
         source.clone(),
         Arc::new(crate::transfer_native::tests::CoreConfigValidator),
         ManifoldEnvironment::Production,
@@ -839,11 +823,12 @@ async fn a_stored_incoming_transfer_resumes_without_a_policy_that_enables_transf
     let Destination {
         _root: root, fleet, ..
     } = d;
+    let first_port_base = fleet.config.first_port_base;
     fleet.shutdown().await;
     drop(fleet);
     while calls.try_recv().is_ok() {}
 
-    let mut config = config(&root, 1, 32_171).await;
+    let mut config = config(&root, 1, first_port_base).await;
     config.manifold_environment = ManifoldEnvironment::Production;
     config.transfer_source = source;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
