@@ -4,10 +4,8 @@
 
 The wire format and the MG side apply: the MG issues, lists and revokes
 grants over its admin socket
-([SPEC-admin-socket](./SPEC-admin-socket.md#operations)), redeems them at
-`GetQuote` and `CreateSeat`, and backs up their used and revoked nonces
-([SPEC-nostr-backup-restore](./SPEC-nostr-backup-restore.md#seatgrant-extension-version-4)).
-The operator dashboard page, and formation from grants in `fa-client` and the
+([SPEC-admin-socket](./SPEC-admin-socket.md#operations)) and redeems them at
+`GetQuote` and `CreateSeat`. The operator dashboard page, and formation from grants in `fa-client` and the
 Fedi app, do not exist yet.
 
 ## Record justification

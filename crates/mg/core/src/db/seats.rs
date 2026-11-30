@@ -144,6 +144,21 @@ pub struct NewSeatGrant {
     pub redemption: SeatGrantRedemption,
 }
 
+/// Whether a presented grant is refused: issued by another install, or its
+/// nonce already used or revoked.
+async fn seat_grant_unusable(
+    conn: &mut sqlx::SqliteConnection,
+    grant: Option<&NewSeatGrant>,
+) -> Result<bool, DbError> {
+    let Some(grant) = grant else {
+        return Ok(false);
+    };
+    Ok(
+        grant.installation != super::seat_grants::seat_grant_installation(&mut *conn).await?
+            || super::seat_grants::seat_grant_refused(conn, &grant.redemption.grant_nonce).await?,
+    )
+}
+
 /// Typed recovery material recorded for a paid seat.
 /// One seat as a restore reconstructs it: its facts and everything durable
 /// that hangs off them.
@@ -509,6 +524,17 @@ impl Db {
         if let Some(facts) = existing {
             return Ok(SeatAdmissionResult::Existing(facts));
         }
+        // Same order as the writer boundary below. A refusal read here stays
+        // true: an install never changes, and a nonce is never unused or
+        // unrevoked again.
+        if seat_grant_unusable(
+            &mut *self.pool().acquire().await?,
+            new_seat.seat_grant.as_ref(),
+        )
+        .await?
+        {
+            return Ok(SeatAdmissionResult::SeatGrantUnusable);
+        }
         if epoch != offer_epoch {
             return Ok(SeatAdmissionResult::OfferChanged);
         }
@@ -566,6 +592,14 @@ impl Db {
             tx.commit().await?;
             return Ok(SeatAdmissionResult::Existing(facts));
         }
+        // A replay of the quote that used the grant returned its seat above,
+        // so a used nonce here is another quote for it. An unusable grant is
+        // refused before the epoch: re-quoting would not make it usable, so
+        // `OfferChanged` is kept for grants a fresh quote can still redeem.
+        if seat_grant_unusable(&mut tx, new_seat.seat_grant.as_ref()).await? {
+            tx.commit().await?;
+            return Ok(SeatAdmissionResult::SeatGrantUnusable);
+        }
         let epoch: Vec<u8> = sqlx::query_scalar("SELECT offer_epoch FROM offer_state WHERE id = 1")
             .fetch_one(&mut *tx)
             .await?;
@@ -574,16 +608,6 @@ impl Db {
         if epoch != offer_epoch {
             tx.commit().await?;
             return Ok(SeatAdmissionResult::OfferChanged);
-        }
-        // A replay of the quote that used the grant returned its seat above,
-        // so a used nonce here is another quote for it.
-        if let Some(grant) = &new_seat.seat_grant
-            && (grant.installation != super::seat_grants::seat_grant_installation(&mut tx).await?
-                || super::seat_grants::seat_grant_refused(&mut tx, &grant.redemption.grant_nonce)
-                    .await?)
-        {
-            tx.commit().await?;
-            return Ok(SeatAdmissionResult::SeatGrantUnusable);
         }
 
         let id = new_seat.seat_id.as_bytes().as_slice();
