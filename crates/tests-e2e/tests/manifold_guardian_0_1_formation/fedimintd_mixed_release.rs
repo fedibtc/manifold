@@ -1,7 +1,7 @@
 //! MGs of the previous release, whose seats run fedimintd 0.12, and MGs of
 //! this release, whose seats run the 0.13 line, form one federation through
 //! DKG and finish sessions together, before and after the policy turns on
-//! the 0.13 line's kill switches.
+//! the 0.13 line's kill switches and slow idle rounds.
 //!
 //! The previous release runs every behaviour the kill switches restore, so
 //! the federation runs with each switch off on some guardians and in effect
@@ -155,6 +155,9 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
                     "fman_version": "0.1.0",
                     "federations": [],
                     "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
+                    // Short enough that idle 200-round test sessions still end
+                    // within the progress timeout.
+                    "aleph_idle_round_delay_ms": 100,
                     "iroh_legacy_timeouts": true,
                     "walletv2_legacy_vote_delay": true,
                 })
@@ -164,7 +167,7 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
         )
         .await
         .map_err(|err| anyhow::anyhow!("publish setup-payment feature policy: {err}"))?;
-    progress("policy turns the kill switches on");
+    progress("policy turns the kill switches and slow idle rounds on");
 
     // The vote delay switches on the running guardians; the iroh timeouts
     // only when a guardian next starts, so restart one MG on this release.
@@ -203,7 +206,7 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
     daemons.push(daemon);
     progress("one current-release MG restarted under the policy");
     wait_for_sessions(&observer, 2).await?;
-    progress("sessions finish with the kill switches on");
+    progress("sessions finish with the kill switches and slow idle rounds on");
 
     shutdown_daemons(daemons).await?;
     anyhow::ensure!(
@@ -217,7 +220,7 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
     for index in PREVIOUS_RELEASE_MGS..GUARDIAN_COUNT {
         assert_safe_event_journal(
             &temp.join(format!("mg-{index}/seats/0/safe-events")),
-            &["Walletv2 vote delay switched"],
+            &["Walletv2 vote delay switched", "Aleph quiescence switched"],
         )?;
     }
     defe.release(relay_lease.handle_id).await?;
