@@ -149,6 +149,29 @@ fn manifest_keeps_the_guardian_link_flag() {
     }
 }
 
+/// The fedimintd switches pass through the publisher unchanged, and an idle
+/// round delay outside what fedimintd's session timeout allows is refused
+/// rather than signed.
+#[test]
+fn manifest_keeps_the_fedimintd_switches() {
+    let temp = TempDir::new().unwrap();
+    let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+    content["aleph_idle_round_delay_ms"] = serde_json::json!(250);
+    content["iroh_legacy_timeouts"] = serde_json::json!(true);
+    content["walletv2_legacy_vote_delay"] = serde_json::json!(false);
+    let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+    let read = read_content(&path).expect("a policy with every switch is publishable");
+    assert_eq!(read.legacy_features.aleph_idle_round_delay_ms, Some(250));
+    assert_eq!(read.legacy_features.iroh_legacy_timeouts, Some(true));
+    assert_eq!(read.legacy_features.walletv2_legacy_vote_delay, Some(false));
+    setup_payment_federations_event_builder(&read).expect("the switches are admitted");
+
+    content["aleph_idle_round_delay_ms"] = serde_json::json!(901);
+    let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+    let read = read_content(&path).unwrap();
+    assert!(setup_payment_federations_event_builder(&read).is_err());
+}
+
 /// A partial uptime minimum is published with the defaults filled in, while a
 /// misspelled or future window is refused rather than signed as a default.
 #[test]
