@@ -80,6 +80,10 @@ ESPLORA_BIN=$(require_on_path esplora)
 export DEV_DEFE_PORTALLOC_DATA_DIR="${DEV_DEFE_PORTALLOC_DATA_DIR:-${TMPDIR:-/tmp}/defe-portalloc}"
 mkdir -p "$DEV_DEFE_PORTALLOC_DATA_DIR"
 export MG_E2E=1
+# A local run keeps a failed test's temp dir, so the MGs it spawns log at
+# INFO into files there. The Nix check discards its sandbox and keeps ERROR
+# on stderr instead.
+export MG_E2E_LOG_FILES=1
 export MG_E2E_MANIFOLD_GUARDIAN_BIN="$bin_dir/fleet-manager"
 export MG_E2E_MG_CLI_BIN="$bin_dir/fman-cli"
 export MG_E2E_FA_CLI_BIN="$bin_dir/fa-cli"

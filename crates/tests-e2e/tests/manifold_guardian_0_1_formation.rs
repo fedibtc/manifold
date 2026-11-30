@@ -4816,36 +4816,21 @@ struct NostrEnv<'a> {
     setup_payment_publisher: &'a str,
 }
 
-/// Tee a test-spawned MG's stderr. Every line goes into `<data dir>.log`,
-/// appended across restarts, which a failed test leaves in its temp dir. The
-/// test's own stderr keeps what it showed before the MG logged at INFO: ERROR
-/// events and untagged output such as panics.
-fn tee_manifold_guardian_stderr(daemon: &mut Child, data_dir: &Path) -> std::io::Result<()> {
-    let stderr = daemon.stderr.take().expect("fleet-manager stderr is piped");
+/// Set by `scripts/test-e2e-local.sh`: each spawned MG logs at INFO, as
+/// production does, into `<data dir>.log`, appended across restarts. A failed
+/// test leaves the file in its temp dir. Without it, as in the Nix check whose
+/// sandbox is discarded, the MG logs ERROR only, to the test's own stderr.
+const MG_E2E_LOG_FILES_ENV: &str = "MG_E2E_LOG_FILES";
+
+fn manifold_guardian_log(data_dir: &Path) -> std::io::Result<Stdio> {
     if let Some(parent) = data_dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut log = tokio::fs::File::from_std(
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(data_dir.with_extension("log"))?,
-    );
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if !matches!(
-                line.split_whitespace().nth(1),
-                Some("TRACE" | "DEBUG" | "INFO" | "WARN")
-            ) {
-                eprintln!("{line}");
-            }
-            if log.write_all(format!("{line}\n").as_bytes()).await.is_err() {
-                break;
-            }
-        }
-    });
-    Ok(())
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.with_extension("log"))?;
+    Ok(Stdio::from(file))
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -4915,15 +4900,19 @@ fn spawn_routed_manifold_guardian(
         .arg("--first-port-base")
         .arg(first_port_base.to_string())
         .env("MG_E2E_LOCAL_IROH", "1")
-        // Log at INFO, as production does. Seven fedimintd children emit tens
-        // of MiB, so `tee_manifold_guardian_stderr` files it all and passes
-        // only ERROR lines to the test's output.
-        .env("RUST_LOG", "info")
-        .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Seven fedimintd children emit tens of MiB at INFO, which would swamp
+    // the test's own output, so INFO goes to a file or not at all.
+    if env::var_os(MG_E2E_LOG_FILES_ENV).is_some() {
+        command
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .stderr(manifold_guardian_log(data_dir)?);
+    } else {
+        command.env("RUST_LOG", "error").stderr(Stdio::inherit());
+    }
     if let Some(overrides) = iroh_overrides {
         // 0.11 uses NodeTickets; 0.12 accepts plain socket addresses.
         // Both point at the same isolated local guardian identities.
@@ -4970,9 +4959,7 @@ fn spawn_routed_manifold_guardian(
             command.env(name, data_dir.join(PAYOUT_CRASH_SEAM_REACHED));
         }
     }
-    let mut daemon = command.spawn()?;
-    tee_manifold_guardian_stderr(&mut daemon, data_dir)?;
-    Ok(daemon)
+    command.spawn()
 }
 
 async fn read_locator(daemon: &mut Child, index: usize) -> anyhow::Result<String> {
