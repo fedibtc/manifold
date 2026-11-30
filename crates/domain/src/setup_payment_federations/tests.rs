@@ -65,6 +65,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             max_pressure_percent: None,
             guardian_transfer_v2: None,
             guardian_link: None,
+            ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
         },
@@ -263,6 +264,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 max_pressure_percent: None,
                 guardian_transfer_v2: None,
                 guardian_link: None,
+                ecash_payouts_disabled: None,
                 min_mg_version: None,
                 recommended_min_mg_version: None,
             },
@@ -934,6 +936,37 @@ fn guardian_transfer_v2_is_absent_unless_the_policy_sets_it() {
         admitted(r#","guardian_transfer_v2":"yes""#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
     );
+}
+
+#[test]
+fn ecash_payouts_are_on_unless_the_policy_disables_them() {
+    let legacy = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+            )
+            .as_bytes(),
+        )
+        .map(|set| set.features().ecash_payouts_disabled())
+    };
+    let feature_config = |field: &str| {
+        serde_json::from_str::<FeatureConfigContent>(&format!(
+            r#"{{"version":1,"fman_version":"0.1.0"{field}}}"#
+        ))
+        .map_err(|_| SetupPaymentFederationsContentError::MalformedContent)
+        .and_then(|content| content.features.admit())
+        .map(|policy| policy.ecash_payouts_disabled())
+    };
+    for parse in [&legacy as &dyn Fn(&str) -> _, &feature_config] {
+        assert_eq!(parse(""), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":false"#), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":null"#), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":true"#), Ok(true));
+        assert_eq!(
+            parse(r#","ecash_payouts_disabled":"true""#),
+            Err(SetupPaymentFederationsContentError::MalformedContent)
+        );
+    }
 }
 
 #[test]

@@ -209,6 +209,7 @@ async fn run_join_retry() -> anyhow::Result<()> {
                 bin: &fedimint_cli_bin,
                 data_dir: temp.join(format!("reachability-probe-{attempt}")),
                 iroh_overrides: &overrides,
+                esplora_url: None,
             };
             match probe
                 .run(&["join-federation", &invite], FEDIMINT_CLI_JOIN_TIMEOUT)

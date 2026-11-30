@@ -24,7 +24,7 @@
 //!   app when it creates the hook, and the dashboard shows why.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fedi_decentralized_domain::{AdmittedFeaturePolicy, ProtocolV1};
@@ -75,14 +75,12 @@ pub(crate) struct LinkOffer {
     expires_at_ms: i64,
 }
 
-/// Per-fleet guardian-link runtime state: the open offer, the setup-payment
-/// policy that switches the feature on, and the notifier's wake.
+/// Per-fleet guardian-link runtime state: the open offer and the notifier's
+/// wake. The policy that switches the feature on is the fleet's
+/// ([`Fleet::bind_feature_policy`]).
 #[derive(Default)]
 pub(crate) struct GuardianLinkState {
     offer: Mutex<Option<LinkOffer>>,
-    /// The admitted setup-payment policy, bound once by the daemon when its
-    /// Nostr boundary exists. Unbound reads as no policy admitted yet.
-    policy: OnceLock<watch::Receiver<Option<AdmittedFeaturePolicy>>>,
     /// Wakes the notifier after a link, a revoke, or a new readiness report.
     pub(crate) changed: tokio::sync::Notify,
 }
@@ -124,23 +122,11 @@ pub struct LinkOfferStatus {
 }
 
 impl Fleet {
-    /// Supply the admitted setup-payment policy whose `guardian_link` flag
-    /// switches the feature. Set once; a second call is ignored.
-    pub fn bind_guardian_link_policy(
-        &self,
-        policy: watch::Receiver<Option<AdmittedFeaturePolicy>>,
-    ) {
-        let _ = self.guardian_link.policy.set(policy);
-    }
-
     /// The `guardian_link` flag of the setup-payment policy this MG holds,
     /// or, without one, its Manifold environment's default
     /// ([`SPEC-guardian-link`](../../specs/SPEC-guardian-link.md)).
     fn guardian_link_enabled(&self) -> bool {
-        match self.guardian_link.policy.get() {
-            Some(policy) => self.guardian_link_enabled_by(policy.borrow().as_ref()),
-            None => self.guardian_link_enabled_by(None),
-        }
+        self.guardian_link_enabled_by(self.feature_policy().as_ref())
     }
 
     fn guardian_link_enabled_by(&self, policy: Option<&AdmittedFeaturePolicy>) -> bool {
