@@ -1,15 +1,49 @@
 //! Intent-level delegation to the wallet-owned payout orchestrator.
 use super::Fleet;
-use crate::payout_wire::{PayoutJobStatusWire, PayoutJobWire, PayoutsWire};
+use crate::payout_wire::{EcashPayoutsWire, PayoutJobStatusWire, PayoutJobWire, PayoutsWire};
 use crate::wallet::{PayoutRail, PayoutRequestId};
 use fedi_decentralized_service_manifold_guardian::{FederationId, SeatId};
+
+/// Why a new ecash payout is refused: the feature policy switched them off.
+/// The message is what the dashboard shows.
+#[derive(Debug, thiserror::Error)]
+#[error("ecash payouts are turned off for now; withdraw over Lightning instead")]
+pub struct EcashPayoutsDisabled;
+
 impl Fleet {
+    /// Whether new ecash payouts may start: the feature policy's
+    /// `ecash_payouts_disabled` switch, read on every request, so a policy
+    /// the MG admits while running takes effect without a restart. No policy
+    /// yet means enabled.
+    pub fn ecash_payouts(&self) -> EcashPayoutsWire {
+        if self
+            .feature_policy()
+            .is_some_and(|policy| policy.ecash_payouts_disabled())
+        {
+            EcashPayoutsWire::Disabled
+        } else {
+            EcashPayoutsWire::Enabled
+        }
+    }
+
+    /// Refuse an ecash payout request while the switch is off, retries of an
+    /// earlier request id included: a token already issued stays readable and
+    /// reclaimable through `PayoutStatus`, `ListPayouts` and
+    /// `CancelEcashPayout`, which the switch does not gate.
+    fn ensure_rail_enabled(&self, rail: PayoutRail) -> anyhow::Result<()> {
+        match (rail, self.ecash_payouts()) {
+            (PayoutRail::Ecash, EcashPayoutsWire::Disabled) => Err(EcashPayoutsDisabled.into()),
+            (PayoutRail::Ecash, EcashPayoutsWire::Enabled) | (PayoutRail::Lightning, _) => Ok(()),
+        }
+    }
+
     pub async fn payout_payment_fees(
         &self,
         federation_id: &FederationId,
         request_id: &PayoutRequestId,
         rail: PayoutRail,
     ) -> anyhow::Result<PayoutJobWire> {
+        self.ensure_rail_enabled(rail)?;
         self.payouts
             .sweep_payment_fees(federation_id, request_id, rail)
             .await
@@ -20,6 +54,7 @@ impl Fleet {
         request_id: &PayoutRequestId,
         rail: PayoutRail,
     ) -> anyhow::Result<PayoutJobWire> {
+        self.ensure_rail_enabled(rail)?;
         if let Some(job) = self
             .payouts
             .resume_guardian_sweep(seat_id, request_id, rail)
@@ -59,6 +94,9 @@ impl Fleet {
         self.payouts.cancel_ecash_payout(request_id).await
     }
     pub async fn list_payouts(&self) -> anyhow::Result<PayoutsWire> {
-        self.payouts.list_payouts().await
+        Ok(PayoutsWire {
+            ecash_payouts: self.ecash_payouts(),
+            payouts: self.payouts.list_payouts().await?,
+        })
     }
 }

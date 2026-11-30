@@ -282,7 +282,15 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   ([SPEC-guardian-link](../crates/mg/specs/SPEC-guardian-link.md#enabling-mobile-notifications)).
   Optional: absent means the Manifold environment's default, on in
   development and staging and off in production. Older MGs and FAs that
-  admit unknown fields ignore it; and
+  admit unknown fields ignore it;
+- `ecash_payouts_disabled`, a boolean that stops MGs from starting new ecash
+  payouts ([SPEC-admin-socket](../crates/mg/specs/SPEC-admin-socket.md)).
+  Optional: absent, `null` or `false` means ecash payouts are on. A running
+  MG applies it on every payout request from the policy it holds, so a change
+  takes effect at its next policy poll without a restart. Lightning payouts,
+  and the status, confirmation and reclaim of ecash payouts already issued,
+  work either way, so no operator funds are left in an unreclaimable token.
+  MGs before ecash payouts and FAs ignore it; and
 - `guardian_transfer_v2`, a boolean that lets MGs start new direct-proof
   guardian transfers
   ([SPEC-guardian-transfer](../crates/mg/specs/SPEC-guardian-transfer.md#enabling-transfer)).

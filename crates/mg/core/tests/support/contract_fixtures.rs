@@ -44,7 +44,7 @@ use mg_core::guardian_link::{
 use mg_core::host_pressure::{HostPressure, PressurePermille};
 use mg_core::onboarding;
 use mg_core::payout_wire::{
-    DestinationCapWire, DrainStateWire, EcashPayoutStateWire, EcashTokenWire,
+    DestinationCapWire, DrainStateWire, EcashPayoutStateWire, EcashPayoutsWire, EcashTokenWire,
     OutgoingOperationWire, OutgoingRailWire, OutgoingStateWire, PayoutJobOperationWire,
     PayoutJobStatusWire, PayoutJobWire, PayoutMethodWire, PayoutNativeStatusWire, PayoutScopeWire,
     PayoutsWire, WalletDrainStatusWire,
@@ -743,6 +743,7 @@ pub fn payouts_fixture() -> Value {
         native: PayoutNativeStatusWire::Ecash { ecash: Some(state) },
     };
     serde_json::to_value(PayoutsWire {
+        ecash_payouts: EcashPayoutsWire::Enabled,
         payouts: vec![
             ecash_payout(
                 "fixture-guardian-ecash-payout",

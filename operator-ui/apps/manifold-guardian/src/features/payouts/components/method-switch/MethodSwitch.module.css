@@ -9,3 +9,7 @@
 .segment[data-on="true"] {
   @apply bg-surface text-ink shadow-sm;
 }
+
+.segment:disabled {
+  @apply cursor-not-allowed text-gray-400;
+}

@@ -552,6 +552,31 @@ describe('payouts', () => {
     expect(dispatch({ PayoutStatus: { request_id: 'r1' } })).toEqual(issued);
   });
 
+  // Fedi's feature policy turned ecash payouts off: new ones are refused, the
+  // token issued before can still be taken back, and Lightning still leaves.
+  it('should refuse new ecash payouts while they are off and still reclaim an issued one', () => {
+    resetState('ecash-payouts-disabled');
+    expect((dispatch('ListPayouts') as { Ok: { ecash_payouts: string } }).Ok.ecash_payouts).toBe(
+      'disabled'
+    );
+
+    const refused = issue('new-ecash') as unknown as { Err: { message: string } };
+    expect(refused.Err.message).toMatch(/ecash payouts are turned off/);
+    expect(balance()).toBe(150_000_000);
+
+    const cancelled = dispatch({ CancelEcashPayout: { request_id: 'mock-ecash-payout-open' } }) as {
+      Ok: { ecash: { state: string } };
+    };
+    expect(cancelled.Ok.ecash.state).toBe('reclaimed');
+
+    expect(
+      'Ok' in
+        (dispatch({
+          SweepPaymentFees: { federation_id: FEDERATION_A, request_id: 'lightning-1' }
+        }) as object)
+    ).toBe(true);
+  });
+
   it('should refuse a request id already used for a Lightning sweep', () => {
     resetState('earnings');
     dispatch({ SweepPaymentFees: { federation_id: FEDERATION_A, request_id: 'lightning-1' } });

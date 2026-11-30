@@ -537,6 +537,7 @@ const mgEcashPayoutJobConfirmedMirror = {
 
 // A list never carries a token: an issued item is `{ state: 'issued', token: null }`.
 const mgPayoutsMirror = {
+  ecash_payouts: 'enabled',
   payouts: [
     {
       ecash: { state: 'issued', token: null },

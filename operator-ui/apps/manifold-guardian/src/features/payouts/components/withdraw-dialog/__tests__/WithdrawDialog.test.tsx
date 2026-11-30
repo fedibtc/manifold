@@ -15,7 +15,8 @@ const SEAT: PayoutSource = { kind: 'guardian_fee', seatId: 'seat-earning-01' };
 const renderDialog = (
   source: PayoutSource,
   balance: WithdrawBalance,
-  destination: string | null = null
+  destination: string | null = null,
+  ecashPayouts: 'enabled' | 'disabled' = 'enabled'
 ) => {
   const onStarted = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -25,6 +26,7 @@ const renderDialog = (
         source={source}
         balance={balance}
         destination={destination}
+        ecashPayouts={ecashPayouts}
         onClose={vi.fn()}
         onChangeAddress={vi.fn()}
         onStarted={onStarted}
@@ -45,6 +47,48 @@ describe('WithdrawDialog', () => {
 
     expect(screen.getByRole('radio', { name: 'Ecash' })).toBeChecked();
     fireEvent.click(screen.getByRole('radio', { name: 'Lightning' }));
+    expect(screen.getByText('No payout address yet.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Withdraw 149,250 sats' })).toBeDisabled();
+  });
+
+  // Fedi's feature policy can turn ecash payouts off; Lightning still works.
+  it('should offer only Lightning while ecash payouts are off', async () => {
+    const call = vi
+      .spyOn(adminCallModule, 'adminCall')
+      .mockResolvedValue({ request_id: 'r-1' } as never);
+    renderDialog(
+      FEDERATION,
+      { availableMsat: 150_000_000, sweepableMsat: 149_250_000 },
+      'a@b.c',
+      'disabled'
+    );
+
+    expect(screen.getByRole('radio', { name: 'Lightning' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Ecash' })).toBeDisabled();
+    expect(screen.getByText(/Ecash withdrawals are turned off for now/)).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('radiogroup', { name: 'How to withdraw' }), {
+      key: 'ArrowRight'
+    });
+    expect(screen.getByRole('radio', { name: 'Lightning' })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw 149,250 sats' }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith({
+        SweepPaymentFees: expect.objectContaining({ method: 'lightning' })
+      })
+    );
+  });
+
+  // Without an address and without ecash nothing can leave yet.
+  it('should open on Lightning without an address while ecash payouts are off', () => {
+    renderDialog(
+      FEDERATION,
+      { availableMsat: 150_000_000, sweepableMsat: 149_250_000 },
+      null,
+      'disabled'
+    );
+
+    expect(screen.getByRole('radio', { name: 'Lightning' })).toBeChecked();
     expect(screen.getByText('No payout address yet.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Withdraw 149,250 sats' })).toBeDisabled();
   });

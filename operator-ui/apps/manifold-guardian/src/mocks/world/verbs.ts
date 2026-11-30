@@ -253,10 +253,14 @@ const startPayout = (
   request_id: string,
   scope: PayoutScope,
   takeBalance: () => number
-): PayoutJob =>
-  method === 'ecash'
-    ? issueEcashPayout(request_id, scope, takeBalance)
-    : startLightningPayout(request_id, scope, takeBalance);
+): PayoutJob => {
+  if (method !== 'ecash') return startLightningPayout(request_id, scope, takeBalance);
+  // The daemon refuses before it reads the ledger, retries included.
+  if (getState().ecashPayouts === 'disabled') {
+    throw new Error('ecash payouts are turned off for now; withdraw over Lightning instead');
+  }
+  return issueEcashPayout(request_id, scope, takeBalance);
+};
 
 const sweepPaymentFees: Verb<'SweepPaymentFees'> = ({ federation_id, request_id, method }) =>
   startPayout(method, request_id, { kind: 'payment_federation', federation_id }, () => {
@@ -363,7 +367,10 @@ const listPayouts: Verb<'ListPayouts'> = () => {
   const all = [...getState().payouts].sort(newestFirst);
   const recent = all.slice(0, RECENT_PAYOUTS);
   const olderOpen = all.slice(RECENT_PAYOUTS).filter(isOpenEcash);
-  return { payouts: [...recent, ...olderOpen].sort(newestFirst).map(listed) };
+  return {
+    ecash_payouts: getState().ecashPayouts,
+    payouts: [...recent, ...olderOpen].sort(newestFirst).map(listed)
+  };
 };
 
 const requireEcashPayout = (request_id: string) => {

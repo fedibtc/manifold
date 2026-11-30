@@ -11,14 +11,17 @@ const OPTIONS: { value: PayoutMethod; label: string }[] = [
 interface MethodSwitchProps {
   value: PayoutMethod;
   onChange: (method: PayoutMethod) => void;
+  /** A method this host does not offer now: shown, but not selectable. */
+  unavailable?: PayoutMethod | null;
 }
 
 /** How a withdrawal leaves: a segmented radio group, arrow keys move it. */
-export const MethodSwitch = ({ value, onChange }: MethodSwitchProps) => {
+export const MethodSwitch = ({ value, onChange, unavailable = null }: MethodSwitchProps) => {
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
     event.preventDefault();
     const next = value === 'lightning' ? 'ecash' : 'lightning';
+    if (next === unavailable) return;
     onChange(next);
     event.currentTarget.querySelector<HTMLButtonElement>(`[data-value="${next}"]`)?.focus();
   };
@@ -42,6 +45,7 @@ export const MethodSwitch = ({ value, onChange }: MethodSwitchProps) => {
           role="radio"
           aria-checked={value === option.value}
           tabIndex={value === option.value ? 0 : -1}
+          disabled={option.value === unavailable}
           data-value={option.value}
           data-on={value === option.value}
           className={styles.segment}

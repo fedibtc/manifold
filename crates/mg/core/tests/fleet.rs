@@ -5894,3 +5894,5 @@ async fn a_later_publication_never_drops_a_seats_payment() {
 }
 #[path = "fleet/callback.rs"]
 mod callback;
+#[path = "fleet/payout.rs"]
+mod payout;

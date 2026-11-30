@@ -138,3 +138,19 @@ test('should take an unredeemed ecash payout back into its balance', async ({ pa
   await dialog.getByRole('button', { name: 'Done' }).click();
   await expect(section(page, 'History').getByText('Returned to balance')).toHaveCount(2);
 });
+
+// Fedi's feature policy can turn ecash payouts off: Lightning still leaves, and
+// a token issued before stays open and can be taken back.
+test('should offer only Lightning while ecash payouts are off', async ({ page }) => {
+  await resetScenario(page, 'ecash-payouts-disabled');
+
+  await page.goto('/payouts');
+  await signIn(page);
+
+  await withdraw(page, 'Seat sales').click();
+  const dialog = page.getByRole('dialog', { name: 'Withdraw seat sales' });
+  await expect(dialog.getByRole('radio', { name: 'Ecash' })).toBeDisabled();
+  await expect(dialog.getByText(/Ecash withdrawals are turned off for now/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Withdraw 149,250 sats' }).click();
+  await expect(dialog.getByText('Sent 149,250 sats')).toBeVisible();
+});

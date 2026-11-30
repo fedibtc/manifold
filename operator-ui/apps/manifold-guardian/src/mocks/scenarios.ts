@@ -192,6 +192,7 @@ const base = (): Pick<
   | 'onboardingTransport'
   | 'payoutDestination'
   | 'payouts'
+  | 'ecashPayouts'
   | 'relayAuthorization'
   | 'maxSeats'
   | 'cpuMaxSeats'
@@ -226,6 +227,7 @@ const base = (): Pick<
   relayAuthorization: 'present',
   payoutDestination: 'operator@example.com',
   payouts: [],
+  ecashPayouts: 'enabled',
   authMode: 'password',
   sessionActive: false,
   password: 'test-password',
@@ -969,7 +971,20 @@ const builders = {
         )
       ]
     };
-  }
+  },
+  'ecash-payouts-disabled': () => ({
+    ...earningsWorld(),
+    ecashPayouts: 'disabled',
+    payouts: [
+      ecashPayout(
+        'mock-ecash-payout-open',
+        EARNING_SEAT_SCOPE,
+        40_000_000,
+        { state: 'issued', token: mockEcashToken('mock-ecash-payout-open') },
+        2 * HOUR_MS
+      )
+    ]
+  })
 } satisfies Record<string, () => MockState>;
 
 export type ScenarioName = keyof typeof builders;
@@ -1157,6 +1172,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   },
   'ecash-payout-open': {
     desc: 'The earnings world plus one ecash token waiting to be redeemed, and a History of closed payouts: one sent and one failed over Lightning, one ecash redeemed and one returned to its balance.',
+    affects: ['payouts']
+  },
+  'ecash-payouts-disabled': {
+    desc: "Fedi's feature policy turns ecash payouts off: the withdraw dialog offers Lightning only, and the sweep verbs refuse ecash. An ecash token issued before stays open and can still be cancelled back into its balance.",
     affects: ['payouts']
   },
   earnings: {

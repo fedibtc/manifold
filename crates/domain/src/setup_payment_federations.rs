@@ -452,6 +452,13 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardian_link: Option<bool>,
 
+    /// Whether MGs refuse to start new ecash payouts, so Fedi can switch the
+    /// payout method off without a release. Optional on the wire: absent or
+    /// `false` means ecash payouts are on. Lightning payouts, and the status
+    /// and reclaim of ecash payouts already issued, work either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ecash_payouts_disabled: Option<bool>,
+
     /// Oldest Manifold Guardian release that may advertise new seats.
     /// Optional on the wire: absent means no minimum. An MG below it keeps
     /// running its seats but stops selling new ones until it is updated.
@@ -496,6 +503,7 @@ pub struct AdmittedFeaturePolicy {
     max_pressure_percent: MaxPressurePercent,
     guardian_transfer_v2: Option<bool>,
     guardian_link: Option<bool>,
+    ecash_payouts_disabled: bool,
     min_mg_version: Option<MgVersion>,
     recommended_min_mg_version: Option<MgVersion>,
 }
@@ -735,6 +743,7 @@ impl FeaturePolicy {
             max_pressure_percent,
             guardian_transfer_v2: content.guardian_transfer_v2,
             guardian_link: content.guardian_link,
+            ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
             min_mg_version: content.min_mg_version,
             recommended_min_mg_version: content.recommended_min_mg_version,
         })
@@ -833,6 +842,13 @@ impl AdmittedFeaturePolicy {
     #[must_use]
     pub fn guardian_link(&self) -> Option<bool> {
         self.guardian_link
+    }
+
+    /// Whether MGs refuse to start new ecash payouts; `false` when the event
+    /// omits the switch.
+    #[must_use]
+    pub fn ecash_payouts_disabled(&self) -> bool {
+        self.ecash_payouts_disabled
     }
 
     /// Return the oldest MG release that may advertise new seats, or `None`

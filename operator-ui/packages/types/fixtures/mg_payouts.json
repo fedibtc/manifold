@@ -1,4 +1,5 @@
 {
+  "ecash_payouts": "enabled",
   "payouts": [
     {
       "ecash": {

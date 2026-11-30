@@ -370,7 +370,16 @@ the fleet.
   bound to its first scope and its first method, and reusing it with the
   other method fails rather than starting a second payout. Its response is
   the job, as for a Lightning sweep, carrying `method: "ecash"` and no
-  destination; the token is read with `PayoutStatus`. The token is never in
+  destination; the token is read with `PayoutStatus`. While the feature
+  policy's `ecash_payouts_disabled` switch is on
+  ([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)),
+  both sweeps refuse `method: "ecash"` before touching the ledger or a
+  wallet, with the message `ecash payouts are turned off for now; withdraw
+  over Lightning instead`; a retry of a request id that already issued a
+  token is refused too, and the token stays readable through `PayoutStatus`.
+  The switch gates nothing else: Lightning sweeps, `PayoutStatus`,
+  `AwaitPayout`, `ListPayouts`, `ConfirmEcashPayout` and `CancelEcashPayout`
+  work as before, so an issued token can always be reclaimed. The token is never in
   SQLite: the metadata of the spend operation the job names, in the protected
   Fedimint database, holds it, and every ecash answer rereads it from there.
   The answers to `PayoutStatus` and `AwaitPayout` for an ecash job are
@@ -381,8 +390,10 @@ the fleet.
   stays readable in case the refusal had another cause, such as a partly
   redeemed token, and left notes only the token reaches. The admin socket is
   the only place the token leaves the wallet.
-  `ListPayouts` takes no arguments and returns jobs of both methods, newest
-  first, in the `PayoutStatus` shape: the 20 newest jobs (a daemon constant,
+  `ListPayouts` takes no arguments and answers `{ecash_payouts, payouts}`.
+  `ecash_payouts` is `enabled` or `disabled`: whether a new ecash sweep would
+  start now, so the dashboard offers it only when it would. `payouts` holds
+  jobs of both methods, newest first, in the `PayoutStatus` shape: the 20 newest jobs (a daemon constant,
   because every listed job opens its wallet to read its state; a read that
   does not await refuses a wallet another task is still opening and never
   joins a guardian-fee wallet, so one such job is left out rather than holding

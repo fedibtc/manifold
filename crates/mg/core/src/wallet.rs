@@ -24,7 +24,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::guardian_fee::GuardianFeeAccountKey;
-use crate::payout_wire::{PayoutJobStatusWire, PayoutJobWire, PayoutsWire, WalletDrainStatusWire};
+use crate::payout_wire::{PayoutJobStatusWire, PayoutJobWire, WalletDrainStatusWire};
 use fedi_decentralized_service_manifold_guardian::SeatId;
 
 /// Handle to the implementation-owned reconciler for accepted ecash claims.
@@ -140,7 +140,7 @@ pub trait EcashPayoutWorker: Send + Sync + 'static {
     ) -> anyhow::Result<PayoutJobStatusWire>;
     /// The newest payouts plus every older ecash payout still in progress,
     /// newest first and without tokens.
-    async fn list_payouts(&self) -> anyhow::Result<PayoutsWire>;
+    async fn list_payouts(&self) -> anyhow::Result<Vec<PayoutJobStatusWire>>;
     async fn payout_status(
         &self,
         request_id: &PayoutRequestId,
@@ -194,10 +194,8 @@ impl EcashPayoutWorker for NoEcashPayoutWorker {
     ) -> anyhow::Result<PayoutJobStatusWire> {
         anyhow::bail!("no wallet is configured")
     }
-    async fn list_payouts(&self) -> anyhow::Result<PayoutsWire> {
-        Ok(PayoutsWire {
-            payouts: Vec::new(),
-        })
+    async fn list_payouts(&self) -> anyhow::Result<Vec<PayoutJobStatusWire>> {
+        Ok(Vec::new())
     }
     async fn payout_status(&self, _: &PayoutRequestId) -> anyhow::Result<PayoutJobStatusWire> {
         anyhow::bail!("no wallet is configured")

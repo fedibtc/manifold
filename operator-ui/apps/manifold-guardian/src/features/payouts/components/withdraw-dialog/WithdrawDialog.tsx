@@ -1,4 +1,5 @@
 import { Button } from '@operator-ui/common-ui';
+import type { EcashPayoutsAvailability } from '@operator-ui/types';
 import { useState } from 'react';
 import { useCollectGuardianFees } from '@/features/payouts/api/hooks/use-collect-guardian-fees/useCollectGuardianFees';
 import { useSweepGuardianFees } from '@/features/payouts/api/hooks/use-sweep-guardian-fees/useSweepGuardianFees';
@@ -37,6 +38,8 @@ interface WithdrawDialogProps {
   balance: WithdrawBalance;
   /** The stored Lightning payout address, or null when none is saved. */
   destination: string | null;
+  /** Whether this host starts new ecash payouts now (`ListPayouts`). */
+  ecashPayouts: EcashPayoutsAvailability;
   onClose: () => void;
   onChangeAddress: () => void;
   /** The withdrawal has a durable request; the dialog continues as its view. */
@@ -56,11 +59,15 @@ export const WithdrawDialog = ({
   source,
   balance,
   destination,
+  ecashPayouts,
   onClose,
   onChangeAddress,
   onStarted
 }: WithdrawDialogProps) => {
-  const [method, setMethod] = useState<PayoutMethod>(destination ? 'lightning' : 'ecash');
+  const ecashOff = ecashPayouts === 'disabled';
+  const [method, setMethod] = useState<PayoutMethod>(
+    destination || ecashOff ? 'lightning' : 'ecash'
+  );
   const sweepPayment = useSweepPaymentFees(
     source.kind === 'payment_federation' ? source.federationId : '',
     method
@@ -124,8 +131,8 @@ export const WithdrawDialog = ({
 
   const review =
     method === 'lightning'
-      ? lightningReview(balance, destination, onChangeAddress)
-      : ecashReview(balance);
+      ? lightningReview(balance, destination, onChangeAddress, ecashOff)
+      : ecashReview(balance, ecashOff);
 
   return (
     <PayoutDialog
@@ -153,7 +160,17 @@ export const WithdrawDialog = ({
         />
       )}
 
-      <MethodSwitch value={method} onChange={setMethod} />
+      <MethodSwitch
+        value={method}
+        onChange={setMethod}
+        unavailable={ecashOff ? 'ecash' : null}
+      />
+
+      {ecashOff && (
+        <span className={styles.caption}>
+          Ecash withdrawals are turned off for now. Withdraw over Lightning instead.
+        </span>
+      )}
 
       <DialogRows
         rows={[
@@ -176,7 +193,8 @@ interface Review {
 const lightningReview = (
   balance: WithdrawBalance,
   destination: string | null,
-  onChangeAddress: () => void
+  onChangeAddress: () => void,
+  ecashOff: boolean
 ): Review => {
   const { availableMsat, sweepableMsat } = balance;
   const tooSmall = availableMsat !== null && availableMsat > 0 && sweepableMsat === 0;
@@ -216,7 +234,9 @@ const lightningReview = (
         : [])
     ],
     note: tooSmall
-      ? 'This balance is too small to send over Lightning after fees. Withdraw it as ecash instead.'
+      ? ecashOff
+        ? 'This balance is too small to send over Lightning after fees.'
+        : 'This balance is too small to send over Lightning after fees. Withdraw it as ecash instead.'
       : null,
     primaryLabel:
       sweepableMsat !== null && sweepableMsat > 0
@@ -226,7 +246,9 @@ const lightningReview = (
   };
 };
 
-const ecashReview = (balance: WithdrawBalance): Review => ({
+// Ecash can be the chosen method while it is off when the switch changed with
+// the dialog open: the review stays, and only the withdrawal is blocked.
+const ecashReview = (balance: WithdrawBalance, ecashOff: boolean): Review => ({
   rows: [
     {
       label: 'You get',
@@ -247,7 +269,7 @@ const ecashReview = (balance: WithdrawBalance): Review => ({
     balance.availableMsat === null
       ? 'Withdraw as ecash'
       : `Withdraw ${formatSats(balance.availableMsat)} as ecash`,
-  blocked: balance.availableMsat === 0
+  blocked: ecashOff || balance.availableMsat === 0
 });
 
 interface FeePoolProps {

@@ -68,6 +68,12 @@ To turn on the MG's mobile notifications (guardian link), set `"guardian_link": 
 file; set `false` to hide it again. If you omit the flag, each environment's
 default applies: on in development and staging, off in production.
 
+To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
+in the policy file; set `false` or omit the field to allow them again. A running
+MG applies the change at its next policy poll, without a restart. Lightning
+payouts keep working, and operators can still see and reclaim ecash payouts
+already issued. MG releases before ecash payouts ignore the field.
+
 The retired `guardian_transfer` field must never be set to `true` in production.
 MG 0.1.9 and older FA transfer readers use it to enable the incompatible old
 `TransferSeat` shape; they ignore the new flag and stay off in production

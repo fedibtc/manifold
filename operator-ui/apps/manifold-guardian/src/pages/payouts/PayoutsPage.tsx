@@ -127,6 +127,9 @@ export const PayoutsPage = () => {
           source={dialog.source}
           balance={balanceOf(dialog.source, federations, guardianFeeRows)}
           destination={storedDestination}
+          // Unread or unreadable: offer ecash, which the daemon refuses itself
+          // when it is off.
+          ecashPayouts={payouts.data?.ecash_payouts ?? 'enabled'}
           onClose={close}
           onChangeAddress={() => setDialog({ kind: 'address', returnTo: dialog })}
           onStarted={open}

@@ -8,9 +8,7 @@ use fedimint_client::ClientHandleArc;
 use fedimint_core::invite_code::InviteCode;
 use mg_core::db::Db;
 use mg_core::guardian_fee::GuardianFeeAccountKey;
-use mg_core::payout_wire::{
-    PayoutJobStatusWire, PayoutJobWire, PayoutsWire, WalletDrainStatusWire,
-};
+use mg_core::payout_wire::{PayoutJobStatusWire, PayoutJobWire, WalletDrainStatusWire};
 use mg_core::wallet::{EcashPayoutWorker, PayoutRail, PayoutRequestId};
 use std::sync::Arc;
 
@@ -136,15 +134,13 @@ impl EcashPayoutWorker for PayoutWorker {
     ) -> anyhow::Result<PayoutJobStatusWire> {
         Ok(self.cancel(request_id).await?.to_wire(true))
     }
-    async fn list_payouts(&self) -> anyhow::Result<PayoutsWire> {
-        Ok(PayoutsWire {
-            payouts: self
-                .list()
-                .await?
-                .iter()
-                .map(|status| status.to_wire(false))
-                .collect(),
-        })
+    async fn list_payouts(&self) -> anyhow::Result<Vec<PayoutJobStatusWire>> {
+        Ok(self
+            .list()
+            .await?
+            .iter()
+            .map(|status| status.to_wire(false))
+            .collect())
     }
     async fn payout_status(
         &self,
@@ -1070,7 +1066,7 @@ mod tests {
 
         let wire = serde_json::to_value(worker.list_payouts().await.unwrap()).unwrap();
         assert_eq!(
-            wire["payouts"][3]["ecash"],
+            wire[3]["ecash"],
             serde_json::json!({ "state": "issued", "token": null })
         );
         assert!(!wire.to_string().contains("token-for-"), "{wire}");

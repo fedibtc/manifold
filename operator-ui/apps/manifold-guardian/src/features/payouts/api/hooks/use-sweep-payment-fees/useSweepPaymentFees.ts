@@ -33,6 +33,11 @@ export const useSweepPaymentFees = (federationId: string, method: PayoutMethodNa
         }
       });
     },
+    // A refusal may mean ecash payouts were just turned off: reread the list,
+    // which says so.
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: PAYOUTS_KEY });
+    },
     onSuccess: () => {
       pendingRequest.current = null;
       void queryClient.invalidateQueries({ queryKey: PAYOUTS_KEY });

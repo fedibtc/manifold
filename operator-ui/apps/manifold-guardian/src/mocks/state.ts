@@ -1,4 +1,5 @@
 import type {
+  EcashPayoutsAvailability,
   FederationId,
   FeePolicy,
   GuardianLinkResponse,
@@ -81,6 +82,10 @@ export interface MockState {
    *  operator has not redeemed yet: it has to outlive a reload, as it outlives a
    *  daemon restart, and History lists the closed ones. */
   payouts: PayoutJobStatusResponse[];
+  /** Whether new ecash payouts start, as Fedi's feature policy sets it. While
+   *  `disabled` the sweep verbs refuse `method: "ecash"` as the daemon does;
+   *  every other payout verb is unaffected. */
+  ecashPayouts: EcashPayoutsAvailability;
   onboarding: OnboardingResponse;
   /** The operator's seat-admission ceiling (`offer_state.max_seats`), null
    *  when automatic: written by `ConfigureInitialOffer` and `SetCapacity`,

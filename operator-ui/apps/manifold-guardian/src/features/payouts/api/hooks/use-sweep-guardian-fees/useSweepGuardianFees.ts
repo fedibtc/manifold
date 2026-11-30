@@ -28,6 +28,11 @@ export const useSweepGuardianFees = (seatId: string, method: PayoutMethodName) =
         SweepGuardianFees: { seat_id: seatId, request_id: pendingRequest.current.id, method }
       });
     },
+    // A refusal may mean ecash payouts were just turned off: reread the list,
+    // which says so.
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: PAYOUTS_KEY });
+    },
     onSuccess: () => {
       pendingRequest.current = null;
       void queryClient.invalidateQueries({ queryKey: PAYOUTS_KEY });

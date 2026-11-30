@@ -415,9 +415,14 @@ export type SweepPaymentFeesResponse = PayoutJob;
 export type SweepGuardianFeesResponse = PayoutJob;
 export type PayoutStatusResponse = PayoutJobStatusResponse;
 export type AwaitPayoutResponse = PayoutJobStatusResponse;
+// Whether this MG starts new ecash payouts now. Fedi's feature policy can turn
+// them off (`ecash_payouts_disabled`); payouts already issued stay listed and
+// reclaimable either way.
+export type EcashPayoutsAvailability = 'enabled' | 'disabled';
 // Payouts of both methods, newest first: the 20 newest, plus every older ecash
 // payout still in progress. No item carries a token.
 export interface ListPayoutsResponse {
+  ecash_payouts: EcashPayoutsAvailability;
   payouts: PayoutJobStatusResponse[];
 }
 export type ConfirmEcashPayoutResponse = EcashPayoutJob;

@@ -201,5 +201,17 @@ impl std::fmt::Debug for EcashTokenWire {
 /// plus every older ecash job whose token is issued or whose reclaim runs.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct PayoutsWire {
+    /// Whether this MG starts new ecash payouts now.
+    pub ecash_payouts: EcashPayoutsWire,
     pub payouts: Vec<PayoutJobStatusWire>,
+}
+
+/// Whether new ecash payouts may start. The feature policy's
+/// `ecash_payouts_disabled` switch turns them off; payouts already issued stay
+/// listed, readable, and reclaimable either way.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EcashPayoutsWire {
+    Enabled,
+    Disabled,
 }

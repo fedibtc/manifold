@@ -24,4 +24,17 @@ describe('MethodSwitch', () => {
     expect(onChange.mock.calls).toEqual([['ecash'], ['lightning']]);
     expect(screen.getByRole('radio', { name: 'Ecash' })).toHaveFocus();
   });
+
+  it('should keep an unavailable method out of reach of keys and clicks', () => {
+    const onChange = vi.fn();
+    render(<MethodSwitch value="lightning" onChange={onChange} unavailable="ecash" />);
+
+    fireEvent.keyDown(screen.getByRole('radiogroup', { name: 'How to withdraw' }), {
+      key: 'ArrowRight'
+    });
+    fireEvent.click(screen.getByRole('radio', { name: 'Ecash' }));
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('radio', { name: 'Ecash' })).toBeDisabled();
+  });
 });
