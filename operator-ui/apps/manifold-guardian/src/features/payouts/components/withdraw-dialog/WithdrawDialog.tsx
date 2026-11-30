@@ -160,11 +160,7 @@ export const WithdrawDialog = ({
         />
       )}
 
-      <MethodSwitch
-        value={method}
-        onChange={setMethod}
-        unavailable={ecashOff ? 'ecash' : null}
-      />
+      <MethodSwitch value={method} onChange={setMethod} unavailable={ecashOff ? 'ecash' : null} />
 
       {ecashOff && (
         <span className={styles.caption}>
