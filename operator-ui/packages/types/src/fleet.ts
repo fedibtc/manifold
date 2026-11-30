@@ -260,6 +260,10 @@ export interface OnboardingResponse {
   service_pubkey: string;
   service_nostr_pubkey: string;
   nostr: OnboardingNostrStatus;
+  // Whether this network lets the host run without a badge. Off in production
+  // until bring-your-own guardians ships; the dashboard offers the badgeless
+  // path only when it is on.
+  badgeless_mg: boolean;
   fman_version: MgVersionReport;
 }
 
@@ -364,22 +368,65 @@ export interface PayoutJobOperation {
   amount_msat: number;
   capped: DestinationCap | null;
   committed_at_ms: number;
+  // When the operator marked an ecash payout's token redeemed: their word, not
+  // the federation's. Always null for Lightning.
+  confirmed_at_ms: number | null;
 }
-export interface PayoutJob {
+interface PayoutJobBase {
   request_id: string;
   scope: PayoutScope;
-  destination: string;
   operation: PayoutJobOperation | null;
   created_at_ms: number;
 }
-export interface PayoutJobStatusResponse {
-  job: PayoutJob;
+// How a payout leaves: through the Lightning destination it was requested
+// with, or as one bearer ecash token handed to the operator.
+export interface LightningPayoutJob extends PayoutJobBase {
+  method: 'lightning';
+  destination: string;
+}
+export interface EcashPayoutJob extends PayoutJobBase {
+  method: 'ecash';
+}
+export type PayoutJob = LightningPayoutJob | EcashPayoutJob;
+// Where an ecash payout's notes are, as the wallet reads them. `issued`
+// carries the bearer token in a single-payout answer, and `token: null` in a
+// list, so a polled list never holds it. `reclaiming` is a cancel the
+// federation has not settled yet; `already_spent` is a cancel that lost to a
+// redemption, and carries the token as `issued` does. The operator's "redeemed" mark is not a state: it is
+// `confirmed_at_ms` on the job's operation.
+export type EcashPayoutState =
+  | { state: 'issued'; token: string | null }
+  | { state: 'reclaiming' }
+  | { state: 'reclaimed' }
+  | { state: 'already_spent'; token: string | null };
+export interface LightningPayoutStatus {
+  job: LightningPayoutJob;
   payout: WalletOutgoingOperation | null;
 }
+// `ecash` is null while the job has no committed spend.
+export interface EcashPayoutStatus {
+  job: EcashPayoutJob;
+  ecash: EcashPayoutState | null;
+}
+export type PayoutJobStatusResponse = LightningPayoutStatus | EcashPayoutStatus;
+// A sweep answers the job of either method; an ecash token comes from
+// `PayoutStatus`.
 export type SweepPaymentFeesResponse = PayoutJob;
 export type SweepGuardianFeesResponse = PayoutJob;
 export type PayoutStatusResponse = PayoutJobStatusResponse;
 export type AwaitPayoutResponse = PayoutJobStatusResponse;
+// Whether this MG starts new ecash payouts now. Fedi's feature policy can turn
+// them off (`ecash_payouts_disabled`); payouts already issued stay listed and
+// reclaimable either way.
+export type EcashPayoutsAvailability = 'enabled' | 'disabled';
+// Payouts of both methods, newest first: the 20 newest, plus every older ecash
+// payout still in progress. No item carries a token.
+export interface ListPayoutsResponse {
+  ecash_payouts: EcashPayoutsAvailability;
+  payouts: PayoutJobStatusResponse[];
+}
+export type ConfirmEcashPayoutResponse = EcashPayoutJob;
+export type CancelEcashPayoutResponse = EcashPayoutStatus;
 export interface ListSeatsResponse {
   seats: SeatSummary[];
   // The backup worker's last completed reconciliation pass; null before the
@@ -404,6 +451,8 @@ export interface ReenrollTelemetryResponse {
   telemetry_reenrollment: 'scheduled';
 }
 export type RefreshHolderAuthorizationsResponse = OnboardingResponse;
+// The onboarding projection after the skip, at the `initial_offer` stage.
+export type SkipHolderAuthorizationResponse = OnboardingResponse;
 // The operator's NIP-17 chat with Fedi support (SPEC-mg-support-chat).
 export type SupportAuthor = 'operator' | 'fedi';
 export interface SupportMessage {
@@ -544,6 +593,9 @@ export interface AdminResponseByName {
   SweepPaymentFees: SweepPaymentFeesResponse;
   PayoutStatus: PayoutStatusResponse;
   AwaitPayout: AwaitPayoutResponse;
+  ListPayouts: ListPayoutsResponse;
+  ConfirmEcashPayout: ConfirmEcashPayoutResponse;
+  CancelEcashPayout: CancelEcashPayoutResponse;
   ListSeats: ListSeatsResponse;
   SeatStatus: SeatStatusResponse;
   DecommissionSeat: DecommissionSeatResponse;
@@ -560,6 +612,7 @@ export interface AdminResponseByName {
   SweepGuardianFees: SweepGuardianFeesResponse;
   Onboarding: OnboardingResponse;
   RefreshHolderAuthorizations: RefreshHolderAuthorizationsResponse;
+  SkipHolderAuthorization: SkipHolderAuthorizationResponse;
   ConfigureInitialOffer: ConfigureInitialOfferResponse;
   ShowMnemonic: ShowMnemonicResponse;
   OnboardAsNew: OnboardAsNewResponse;

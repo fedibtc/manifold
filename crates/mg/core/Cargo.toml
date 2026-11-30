@@ -84,6 +84,7 @@ fedimint-build = { workspace = true }
 
 [dev-dependencies]
 blind-rsa-signatures = "0.17"
+defe-portalloc = { path = "../../defe-portalloc" }
 humantime = "2.4.0"
 jsonrpsee-server = "0.24"
 peerbadge-protocol.workspace = true

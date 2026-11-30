@@ -105,6 +105,7 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
         bin: &fedimint_cli_bin,
         data_dir: temp.join("observer"),
         iroh_overrides: &overrides,
+        esplora_url: None,
     };
     observer
         .run(&["join-federation", &invite], FEDIMINT_CLI_JOIN_TIMEOUT)

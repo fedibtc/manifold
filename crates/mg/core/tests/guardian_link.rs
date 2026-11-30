@@ -497,7 +497,7 @@ async fn link_needs_the_open_offer_and_a_hook_under_the_gateway() {
 async fn production_keeps_phone_link_off_until_the_policy_turns_it_on() {
     let h = harness_in(ManifoldEnvironment::Production, Some(ORIGIN)).await;
     let (publish, policies) = watch::channel(None);
-    h.fleet.bind_guardian_link_policy(policies);
+    h.fleet.bind_feature_policy(policies);
     assert_eq!(
         h.fleet.guardian_link_status().await.unwrap().availability,
         GuardianLinkAvailability::Disabled
@@ -518,7 +518,7 @@ async fn production_keeps_phone_link_off_until_the_policy_turns_it_on() {
 async fn a_policy_that_turns_phone_link_off_stops_linking_and_alerts() {
     let h = harness(Some(ORIGIN)).await;
     let (publish, policies) = watch::channel(None);
-    h.fleet.bind_guardian_link_policy(policies);
+    h.fleet.bind_feature_policy(policies);
     let rpc = link(&h).await;
     let invite = h.fleet.create_guardian_link_offer().unwrap();
     support_message(&h.fleet, '1').await;

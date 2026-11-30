@@ -46,6 +46,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
         telemetry_registration_url: Url(
             "https://push.fedi.example/v1/telemetry/registrations".to_owned()
         ),
+        unbadged_telemetry_registration_url: None,
         min_fee_ppm,
         legacy_features: crate::FeaturePolicy {
             mg_version: "0.1.0".parse().expect("valid MG version"),
@@ -67,6 +68,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             aleph_idle_round_delay_ms: None,
             iroh_legacy_timeouts: None,
             walletv2_legacy_vote_delay: None,
+            ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
         },
@@ -246,6 +248,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
             version: ProtocolV1,
             federations: Vec::new(),
             telemetry_registration_url: Url(invalid.to_owned()),
+            unbadged_telemetry_registration_url: None,
             min_fee_ppm: DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
             legacy_features: crate::FeaturePolicy {
                 mg_version: "0.1.0".parse().unwrap(),
@@ -267,6 +270,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 aleph_idle_round_delay_ms: None,
                 iroh_legacy_timeouts: None,
                 walletv2_legacy_vote_delay: None,
+                ecash_payouts_disabled: None,
                 min_mg_version: None,
                 recommended_min_mg_version: None,
             },
@@ -277,6 +281,61 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
             SetupPaymentFederationsContentError::InvalidTelemetryRegistrationUrl
         );
     }
+}
+
+#[test]
+fn unbadged_telemetry_registration_url_is_optional_and_checked_like_the_badged_one() {
+    let absent = AdmittedSetupPaymentFederations::parse(content_with_min_uptime("").as_bytes())
+        .expect("a publication without the field is admitted");
+    assert_eq!(absent.unbadged_telemetry_registration_url(), None);
+
+    let present = AdmittedSetupPaymentFederations::parse(
+        content_with_min_uptime(
+            r#","unbadged_telemetry_registration_url":"https://unbadged.fedi.example/v1/telemetry/registrations""#,
+        )
+        .as_bytes(),
+    )
+    .expect("a credential-free HTTPS URL is admitted");
+    assert_eq!(
+        present.unbadged_telemetry_registration_url(),
+        Some(&Url(
+            "https://unbadged.fedi.example/v1/telemetry/registrations".to_owned()
+        ))
+    );
+    // The badged URL stays where it was.
+    assert_eq!(
+        present.telemetry_registration_url().0,
+        "https://push.fedi.example/v1/telemetry/registrations"
+    );
+
+    for invalid in [
+        "http://unbadged.fedi.example/v1/telemetry/registrations",
+        "https://user:pass@unbadged.fedi.example/v1/telemetry/registrations",
+        "https://unbadged.fedi.example/v1/telemetry/registrations?secret=value",
+        "not-a-url",
+    ] {
+        assert_eq!(
+            AdmittedSetupPaymentFederations::parse(
+                content_with_min_uptime(&format!(
+                    r#","unbadged_telemetry_registration_url":"{invalid}""#
+                ))
+                .as_bytes(),
+            )
+            .unwrap_err(),
+            SetupPaymentFederationsContentError::InvalidTelemetryRegistrationUrl,
+            "{invalid}"
+        );
+    }
+    // A known field appears once, like every other one.
+    assert!(
+        AdmittedSetupPaymentFederations::parse(
+            content_with_min_uptime(
+                r#","unbadged_telemetry_registration_url":"https://a.example/r","unbadged_telemetry_registration_url":"https://b.example/r""#,
+            )
+            .as_bytes(),
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -951,6 +1010,37 @@ fn fedimintd_kill_switches_are_off_unless_the_policy_turns_each_on() {
         switches(r#","iroh_legacy_timeouts":1"#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
     );
+}
+
+#[test]
+fn ecash_payouts_are_on_unless_the_policy_disables_them() {
+    let legacy = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+            )
+            .as_bytes(),
+        )
+        .map(|set| set.features().ecash_payouts_disabled())
+    };
+    let feature_config = |field: &str| {
+        serde_json::from_str::<FeatureConfigContent>(&format!(
+            r#"{{"version":1,"fman_version":"0.1.0"{field}}}"#
+        ))
+        .map_err(|_| SetupPaymentFederationsContentError::MalformedContent)
+        .and_then(|content| content.features.admit())
+        .map(|policy| policy.ecash_payouts_disabled())
+    };
+    for parse in [&legacy as &dyn Fn(&str) -> _, &feature_config] {
+        assert_eq!(parse(""), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":false"#), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":null"#), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":true"#), Ok(true));
+        assert_eq!(
+            parse(r#","ecash_payouts_disabled":"true""#),
+            Err(SetupPaymentFederationsContentError::MalformedContent)
+        );
+    }
 }
 
 #[test]

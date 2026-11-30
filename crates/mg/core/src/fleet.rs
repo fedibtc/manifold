@@ -381,6 +381,11 @@ pub struct Fleet {
     /// The runtime switches seats set on their fedimintd
     /// ([`crate::fedimintd_features`]); every seat loop watches them.
     pub(crate) fedimintd_features: tokio::sync::watch::Sender<crate::fedimintd_features::Features>,
+    /// The admitted feature policy, bound once by the daemon when its Nostr
+    /// boundary exists. Unbound reads as no policy admitted yet.
+    feature_policy: std::sync::OnceLock<
+        tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
+    >,
     /// This daemon's Iroh endpoint id, bound once the router exists; the link
     /// offer names it so the phone can dial back.
     iroh_endpoint_id: std::sync::OnceLock<String>,
@@ -595,9 +600,31 @@ impl Fleet {
             seat_readiness: Mutex::new(None),
             guardian_link: Default::default(),
             fedimintd_features,
+            feature_policy: std::sync::OnceLock::new(),
             iroh_endpoint_id: std::sync::OnceLock::new(),
         };
         Ok(fleet)
+    }
+
+    /// Supply the admitted feature policy whose switches the fleet's
+    /// operator features read: the guardian link and ecash payouts. Set once;
+    /// a second call is ignored.
+    pub fn bind_feature_policy(
+        &self,
+        policy: tokio::sync::watch::Receiver<
+            Option<fedi_decentralized_domain::AdmittedFeaturePolicy>,
+        >,
+    ) {
+        let _ = self.feature_policy.set(policy);
+    }
+
+    /// The feature policy this MG holds now, or `None` before one is admitted.
+    pub(crate) fn feature_policy(
+        &self,
+    ) -> Option<fedi_decentralized_domain::AdmittedFeaturePolicy> {
+        self.feature_policy
+            .get()
+            .and_then(|policy| policy.borrow().clone())
     }
 
     pub fn identity(&self) -> &RootMnemonic {

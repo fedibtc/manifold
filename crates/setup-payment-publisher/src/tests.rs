@@ -172,6 +172,23 @@ fn manifest_keeps_the_fedimintd_switches() {
     assert!(setup_payment_federations_event_builder(&read).is_err());
 }
 
+#[test]
+fn manifest_keeps_the_ecash_payouts_disabled_switch() {
+    let temp = TempDir::new().unwrap();
+    for disabled in [true, false] {
+        let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+        content["ecash_payouts_disabled"] = serde_json::json!(disabled);
+        let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+        let read = read_content(&path).unwrap();
+        assert_eq!(read.legacy_features.ecash_payouts_disabled, Some(disabled));
+        assert_eq!(
+            serde_json::to_value(&read).unwrap()["ecash_payouts_disabled"],
+            serde_json::json!(disabled),
+            "the signed content carries the switch"
+        );
+    }
+}
+
 /// A partial uptime minimum is published with the defaults filled in, while a
 /// misspelled or future window is refused rather than signed as a default.
 #[test]

@@ -74,6 +74,12 @@ The bundled fedimintd's switches are optional and off when omitted
 and the kill switches `"iroh_legacy_timeouts": true` and
 `"walletv2_legacy_vote_delay": true` restore fedimint 0.12 behaviour.
 
+To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
+in the policy file; set `false` or omit the field to allow them again. A running
+MG applies the change at its next policy poll, without a restart. Lightning
+payouts keep working, and operators can still see and reclaim ecash payouts
+already issued. MG releases before ecash payouts ignore the field.
+
 The retired `guardian_transfer` field must never be set to `true` in production.
 MG 0.1.9 and older FA transfer readers use it to enable the incompatible old
 `TransferSeat` shape; they ignore the new flag and stay off in production

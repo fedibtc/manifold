@@ -48,7 +48,10 @@ impl DeliveryWorkerHandle {
     pub async fn shutdown(self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.observability.set_worker_shutdown_requested();
-        self.shutdown.notify_waiters();
+        // `notify_one` keeps the wakeup for a worker that is between its
+        // `stopped` check and its wait; `notify_waiters` would drop it, and
+        // the worker would sleep until its idle fallback poll.
+        self.shutdown.notify_one();
         let _ = self.join_handle.await;
     }
 }

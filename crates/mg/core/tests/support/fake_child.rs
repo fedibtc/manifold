@@ -778,6 +778,23 @@ async fn run_fake_child(
     std::future::pending::<()>().await;
 }
 
+/// A first port base for a test fleet whose fake children bind their seats'
+/// API ports, reserved through `defe-portalloc`. For the reservation's 120 s,
+/// concurrently running tests and defe resources (other test processes, real
+/// `fedimintd`s of e2e tests) are not handed the same ports; after that, the
+/// allocator skips them only while they are bound.
+///
+/// `lifetime_seats` bounds the seat numbers the fleet assigns over the whole
+/// test, which can exceed its concurrent seat limit: seat `n` takes the
+/// `n`-th [`crate::facts::SeatPorts::BLOCK`]-port block.
+pub(crate) fn reserved_port_base(lifetime_seats: u16) -> crate::facts::PortBase {
+    let ports = lifetime_seats
+        .checked_mul(crate::facts::SeatPorts::BLOCK)
+        .expect("test port grid fits in u16");
+    let base = defe_portalloc::port_alloc(ports).expect("reserve test fleet ports");
+    crate::facts::PortBase::new(base).expect("reserved port base starts a whole seat block")
+}
+
 /// A script line that keeps a spawned shell test child alive. The production
 /// spawn clears `PATH`, so resolve the executable before writing the script.
 pub(crate) fn block_forever() -> String {

@@ -98,7 +98,7 @@ impl<'a> LockedRoot<'a> {
         if !path.try_exists()? {
             return Ok(Default::default());
         }
-        Ok(serde_json::from_reader::<_, _>(fs::File::open(path)?)?)
+        Ok(serde_json::from_slice(&fs::read(path)?)?)
     }
 
     /// Store allocator state to disk atomically.

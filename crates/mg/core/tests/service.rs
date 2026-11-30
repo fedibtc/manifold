@@ -9,38 +9,31 @@ use fedi_decentralized_service_manifold_guardian::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::facts::PortBase;
 use crate::fleet::FleetConfig;
 use crate::push_callback::{PushGatewayOrigin, PushGatewayOriginPolicy};
 use crate::seat_process::SeatProcessSpawner;
-use crate::seat_process::fake::{FakeApiState, block_forever, write_fake_fedimintd};
+use crate::seat_process::fake::{
+    FakeApiState, block_forever, reserved_port_base, write_fake_fedimintd,
+};
 use crate::seat_process::{BitcoindConfig, RespawnPolicy, SeatProcessConfig};
 use crate::seat_readiness::{ReadinessOutcome, ReadinessReport};
 use crate::wallet::NoWallet;
 use fedi_decentralized_service_manifold_guardian::DkgCompletionCallbackInput;
 
-// Every fleet here gets its own `first_port_base`: the lib tests run
-// concurrently, and a seat's fake fedimintd binds its API port, so a shared
-// base makes one test's bind fail while another holds the port. Bases sit in
-// 29_000..30_000, disjoint from the other mg-core test fleets and below the
-// ephemeral port range.
-
-async fn rpc(temp: &TempDir, first_port_base: u16) -> ManifoldGuardianRpc {
-    rpc_with_config(temp, None, None, first_port_base).await
+async fn rpc(temp: &TempDir) -> ManifoldGuardianRpc {
+    rpc_with_config(temp, None, None).await
 }
 
 async fn rpc_with_config(
     temp: &TempDir,
     guardian_verification_fee_account: Option<Account>,
     push_gateway_origin: Option<PushGatewayOrigin>,
-    first_port_base: u16,
 ) -> ManifoldGuardianRpc {
     rpc_with_network(
         temp,
         guardian_verification_fee_account,
         push_gateway_origin,
         bitcoin::Network::Regtest,
-        first_port_base,
     )
     .await
 }
@@ -50,7 +43,6 @@ async fn rpc_with_network(
     guardian_verification_fee_account: Option<Account>,
     push_gateway_origin: Option<PushGatewayOrigin>,
     bitcoin_network: bitcoin::Network,
-    first_port_base: u16,
 ) -> ManifoldGuardianRpc {
     // A fleet opens against an identity onboarding already chose; nothing
     // mints one on open.
@@ -72,7 +64,7 @@ async fn rpc_with_network(
             )),
             manifold_environment:
                 fedi_decentralized_manifold_environment::ManifoldEnvironment::Development,
-            first_port_base: PortBase::new(first_port_base).unwrap(),
+            first_port_base: reserved_port_base(1),
             setup_payments_configured: true,
             guardian_verification_fee_account,
             respawn: RespawnPolicy::default(),
@@ -140,30 +132,16 @@ fn test_plan() -> Plan {
 async fn rpc_with_owned_seat(
     temp: &TempDir,
     guardian_verification_fee_account: Option<Account>,
-    first_port_base: u16,
 ) -> (ManifoldGuardianRpc, Keypair, FaId, SeatId) {
-    rpc_with_owned_seat_and_origin(
-        temp,
-        guardian_verification_fee_account,
-        None,
-        first_port_base,
-    )
-    .await
+    rpc_with_owned_seat_and_origin(temp, guardian_verification_fee_account, None).await
 }
 
 async fn rpc_with_owned_seat_and_origin(
     temp: &TempDir,
     guardian_verification_fee_account: Option<Account>,
     push_gateway_origin: Option<PushGatewayOrigin>,
-    first_port_base: u16,
 ) -> (ManifoldGuardianRpc, Keypair, FaId, SeatId) {
-    let rpc = rpc_with_config(
-        temp,
-        guardian_verification_fee_account,
-        push_gateway_origin,
-        first_port_base,
-    )
-    .await;
+    let rpc = rpc_with_config(temp, guardian_verification_fee_account, push_gateway_origin).await;
     let owner_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let owner_id = FaId(owner_key.x_only_public_key().0);
     let quote = rpc
@@ -174,6 +152,7 @@ async fn rpc_with_owned_seat_and_origin(
             plan: test_plan(),
             payment_federation_id: None,
             refund_issuance: None,
+            seat_grant: None,
         })
         .await
         .unwrap();
@@ -262,7 +241,7 @@ async fn valid_dkg_codes(
 #[tokio::test]
 async fn start_dkg_ignores_callback_when_no_push_gateway_is_configured() {
     let temp = TempDir::new().unwrap();
-    let (rpc, owner_key, owner_id, seat_id) = rpc_with_owned_seat(&temp, None, 29_000).await;
+    let (rpc, owner_key, owner_id, seat_id) = rpc_with_owned_seat(&temp, None).await;
     let guardian_codes = valid_dkg_codes(&rpc, &owner_key, owner_id, &seat_id).await;
     let callback = DkgCompletionCallback::new(DkgCompletionCallbackInput {
         callback_url: "https://push.example/hooks/id/secret".to_owned(),
@@ -305,7 +284,7 @@ async fn start_dkg_rejects_off_origin_callback_when_gateway_is_configured() {
         PushGatewayOrigin::parse("https://push.example/", PushGatewayOriginPolicy::HttpsOnly)
             .unwrap();
     let (rpc, owner_key, owner_id, seat_id) =
-        rpc_with_owned_seat_and_origin(&temp, None, Some(origin), 29_010).await;
+        rpc_with_owned_seat_and_origin(&temp, None, Some(origin)).await;
     let guardian_codes = valid_dkg_codes(&rpc, &owner_key, owner_id, &seat_id).await;
     let callback = DkgCompletionCallback::new(DkgCompletionCallbackInput {
         callback_url: "https://attacker.example/hooks/id/secret".to_owned(),
@@ -342,7 +321,7 @@ async fn start_dkg_rejects_off_origin_callback_when_gateway_is_configured() {
 #[tokio::test]
 async fn get_version_names_this_release_and_its_api_version() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_140).await;
+    let rpc = rpc(&temp).await;
     let version = rpc.get_version(GetVersionRequest).await.unwrap();
     assert_eq!(version.mg_version.to_string(), env!("CARGO_PKG_VERSION"));
     assert_eq!(
@@ -360,7 +339,7 @@ async fn get_version_names_this_release_and_its_api_version() {
 #[tokio::test]
 async fn release_size_capabilities_are_advertised_and_enforced() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_020).await;
+    let rpc = rpc(&temp).await;
     let availability = rpc
         .get_availability(GetAvailabilityRequest {})
         .await
@@ -381,6 +360,7 @@ async fn release_size_capabilities_are_advertised_and_enforced() {
             plan: test_plan(),
             payment_federation_id: None,
             refund_issuance: None,
+            seat_grant: None,
         })
         .await
         .unwrap_or_else(|error| panic!("size {size} must be accepted: {error}"));
@@ -394,6 +374,7 @@ async fn release_size_capabilities_are_advertised_and_enforced() {
                 plan: test_plan(),
                 payment_federation_id: None,
                 refund_issuance: None,
+                seat_grant: None,
             })
             .await
             .unwrap_err(),
@@ -406,7 +387,7 @@ async fn release_size_capabilities_are_advertised_and_enforced() {
 #[tokio::test]
 async fn free_quote_creates_seat_and_replays_the_same_acceptance() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_030).await;
+    let rpc = rpc(&temp).await;
     let fa_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let fa_id = FaId(fa_key.x_only_public_key().0);
     let quote = rpc
@@ -417,6 +398,7 @@ async fn free_quote_creates_seat_and_replays_the_same_acceptance() {
             plan: test_plan(),
             payment_federation_id: None,
             refund_issuance: None,
+            seat_grant: None,
         })
         .await
         .unwrap();
@@ -469,6 +451,7 @@ async fn free_quote_creates_seat_and_replays_the_same_acceptance() {
             plan: test_plan(),
             payment_federation_id: None,
             refund_issuance: None,
+            seat_grant: None,
         })
         .await
         .unwrap_err(),
@@ -483,7 +466,7 @@ async fn free_quote_creates_seat_and_replays_the_same_acceptance() {
 #[tokio::test]
 async fn a_give_away_refuses_payment_material() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_040).await;
+    let rpc = rpc(&temp).await;
     let fa_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let request = GetQuoteRequest {
         fa_id: FaId(fa_key.x_only_public_key().0),
@@ -494,6 +477,7 @@ async fn a_give_away_refuses_payment_material() {
             "some-federation".to_owned(),
         )),
         refund_issuance: None,
+        seat_grant: None,
     };
     assert!(matches!(
         rpc.get_quote(request).await,
@@ -504,7 +488,7 @@ async fn a_give_away_refuses_payment_material() {
 #[tokio::test]
 async fn a_priced_quote_refuses_a_federation_outside_the_accepted_set() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_050).await;
+    let rpc = rpc(&temp).await;
     let price = Msats(1_024);
     rpc.fleet.set_offered_price(Some(price)).await.unwrap();
     let fa_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
@@ -519,6 +503,7 @@ async fn a_priced_quote_refuses_a_federation_outside_the_accepted_set() {
             "not-in-the-common-set".to_owned(),
         )),
         refund_issuance: None,
+        seat_grant: None,
     };
     // The accepted set is empty here, so any named federation is outside it —
     // as is naming none at all for a priced seat.
@@ -539,7 +524,7 @@ async fn a_priced_quote_refuses_a_federation_outside_the_accepted_set() {
 #[tokio::test]
 async fn quote_epoch_changes_only_when_quote_settings_change() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_060).await;
+    let rpc = rpc(&temp).await;
     let fa_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let fa_id = FaId(fa_key.x_only_public_key().0);
     let request = GetQuoteRequest {
@@ -549,6 +534,7 @@ async fn quote_epoch_changes_only_when_quote_settings_change() {
         plan: test_plan(),
         payment_federation_id: None,
         refund_issuance: None,
+        seat_grant: None,
     };
     let quote = rpc.get_quote(request.clone()).await.unwrap();
     let epoch = quote
@@ -595,7 +581,7 @@ async fn quote_epoch_changes_only_when_quote_settings_change() {
 #[tokio::test]
 async fn create_seat_rejects_quote_bound_to_another_fa() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_070).await;
+    let rpc = rpc(&temp).await;
     let quoted_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let caller_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let quote = rpc
@@ -606,6 +592,7 @@ async fn create_seat_rejects_quote_bound_to_another_fa() {
             plan: test_plan(),
             payment_federation_id: None,
             refund_issuance: None,
+            seat_grant: None,
         })
         .await
         .unwrap();
@@ -627,7 +614,7 @@ async fn create_seat_rejects_quote_bound_to_another_fa() {
 #[tokio::test]
 async fn create_seat_rejects_a_signed_incoherent_quote() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_080).await;
+    let rpc = rpc(&temp).await;
     let fa_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let fa_id = FaId(fa_key.x_only_public_key().0);
     let quote = SignedResponse::create(
@@ -642,6 +629,7 @@ async fn create_seat_rejects_a_signed_incoherent_quote() {
                     plan: test_plan(),
                     payment_federation_id: None,
                     refund_issuance: None,
+                    seat_grant: None,
                 },
                 // A manager signature authenticates these bytes but must not
                 // make an incoherent price/payment pair redeemable.
@@ -672,7 +660,7 @@ async fn create_seat_rejects_a_signed_incoherent_quote() {
 #[tokio::test]
 async fn wrong_owner_precedes_policy_and_unsupported_results() {
     let temp = TempDir::new().unwrap();
-    let (rpc, victim_key, victim_id, seat_id) = rpc_with_owned_seat(&temp, None, 29_090).await;
+    let (rpc, victim_key, victim_id, seat_id) = rpc_with_owned_seat(&temp, None).await;
 
     let attacker_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let attacker_id = FaId(attacker_key.x_only_public_key().0);
@@ -885,7 +873,7 @@ async fn wrong_owner_precedes_policy_and_unsupported_results() {
     );
     let configured_temp = TempDir::new().unwrap();
     let (configured_rpc, configured_owner_key, configured_owner_id, configured_seat_id) =
-        rpc_with_owned_seat(&configured_temp, Some(configured_account), 29_100).await;
+        rpc_with_owned_seat(&configured_temp, Some(configured_account)).await;
     let configured_owner_account = configured_rpc
         .fleet
         .guardian_fee_account_descriptor(&configured_seat_id);
@@ -940,7 +928,7 @@ async fn wrong_owner_precedes_policy_and_unsupported_results() {
 #[tokio::test]
 async fn transfer_source_and_removal_validate_requests_on_bitcoin() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc_with_network(&temp, None, None, bitcoin::Network::Bitcoin, 29_110).await;
+    let rpc = rpc_with_network(&temp, None, None, bitcoin::Network::Bitcoin).await;
     let key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
     let fa_id = FaId(key.x_only_public_key().0);
     let seat_id = SeatId::from(fedi_decentralized_service_manifold_guardian::QuoteId(
@@ -1011,7 +999,7 @@ async fn trust_material_is_unsupported_until_a_source_is_bound() {
     // authorization input. Answering with an empty document would let a verifier
     // read "not participating" as "participating but untrusted".
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_120).await;
+    let rpc = rpc(&temp).await;
 
     let error = rpc
         .get_fman_trust_material(trust_material_request())
@@ -1028,7 +1016,7 @@ async fn trust_material_is_unsupported_until_a_source_is_bound() {
 #[tokio::test]
 async fn trust_material_is_signed_for_the_mg_identity() {
     let temp = TempDir::new().unwrap();
-    let rpc = rpc(&temp, 29_130).await;
+    let rpc = rpc(&temp).await;
     rpc.bind_trust_material_source(Arc::new(FakeTrustMaterialSource {
         authorizations: vec![],
     }));
