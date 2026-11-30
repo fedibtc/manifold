@@ -906,7 +906,7 @@
       },
       "original": {
         "owner": "fedibtc",
-        "ref": "roboman/v0.13-fedi-idle",
+        "ref": "v0.13.1-fedi1",
         "repo": "fedimint",
         "type": "github"
       }

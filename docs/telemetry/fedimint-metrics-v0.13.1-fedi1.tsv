@@ -11,8 +11,8 @@
 # dependency closure rooted at its server package. Build and dev dependencies
 # are intentionally excluded: they do not link into the MG runtime image. Any unaccounted same-source
 # Cargo.lock edge fails the check rather than silently evading this boundary.
-release_tag	0.13.1-fedi34-idle
-producer	fedimint	fedibtc/fedimint	roboman/v0.13-fedi-idle	b106236579484d42bf861730e7d4fd4b6cc43ac6
+release_tag	0.13.1-fedi1
+producer	fedimint	fedibtc/fedimint	v0.13.1-fedi1	b106236579484d42bf861730e7d4fd4b6cc43ac6
 producer	stability_pool	fedibtc/stability-pool	212c29d7e09f1fd7eee44e0132ca2092d41efa8d	212c29d7e09f1fd7eee44e0132ca2092d41efa8d
 package	stability_pool	fedi-stability-pool-common	crates/common
 package	stability_pool	fedi-stability-pool-server	crates/server

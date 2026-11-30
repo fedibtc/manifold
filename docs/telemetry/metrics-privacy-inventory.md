@@ -9,8 +9,8 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`b106236579484d42bf861730e7d4fd4b6cc43ac6` (branch `roboman/v0.13-fedi-idle`). The machine-checked
-[`fedimint-metrics-v0.13.1-fedi34-idle.tsv`](./fedimint-metrics-v0.13.1-fedi34-idle.tsv)
+`b106236579484d42bf861730e7d4fd4b6cc43ac6` (tag `v0.13.1-fedi1`). The machine-checked
+[`fedimint-metrics-v0.13.1-fedi1.tsv`](./fedimint-metrics-v0.13.1-fedi1.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or
 that source registration set drifts. Compared with fedi13, the fedi15 source
@@ -58,7 +58,7 @@ register no Prometheus metric families of their own. "Including SPv2" and
 Cargo-selected `fedibtc/stability-pool` and `fedixyz/fedi` server sources, not
 that they can be omitted from future review.
 
-The bundled Fedimint release label is `0.13.1-fedi34-idle`, while `fedimintd` emits its
+The bundled Fedimint release label is `0.13.1-fedi1`, while `fedimintd` emits its
 Cargo package version `0.13.1` in `app_start_ts{version=...}`. That
 reviewed baseline selects the current safe shapes; it is not a collector
 target-version requirement. The collector accepts bounded release metadata from

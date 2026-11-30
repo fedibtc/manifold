@@ -25,7 +25,7 @@
     # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
     # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
     # MGs.
-    fedimint.url = "github:fedibtc/fedimint/roboman/v0.13-fedi-idle";
+    fedimint.url = "github:fedibtc/fedimint/v0.13.1-fedi1";
     # Stability Pool v2 module crates. MG bundles the server module; FLIP and
     # fa-client use the client.
     stability-pool = {
@@ -317,7 +317,7 @@
           "crates"
           # The cloud telemetry policy checks its reviewed source manifest from
           # Rust tests, so it must be present in the filtered Nix build source.
-          "docs/telemetry/fedimint-metrics-v0.13.1-fedi34-idle.tsv"
+          "docs/telemetry/fedimint-metrics-v0.13.1-fedi1.tsv"
           # Same arrangement for the captured guardian response those tests
           # replay through the shipped policy. The manifest above records what
           # the pinned source registers; this records what a running producer
@@ -1036,10 +1036,7 @@
         # the package README, and the OCI label. DKG uses a separate typed
         # major/minor/vendor identity, independent of the fork tag revision: this
         # 0.13 line advertises the 0.12 one, so it forms federations with 0.12 MGs.
-        fedimintdRelease = "0.13.1-fedi34-idle";
-        # The fork ref the `fedimint` input pins: the release tag
-        # `v''${fedimintdRelease}`, or a branch while the release is under test.
-        fedimintSourceRef = "roboman/v0.13-fedi-idle";
+        fedimintdRelease = "0.13.1-fedi1";
         fedimintdDkgVersion = "0.12.0+fedi";
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
@@ -1221,19 +1218,19 @@
         # identity, the package README, and the OCI label.
         fleetManagerReleaseSync = pkgs.runCommand "fleet-manager-release-sync" { } ''
           release="${fedimintdRelease}"
-          ref="${fedimintSourceRef}"
+          tag="v''${release}"
 
           check() {
             grep -q -- "$2" "$1" \
               || { echo "release drift: $1 does not contain '$2' (release $release)" >&2; exit 1; }
           }
 
-          check ${./flake.nix} "fedibtc/fedimint/$ref"
-          check ${./flake.lock} '"ref": "${fedimintSourceRef}"'
+          check ${./flake.nix} "fedibtc/fedimint/$tag"
+          check ${./flake.lock} '"ref": "v${fedimintdRelease}"'
           check ${./flake.lock} '"rev": "${fedimintSourceRev}"'
           check ${./crates/service-manifold-guardian/src/lib.rs} "FEDIMINTD_VERSION_0_1: &str = \"${fedimintdDkgVersion}\""
           check ${./crates/mg/bin/build.rs} "FEDIMINT_SOURCE_REV: &str = \"${fedimintSourceRev}\""
-          check ${./packages/fleet-manager/README.md} "$ref"
+          check ${./packages/fleet-manager/README.md} "$tag"
 
           touch "$out"
         '';
@@ -1257,7 +1254,7 @@
             ''
               set -euo pipefail
 
-              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi34-idle.tsv}
+              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi1.tsv}
               privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
               source=${fedimint.outPath}
               stability_pool_source=${stabilityPoolPatched}
@@ -1280,9 +1277,9 @@
               require_exact revision "${fedimintSourceRev}"
               grep -q -- "\"rev\": \"${fedimintSourceRev}\"" ${./flake.lock}
               grep -q -- "\"rev\": \"${stabilityPoolSourceRev}\"" ${./flake.lock}
-              grep -q -- "fedibtc/fedimint/${fedimintSourceRef}" ${./flake.nix}
+              grep -q -- "fedibtc/fedimint/v${fedimintdRelease}" ${./flake.nix}
               grep -q -- "fedibtc/stability-pool/${stabilityPoolSourceRev}" ${./flake.nix}
-              grep -q -- $'producer\tfedimint\tfedibtc/fedimint\t${fedimintSourceRef}\t${fedimintSourceRev}' "$manifest"
+              grep -q -- $'producer\tfedimint\tfedibtc/fedimint\tv${fedimintdRelease}\t${fedimintSourceRev}' "$manifest"
               grep -q -- $'producer\tstability_pool\tfedibtc/stability-pool\t${stabilityPoolSourceRev}\t${stabilityPoolSourceRev}' "$manifest"
               grep -Fq -- "stability-pool-client = { git = \"https://github.com/fedibtc/stability-pool\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
               grep -Fq -- "stability-pool-server = { git = \"https://github.com/fedibtc/stability-pool\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
