@@ -253,8 +253,8 @@ tokio = "1"
 # Workspace crates request Fedimint via source-neutral version requirements, so
 # this `[patch.crates-io]` block is what routes them to `.nix-deps/fedimint`.
 [patch.crates-io]
-# Lowers RocksDB's per-database optimistic-transaction lock buckets; see
-# `librocksdbSysPatched` in flake.nix.
+# Lowers RocksDB's per-database optimistic-transaction lock buckets and fixes
+# a checkpoint hang; see `librocksdbSysPatched` in flake.nix.
 fedimint-aead = { path = ".nix-deps/fedimint/crypto/aead" }
 fedimint-api-client = { path = ".nix-deps/fedimint/fedimint-api-client" }
 fedimint-bip39 = { path = ".nix-deps/fedimint/fedimint-bip39" }

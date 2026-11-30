@@ -201,6 +201,11 @@
         # buckets (about 40 MiB resident per open database), and its C API
         # cannot set the count. Every bundled fedimintd and the MG client
         # database open one, so lower the default in the source Cargo builds.
+        # The second patch backports RocksDB 10.9.1's fix for a checkpoint
+        # that can wait forever on a purge with nothing to delete, such as a
+        # reader dropping its view of the database from before a flush.
+        # fedimintd flushes and checkpoints at the end of every session, so
+        # a guardian could hang there.
         librocksdbSysPatched = pkgs.applyPatches {
           name = "librocksdb-sys-small-occ-lock-buckets";
           src = pkgs.fetchCrate {
@@ -208,7 +213,10 @@
             version = "0.17.3+10.4.2";
             hash = "sha256-sqEgsbKycWQTh9s4mZNVLo+fxMfEgR/wlPlViE/hYEM=";
           };
-          patches = [ ./patches/librocksdb-sys-occ-lock-buckets.patch ];
+          patches = [
+            ./patches/librocksdb-sys-occ-lock-buckets.patch
+            ./patches/librocksdb-sys-find-obsolete-files-signal.patch
+          ];
         };
         # MG 0.1.5 hotfix: new federations record stability-pool module
         # version 2.1, as MG 0.1.3 does, so mixed 0.1.3 and 0.1.4 guardians
