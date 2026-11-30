@@ -17,8 +17,7 @@ use crate::fedimintd_features::Features;
 use crate::seat::SeatPhase;
 use crate::seat_process::fake::{
     FAKE_LNV2_INSTANCE_ID, FAKE_META_INSTANCE_ID, FakeApiState, FakeDkgStep, FakeSeatChildHandle,
-    FakeSeatProcessSpawner, block_forever, reserved_port_base,
-    write_fake_fedimintd,
+    FakeSeatProcessSpawner, block_forever, reserved_port_base, write_fake_fedimintd,
 };
 use crate::seat_process::{BitcoindConfig, seat_data_dir};
 use crate::seat_readiness::{

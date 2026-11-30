@@ -86,9 +86,7 @@ impl GatewayFixture {
         let deadline = Instant::now() + Duration::from_secs(90);
         let mut last_seen_height = None;
         timeout_at(deadline, async {
-            let connectors = ConnectorRegistry::build_from_client_defaults()
-                .bind()
-                .await;
+            let connectors = ConnectorRegistry::build_from_client_defaults().bind().await;
             let api = GatewayApi::new(Some(self.password.clone()), connectors);
             let base_url = SafeUrl::parse(&self.api_url)?.join(V1_API_ENDPOINT)?;
             loop {
