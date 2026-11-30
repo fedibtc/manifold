@@ -1,5 +1,8 @@
 mod guardian_link;
+mod seat_grants;
 mod seats;
+
+pub(crate) use seat_grants::{SeatGrantRevocation, StoredSeatGrant, StoredSeatGrantState};
 
 pub use guardian_link::{GuardianLinkDelivery, GuardianLinkRecord};
 mod transfers;
@@ -8,7 +11,8 @@ pub(crate) use seats::SeatAdmissionResult;
 pub(crate) use seats::SeatRecoveryFacts;
 pub(crate) use seats::{CompletionCallbackOutcome, CompletionCallbackRecord};
 pub use seats::{
-    NewPayment, NewSeat, PaymentRecord, RestoredGuardianConfig, RestoredSeat, SeatRecord,
+    NewPayment, NewSeat, NewSeatGrant, PaymentRecord, RestoredGuardianConfig, RestoredSeat,
+    SeatRecord,
 };
 
 use std::num::NonZeroU32;

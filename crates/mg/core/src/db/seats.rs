@@ -15,7 +15,8 @@
 
 use super::{Db, DbError, IDENTITY_ID, now_ms};
 use crate::facts::{
-    CompletionCallbackReason, CompletionCallbackStatus, DkgCodeSet, SeatFacts, SeatNo,
+    CompletionCallbackReason, CompletionCallbackStatus, DkgCodeSet, SeatFacts, SeatGrantRedemption,
+    SeatNo,
 };
 use crate::identity::RootMnemonic;
 use crate::wallet::{ClaimOutcome, EcashClaimEvidence};
@@ -32,6 +33,7 @@ pub(crate) struct SeatRecoveryFacts {
     pub(crate) outgoing: Option<crate::transfer_state::OutgoingTransfer>,
     pub(crate) formed_invite: Option<InviteCode>,
     pub(crate) decommissioned_at_ms: Option<i64>,
+    pub(crate) seat_grant: Option<SeatGrantRedemption>,
 }
 
 async fn payment(
@@ -127,6 +129,34 @@ pub struct NewSeat {
     pub plan: Plan,
     pub federation_size: FederationSize,
     pub payment: Option<NewPayment>,
+    /// The verified grant a free seat is redeemed from. Admission refuses it
+    /// when another install issued it or its nonce is already used or
+    /// revoked, and records it as used in the same transaction that admits
+    /// the seat.
+    pub seat_grant: Option<NewSeatGrant>,
+}
+
+/// A grant presented to admission: the install it names, checked after a
+/// replay is answered so a replay still returns its seat, and what the seat
+/// records of it.
+pub struct NewSeatGrant {
+    pub installation: fedi_decentralized_service_manifold_guardian::SeatGrantInstallation,
+    pub redemption: SeatGrantRedemption,
+}
+
+/// Whether a presented grant is refused: issued by another install, or its
+/// nonce already used or revoked.
+async fn seat_grant_unusable(
+    conn: &mut sqlx::SqliteConnection,
+    grant: Option<&NewSeatGrant>,
+) -> Result<bool, DbError> {
+    let Some(grant) = grant else {
+        return Ok(false);
+    };
+    Ok(
+        grant.installation != super::seat_grants::seat_grant_installation(&mut *conn).await?
+            || super::seat_grants::seat_grant_refused(conn, &grant.redemption.grant_nonce).await?,
+    )
 }
 
 /// Typed recovery material recorded for a paid seat.
@@ -140,6 +170,8 @@ pub struct RestoredSeat {
     /// the moment it is restored.
     pub guardian: Option<RestoredGuardianConfig>,
     pub decommissioned_at_ms: Option<i64>,
+    /// The grant the seat was redeemed from, shown with the seat.
+    pub seat_grant: Option<SeatGrantRedemption>,
     /// Validated transfer recovery state, rebuilt before the identity commits.
     pub(crate) incoming_transfer: Option<crate::transfer_state::IncomingTransfer>,
     pub(crate) outgoing_transfer: Option<crate::backup::OutgoingTransferBackup>,
@@ -181,6 +213,8 @@ pub(crate) enum SeatAdmissionResult {
     Inserted(SeatFacts),
     Existing(SeatFacts),
     OfferChanged,
+    /// The quote redeems a grant whose nonce is already used or revoked.
+    SeatGrantUnusable,
 }
 
 #[derive(sqlx::FromRow)]
@@ -479,19 +513,26 @@ impl TryFrom<CompletionCallbackRow> for CompletionCallbackRecord {
 impl Db {
     /// Resolve immutable replay and already-stale requests from a read snapshot,
     /// then make every potentially accepting decision again at SQLite's writer
-    /// boundary. An existing seat always wins over a later epoch change.
+    /// boundary. An existing seat always wins over a later epoch change. A
+    /// request carrying a grant skips the snapshot and is decided at the writer
+    /// boundary alone.
     pub(crate) async fn admit_seat(
         &self,
         new_seat: NewSeat,
         offer_epoch: OfferEpoch,
         first_port_base: crate::facts::PortBase,
     ) -> Result<SeatAdmissionResult, DbError> {
-        let (existing, epoch) = self.admission_snapshot(&new_seat.seat_id).await?;
-        if let Some(facts) = existing {
-            return Ok(SeatAdmissionResult::Existing(facts));
-        }
-        if epoch != offer_epoch {
-            return Ok(SeatAdmissionResult::OfferChanged);
+        // A grant is judged inside the admission transaction alone: reads
+        // outside it could see no seat and then the grant used by that very
+        // seat, refusing a concurrent replay that should return it.
+        if new_seat.seat_grant.is_none() {
+            let (existing, epoch) = self.admission_snapshot(&new_seat.seat_id).await?;
+            if let Some(facts) = existing {
+                return Ok(SeatAdmissionResult::Existing(facts));
+            }
+            if epoch != offer_epoch {
+                return Ok(SeatAdmissionResult::OfferChanged);
+            }
         }
 
         self.admit_seat_at_writer_boundary(new_seat, offer_epoch, first_port_base)
@@ -547,6 +588,14 @@ impl Db {
             tx.commit().await?;
             return Ok(SeatAdmissionResult::Existing(facts));
         }
+        // A replay of the quote that used the grant returned its seat above,
+        // so a used nonce here is another quote for it. An unusable grant is
+        // refused before the epoch: re-quoting would not make it usable, so
+        // `OfferChanged` is kept for grants a fresh quote can still redeem.
+        if seat_grant_unusable(&mut tx, new_seat.seat_grant.as_ref()).await? {
+            tx.commit().await?;
+            return Ok(SeatAdmissionResult::SeatGrantUnusable);
+        }
         let epoch: Vec<u8> = sqlx::query_scalar("SELECT offer_epoch FROM offer_state WHERE id = 1")
             .fetch_one(&mut *tx)
             .await?;
@@ -591,6 +640,14 @@ impl Db {
                 .bind(claim_evidence_cbor(&payment.evidence))
                 .execute(&mut *tx)
                 .await?;
+        }
+        if let Some(grant) = &new_seat.seat_grant {
+            super::seat_grants::insert_seat_grant_redemption(
+                &mut tx,
+                &new_seat.seat_id,
+                &grant.redemption,
+            )
+            .await?;
         }
         if slots == 1 {
             sqlx::query("UPDATE offer_state SET offer_epoch = ? WHERE id = 1")
@@ -974,6 +1031,7 @@ impl Db {
             outgoing: super::transfers::outgoing(&mut snapshot, seat_id).await?,
             formed_invite: formed_federation_invite(&mut snapshot, seat_id).await?,
             decommissioned_at_ms: decommissioned_at_ms(&mut snapshot, seat_id).await?,
+            seat_grant: super::seat_grants::seat_grant_redemption(&mut snapshot, seat_id).await?,
         };
         snapshot.commit().await?;
         Ok(facts)
@@ -1083,6 +1141,10 @@ impl Db {
                 .bind(at_ms)
                 .execute(&mut *tx)
                 .await?;
+            }
+            if let Some(grant) = &seat.seat_grant {
+                super::seat_grants::restore_seat_grant_redemption(&mut tx, &facts.seat_id, grant)
+                    .await?;
             }
         }
         sqlx::query(

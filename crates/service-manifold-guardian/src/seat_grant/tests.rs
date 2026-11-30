@@ -19,6 +19,7 @@ fn locator(key: &Keypair) -> Locator {
 fn grant(label: Option<&str>) -> SeatGrant {
     SeatGrant {
         grant_nonce: SeatGrantNonce::from_bytes([0xa5; 32]),
+        installation: SeatGrantInstallation::from_bytes([0x1e; 32]),
         issued_at: Timestamp(1_790_000_000),
         label: label.map(|label| SeatGrantLabel::new(label).unwrap()),
     }
@@ -95,8 +96,9 @@ fn uri_parameters_use_the_specified_encodings() {
     assert_eq!(
         String::from_utf8(payload.clone()).unwrap(),
         format!(
-            r#"{{"grant_nonce":"{}","issued_at":1790000000}}"#,
-            "a5".repeat(32)
+            r#"{{"grant_nonce":"{}","installation":"{}","issued_at":1790000000}}"#,
+            "a5".repeat(32),
+            "1e".repeat(32)
         )
     );
     let sig = hex::decode(param(&uri, "sig")).unwrap();
@@ -230,7 +232,8 @@ fn label_is_bounded_in_characters() {
     // A signed payload carrying an overlong label does not parse as a grant.
     let key = mg_key();
     let payload = format!(
-        r#"{{"grant_nonce":"{}","issued_at":1,"label":"{}"}}"#,
+        r#"{{"grant_nonce":"{}","installation":"{}","issued_at":1,"label":"{}"}}"#,
+        "00".repeat(32),
         "00".repeat(32),
         "x".repeat(SEAT_GRANT_LABEL_MAX_CHARS + 1)
     )

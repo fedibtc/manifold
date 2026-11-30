@@ -18,7 +18,7 @@ use fedi_decentralized_service_manifold_guardian::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::facts::{SeatFacts, SeatNo};
+use crate::facts::{SeatFacts, SeatGrantRedemption, SeatNo};
 use crate::identity::RootMnemonic;
 
 /// One seat's irreplaceable state.
@@ -86,6 +86,15 @@ pub struct SeatBackupDocument {
     /// their original document digest. Never contains a live signed grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<TransferBackup>,
+    /// The SeatGrant the seat was redeemed from, so a restored seat still
+    /// shows which code it came from
+    /// ([SPEC-seat-grant](../../specs/SPEC-seat-grant.md)). Display only: no
+    /// grant issued before a restore redeems after it, so an older reader
+    /// that drops the field loses nothing that refuses a grant. Absent for a
+    /// seat taken through the public offer; omission preserves those seats'
+    /// document digests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_grant: Option<SeatGrantRedemption>,
 }
 
 /// Transfer facts are independent of the guardian archive: a removed source
@@ -378,6 +387,7 @@ impl SeatBackupDocument {
             guardian,
             decommissioned_at_ms,
             transfer: None,
+            seat_grant: None,
         }
     }
 
@@ -537,6 +547,7 @@ pub(crate) async fn seat_publication_plan(
         outgoing,
         formed_invite,
         decommissioned_at_ms,
+        seat_grant,
     } = db.seat_recovery_facts(&facts.seat_id).await?;
     let payment = payment.map(|record| PaymentBackup::from_record(&record));
     let removed = outgoing == Some(crate::transfer_state::OutgoingTransfer::Removed);
@@ -572,6 +583,7 @@ pub(crate) async fn seat_publication_plan(
         federation_invite,
     });
     let mut document = SeatBackupDocument::new(facts, payment, guardian, decommissioned_at_ms);
+    document.seat_grant = seat_grant;
     let accepted_backup = incoming.filter(|_| !removed).and_then(|incoming| {
         let keys = incoming.accepted()?;
         Some(IncomingTransferBackup::Accepted {
