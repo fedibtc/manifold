@@ -31,7 +31,7 @@ flake input pinned in
 [`flake.nix`](../../flake.nix), at the Fedi fork source branch
 [`roboman/v0.13-fedi-idle`](https://github.com/fedibtc/fedimint/tree/roboman/v0.13-fedi-idle)
 while the release is under test. This ref has no binary release. `flake.lock` records its exact source revision.
-The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi32-idle`, while the typed DKG
+The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi34-idle`, while the typed DKG
 identity in `FEDIMINTD_VERSION_0_1` is `0.12.0+fedi`. To update the source pin, change
 the `fedimint` flake input and `flake.lock`, not this package. The
 `fleet-manager-cli-contract` / OCI-image checks fail if the source pin, DKG constant,

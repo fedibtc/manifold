@@ -21,7 +21,7 @@
       url = "github:fedibtc/peerbadge-sdk";
       flake = false;
     };
-    # Fedi's 0.13 fork: v0.12.0-fedi32 merged into upstream releases/v0.13,
+    # Fedi's 0.13 fork: v0.12.0-fedi34 merged into upstream releases/v0.13,
     # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
     # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
     # MGs.
@@ -307,7 +307,7 @@
           "crates"
           # The cloud telemetry policy checks its reviewed source manifest from
           # Rust tests, so it must be present in the filtered Nix build source.
-          "docs/telemetry/fedimint-metrics-v0.13.1-fedi32-idle.tsv"
+          "docs/telemetry/fedimint-metrics-v0.13.1-fedi34-idle.tsv"
           # Same arrangement for the captured guardian response those tests
           # replay through the shipped policy. The manifest above records what
           # the pinned source registers; this records what a running producer
@@ -1015,7 +1015,7 @@
         # the package README, and the OCI label. DKG uses a separate typed
         # major/minor/vendor identity, independent of the fork tag revision: this
         # 0.13 line advertises the 0.12 one, so it forms federations with 0.12 MGs.
-        fedimintdRelease = "0.13.1-fedi32-idle";
+        fedimintdRelease = "0.13.1-fedi34-idle";
         # The fork ref the `fedimint` input pins: the release tag
         # `v''${fedimintdRelease}`, or a branch while the release is under test.
         fedimintSourceRef = "roboman/v0.13-fedi-idle";
@@ -1023,7 +1023,7 @@
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
         fedimintdMetricVersion = "0.13.1";
-        fedimintSourceRev = "5ff5108fa763db158f76c320589e284489ffd45d";
+        fedimintSourceRev = "b106236579484d42bf861730e7d4fd4b6cc43ac6";
         stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
 
         # Nextest, CLI checks, and OCI runtime-contract checks all stay on the
@@ -1235,7 +1235,7 @@
             ''
               set -euo pipefail
 
-              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi32-idle.tsv}
+              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi34-idle.tsv}
               privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
               source=${fedimint.outPath}
               stability_pool_source=${stabilityPoolPatched}
