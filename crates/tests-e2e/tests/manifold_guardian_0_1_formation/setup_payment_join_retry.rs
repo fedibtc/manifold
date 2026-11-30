@@ -205,11 +205,18 @@ async fn run_join_retry() -> anyhow::Result<()> {
         iroh_overrides: &overrides,
     };
     tokio::time::timeout(Duration::from_secs(120), async {
-        while probe
-            .run(&["join-federation", &invite], FEDIMINT_CLI_JOIN_TIMEOUT)
-            .await
-            .is_err()
-        {
+        loop {
+            // A join that timed out may leave a partial client behind, and
+            // every later join into it fails with "Client database already
+            // initialized".
+            let _ = std::fs::remove_dir_all(&probe.data_dir);
+            match probe
+                .run(&["join-federation", &invite], FEDIMINT_CLI_JOIN_TIMEOUT)
+                .await
+            {
+                Ok(_) => return,
+                Err(error) => eprintln!("reachability probe join failed: {error:#}"),
+            }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     })
