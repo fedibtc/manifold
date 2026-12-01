@@ -1,5 +1,5 @@
 use super::*;
-use crate::transfer_state::OutgoingTransfer;
+use crate::transfer_state::{OutgoingTransfer, TransferStatus};
 use fedi_decentralized_service_manifold_guardian::{
     Locator, SeatTransferGrant, SignedRequest, Timestamp, TransferSeatRequest, TransferSeatResponse,
 };
@@ -507,7 +507,7 @@ async fn source_releases_the_guardian_only_after_the_relays_confirm_its_stop() {
         source.seat.report().await.unwrap(),
         SeatReport::Active {
             phase: SeatPhase::Transfer {
-                status: ServiceStatus::Transferred
+                status: TransferStatus::Transferred
             },
             ..
         }

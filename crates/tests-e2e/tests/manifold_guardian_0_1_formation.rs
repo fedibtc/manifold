@@ -2326,8 +2326,12 @@ async fn exercise_guardian_telemetry(
         })
         .await?;
     anyhow::ensure!(
-        listing.seats.len() == 1 && listing.seats[0].invite_code.is_some(),
-        "formed MG telemetry must discover its one formed seat"
+        listing.seats.len() == 1
+            && matches!(
+                listing.seats[0].state,
+                fedi_decentralized_service_manifold_guardian::GuardianTelemetrySeatState::Running { .. }
+            ),
+        "formed MG telemetry must discover its one formed seat as running"
     );
     let seat_id = listing.seats[0].seat_id.clone();
 

@@ -18,11 +18,11 @@ use fedi_decentralized_nostr::attester::{
 use fedi_decentralized_service_manifold_guardian::{
     FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GUARDIAN_TELEMETRY_ALPN,
     GuardianMetricsResponse, GuardianTelemetryApi, GuardianTelemetryApiServer,
-    GuardianTelemetryRegistrationRequest, GuardianTelemetrySeat, ListGuardianTelemetrySeatsRequest,
-    ListGuardianTelemetrySeatsResponse, ListSafeEventJournalsRequest,
-    ListSafeEventJournalsResponse, SafeEventCursor, SafeEventJournal, SafeEventJournalIncarnation,
-    SafeEventJournalInfo, ScrapeGuardianMetricsRequest, SeatId, TelemetryCapability,
-    TelemetryResult,
+    GuardianTelemetryRegistrationRequest, GuardianTelemetrySeat, GuardianTelemetrySeatState,
+    ListGuardianTelemetrySeatsRequest, ListGuardianTelemetrySeatsResponse,
+    ListSafeEventJournalsRequest, ListSafeEventJournalsResponse, SafeEventCursor, SafeEventJournal,
+    SafeEventJournalIncarnation, SafeEventJournalInfo, ScrapeGuardianMetricsRequest, SeatId,
+    TelemetryCapability, TelemetryResult,
 };
 use fedi_iroh_rpc::{
     IrohProtocol,
@@ -59,9 +59,11 @@ impl GuardianTelemetryApi for TelemetryFixture {
         Ok(ListGuardianTelemetrySeatsResponse {
             seats: vec![GuardianTelemetrySeat {
                 seat_id: self.seat.clone(),
-                invite_code: Some(fedi_decentralized_service_manifold_guardian::InviteCode(
-                    VALID_INVITE.to_owned(),
-                )),
+                state: GuardianTelemetrySeatState::Running {
+                    invite_code: fedi_decentralized_service_manifold_guardian::InviteCode(
+                        VALID_INVITE.to_owned(),
+                    ),
+                },
             }],
         })
     }

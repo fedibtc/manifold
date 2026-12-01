@@ -86,9 +86,11 @@ simply remains unavailable; authorization is never bypassed.
 The protected operator router exposes:
 
 - `GET /v1/telemetry/fmans/{fman_pubkey}/seats`, which calls the authenticated
-  MG seat-list RPC and returns `{ seat_id, invite_code: Option<InviteCode> }`
-  for every known seat. These values are authenticated as MG assertions, not
-  independently verified federation/config bindings; and
+  MG seat-list RPC and returns `{ seat_id, state }` for every known seat, the
+  state as [SPEC-guardian-telemetry-proxy](../../mg/specs/SPEC-guardian-telemetry-proxy.md)
+  defines it, including a listing from an older MG converted to that shape.
+  These values are authenticated as MG assertions, not independently verified
+  federation/config bindings; and
 - `GET /v1/telemetry/fmans/{fman_pubkey}/seats/{seat_id}/metrics`, which calls
   the same MG endpoint with the same capability and mirrors the selected
   guardian's HTTP status, content type, content encoding, and body bytes.

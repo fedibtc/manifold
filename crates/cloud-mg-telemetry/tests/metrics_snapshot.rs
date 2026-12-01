@@ -5,8 +5,14 @@ mod metrics_observability;
 mod metrics_policy;
 #[path = "../src/metrics_snapshot.rs"]
 mod metrics_snapshot;
+#[path = "../src/metrics_types.rs"]
+#[allow(dead_code)]
+mod metrics_types;
 
-use metrics_snapshot::{ExpositionError, MetricsSnapshot, MetricsTargetHealth, MgVerification};
+use metrics_snapshot::{
+    ExpositionError, ListedSeat, MetricsSnapshot, MetricsTargetHealth, MgVerification,
+};
+use metrics_types::ListedSeatState;
 
 fn render_metrics(
     snapshots: Vec<MetricsSnapshot>,
@@ -285,7 +291,10 @@ fn an_unbadged_collector_labels_every_mg_series_unverified() {
             mg_id: "11".to_owned(),
             mg_name: "same-display-name".to_owned(),
             fresh: true,
-            seats: vec!["seat-a".to_owned()],
+            seats: vec![ListedSeat {
+                guardian_seat_id: "seat-a".to_owned(),
+                state: ListedSeatState::Running,
+            }],
         }],
         0,
         2_000,

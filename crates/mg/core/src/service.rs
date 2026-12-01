@@ -774,7 +774,7 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
                 }
             };
             let (status, detail) = match phase {
-                SeatPhase::Transfer { status } => (status, StatusDetail::None),
+                SeatPhase::Transfer { status } => (status.service_status(), StatusDetail::None),
                 SeatPhase::Created => (ServiceStatus::New, StatusDetail::None),
                 SeatPhase::DkgInProgress => (
                     ServiceStatus::DkgInProcess,

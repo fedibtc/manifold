@@ -22,7 +22,7 @@ registration revision that fences in-flight work. Neither form resets journal
 identity or cursor state.
 
 The authenticated MG identity is the canonical Nostr public key established by
-registration. A seat id and formed invite returned over that MG's
+registration. A running seat's id and invite returned over that MG's
 capability-authenticated Iroh connection bind the scrape selector to an
 operational federation id. This is the authenticated MG's assertion; it does
 not independently prove guardian membership or the child's configuration.
@@ -188,7 +188,15 @@ already attributes the seat's metrics and carries no stronger guarantee.
 MG cannot remove registration and exposition for healthy targets from service.
 The private exposition reports each seat's observation timestamp and stale bit.
 It also reports `seat_fresh` for every seat of the MG's latest successful seat
-listing, including a seat with no observation yet. `seat_fresh=1` needs a
+listing, including a seat with no observation yet, labelled with the `state`
+the MG stated for it in that listing
+([SPEC-guardian-telemetry-proxy](../crates/mg/specs/SPEC-guardian-telemetry-proxy.md)).
+The label takes one of a fixed set of values, `unknown` for a seat an MG
+release before seat states listed without an invite and for a listing stored
+before the collector recorded states. Only `running` seats are scraped, and
+only a running seat's failed collection keeps a target poll from being
+complete: a seat stopped by a transfer, forming, or ended is listed with its
+state and never holds `target_fresh` at 0. `seat_fresh=1` needs a
 snapshot that passed the same persisted-row revalidation as the forwarded
 samples, so a rejected, future-dated or missing observation reports 0.
 `snapshot_stale=1`, `seat_fresh=0` and `target_fresh=0` use the same threshold:

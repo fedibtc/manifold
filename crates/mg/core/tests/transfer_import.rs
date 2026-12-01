@@ -277,6 +277,13 @@ async fn worker_pull_authenticates_imports_and_retries_without_refetching_accept
             .state,
         IncomingState::Waiting { .. }
     ));
+    wait_phase(&d.seat, TransferPhase::Waiting).await;
+    // No guardian is here yet: the seat is listed as transferring in, not
+    // as a seat to scrape.
+    assert_eq!(
+        telemetry_state(&d.fleet, &request.seat_id),
+        GuardianTelemetrySeatState::TransferringIn
+    );
     let call = tokio::time::timeout(Duration::from_secs(5), calls.recv())
         .await
         .unwrap()
@@ -284,6 +291,11 @@ async fn worker_pull_authenticates_imports_and_retries_without_refetching_accept
     assert_eq!(call.request.grant, request.grant);
     respond(&d, call);
     wait_phase(&d.seat, TransferPhase::Imported).await;
+    // The imported guardian serves like a natively formed one.
+    assert!(matches!(
+        telemetry_state(&d.fleet, &request.seat_id),
+        GuardianTelemetrySeatState::Running { .. }
+    ));
     // The wrong configured hello was replaced by respawn, never used for DKG.
     wait_spawns(&d.spawner, 3).await;
     assert_eq!(d.spawner.request_count(), 0);
