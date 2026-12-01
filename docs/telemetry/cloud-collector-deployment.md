@@ -264,7 +264,12 @@ expected at 0 and does not keep `target_fresh` at 0, so alert on
 `seat_fresh{state="running"} == 0`, not on every seat at 0. A seat that
 changes state starts a new series. A collector built before seat states
 cannot read the listing of an MG that states them and counts every poll of
-that MG as a `list` failure, so upgrade the collector before MGs. Alert on increases in
+that MG as a `list` failure, so upgrade the collector before MGs. Upgrading
+the collector alone does not clear a target held at `target_fresh` 0 by a seat
+whose guardian moved away in a transfer: an MG release before seat states
+(0.1.21 and older) still lists that seat with its formed invite, which the
+collector reads as `running` and keeps scraping. That target becomes fresh
+only once its MG runs a release that states seat states. Alert on increases in
 `unknown_discarded`, `invalid_admitted_discarded`, or `rejected` and investigate
 before changing the inventory. The collector also emits at most one fixed,
 `safe_to_share` projection-degradation warning per five minutes; it never puts
