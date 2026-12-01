@@ -651,6 +651,42 @@ const builders = {
     price: SEAT_PRICE_MSAT,
     onboarding: authorized
   }),
+  'seats-transferred': () => ({
+    ...base(),
+    seats: [
+      runningSeat(
+        'seat-running-01',
+        'fed1running0000000000000000000000000000000000000000000000000000'
+      ),
+      runningSeat(
+        'seat-running-02',
+        'fed1running1111111111111111111111111111111111111111111111111111'
+      ),
+      seat({
+        seat_id: 'seat-transferred-01',
+        report: { state: 'active', health: 'unavailable', phase: 'Transferred' }
+      }),
+      seat({
+        seat_id: 'seat-removed-01',
+        backup: null,
+        report: { state: 'active', health: 'unavailable', phase: 'Removed' }
+      }),
+      preFormationSeat({
+        seat_id: 'seat-incoming-01',
+        report: { state: 'active', health: 'unavailable', phase: 'AwaitingTransfer' }
+      })
+    ],
+    paymentFederations: [
+      {
+        federation_id: FEDERATION_A,
+        accepted: true,
+        receivable: true,
+        wallet: walletStatus(250_000_000)
+      }
+    ],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized
+  }),
   'wallet-not-receivable': () => ({
     ...base(),
     seats: [
@@ -1100,6 +1136,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   'seat-unavailable': {
     desc: 'One running seat reporting unavailable health.',
     affects: ['seats', 'overview']
+  },
+  'seats-transferred': {
+    desc: 'Two healthy seats beside one whose guardian moved to another host, one moved with its data removed, and one taking a guardian in.',
+    affects: ['seats', 'seat-detail']
   },
   'wallet-not-receivable': {
     desc: 'Payment federation cannot receive.',

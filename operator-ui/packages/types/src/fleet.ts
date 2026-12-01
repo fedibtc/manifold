@@ -88,11 +88,22 @@ export type CompletionCallbackStatus =
       reason: CompletionCallbackReason;
     };
 
+// The transfer phases are ServiceStatus variants (service-manifold-guardian's
+// status.rs) that admin.rs passes through serde unchanged, so they keep their
+// Rust variant names rather than the snake_case of the phases above. The daemon
+// reports every one of them as `unavailable`.
+//   AwaitingTransfer — this host is pulling the guardian in from another host.
+//   Transferred — the guardian moved to another host; this seat is stopped for
+//     good and still holds its data.
+//   Removed — a transferred seat whose guardian data and backup were deleted.
+export type SeatTransferPhase = 'AwaitingTransfer' | 'Transferred' | 'Removed';
+
 export type SeatPhase =
   | { phase: 'created' }
   | { phase: 'dkg_in_progress' }
   | { phase: 'data_loss'; invite_code: InviteCode }
-  | { phase: 'running'; invite_code: InviteCode };
+  | { phase: 'running'; invite_code: InviteCode }
+  | { phase: SeatTransferPhase };
 
 export type SeatReport =
   | { state: 'decommissioned'; at_ms: number }

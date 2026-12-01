@@ -1,5 +1,5 @@
 import type { ChipTone } from '@operator-ui/common-ui';
-import type { SeatHealth, SeatPhase, SeatReport } from '@operator-ui/types';
+import type { SeatHealth, SeatPhase, SeatReport, SeatTransferPhase } from '@operator-ui/types';
 
 const HEALTH_LABEL: Record<SeatHealth, string> = {
   healthy: 'Healthy',
@@ -22,8 +22,23 @@ const PHASE_LABEL: Record<SeatPhase['phase'], string> = {
   created: 'Created',
   dkg_in_progress: 'DKG in progress',
   data_loss: 'Data loss',
-  running: 'Running'
+  running: 'Running',
+  AwaitingTransfer: 'Transferring in',
+  Transferred: 'Transferred',
+  Removed: 'Removed'
 };
+
+// The daemon reports every transfer phase as `unavailable`, because this host
+// is not serving that guardian. That is the transfer working, not a fault, so
+// the chip says what happened instead.
+const TRANSFER_LABEL: Record<SeatTransferPhase, string> = {
+  AwaitingTransfer: 'Transfer in progress',
+  Transferred: 'Moved to another host',
+  Removed: 'Moved, data removed'
+};
+
+export const isTransferPhase = (phase: SeatPhase['phase']): phase is SeatTransferPhase =>
+  phase === 'AwaitingTransfer' || phase === 'Transferred' || phase === 'Removed';
 
 export const describeSeatPhase = (phase: SeatPhase['phase']): string => PHASE_LABEL[phase];
 
@@ -36,6 +51,9 @@ export const describeSeatReport = (report: SeatReport): { label: string; tone: C
   if (report.phase === 'created') {
     return { label: 'Awaiting setup', tone: 'neutral' };
   }
+  if (isTransferPhase(report.phase)) {
+    return { label: TRANSFER_LABEL[report.phase], tone: 'neutral' };
+  }
   return describeSeatHealth(report.health);
 };
 
@@ -47,6 +65,9 @@ export const describeSeatReport = (report: SeatReport): { label: string; tone: C
 export const isSeatForming = (report: SeatReport): boolean =>
   report.state === 'active' && (report.phase === 'created' || report.phase === 'dkg_in_progress');
 
-// The one report that genuinely cannot change again: a decommissioned seat has
-// no health left to report, and its row shows no health chip.
-export const isSeatReportFinal = (report: SeatReport): boolean => report.state === 'decommissioned';
+// The reports that cannot change again. A decommissioned seat has no health left
+// to report, and its row shows no health chip. A removed seat has handed its
+// guardian to another host and deleted its data. A transferred seat is not final
+// yet: it stays stopped, but its report turns to Removed when its data is deleted.
+export const isSeatReportFinal = (report: SeatReport): boolean =>
+  report.state === 'decommissioned' || report.phase === 'Removed';
