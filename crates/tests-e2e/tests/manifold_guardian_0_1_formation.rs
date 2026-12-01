@@ -43,6 +43,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 
+#[path = "manifold_guardian_0_1_formation/code_based_formation.rs"]
+mod code_based_formation;
 #[path = "manifold_guardian_0_1_formation/fedimintd_mixed_release.rs"]
 mod fedimintd_mixed_release;
 #[path = "manifold_guardian_0_1_formation/guardian_transfer.rs"]

@@ -51,13 +51,7 @@ impl Fleet {
         // A seat from a SeatGrant was given to whichever FA redeemed it, with
         // every later replacement, so the FA's grant is the whole admission.
         // A restore keeps the redemption with the seat.
-        let from_seat_grant = self
-            .db
-            .seat_grant_redemption(&seat.facts().seat_id)
-            .await
-            .map_err(|err| SeatVerbError::Internal(err.into()))?
-            .is_some();
-        if !from_seat_grant {
+        if seat.facts().seat_grant.is_none() {
             self.config
                 .replacement_guardian_verifier
                 .verify(&admission)

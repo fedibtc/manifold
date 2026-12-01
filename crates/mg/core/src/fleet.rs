@@ -1280,8 +1280,7 @@ impl Fleet {
             .completion_callback_status(&seat.facts().seat_id)
             .await?
             .unwrap_or(crate::facts::CompletionCallbackStatus::NotConfigured);
-        let seat_grant = self.db.seat_grant_redemption(&seat.facts().seat_id).await?;
-        Ok(seat.summary(claim, completion_callback, backup, seat_grant))
+        Ok(seat.summary(claim, completion_callback, backup))
     }
 
     /// The backup worker's last completed reconciliation pass, for the

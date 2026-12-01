@@ -656,14 +656,19 @@ fn validate_labels(
                 "own_signatures" | "peer_outcome_after_signing" | "peer_outcome_while_ordering"
             ),
             "module_id" => value == "65535",
-            // `meta` is the bundled `fedimint-meta-server` module. It is
-            // registered by the pinned source and loaded by real federations,
-            // so a guardian audit histogram carries it like any other kind.
-            // Omitting it here refused the complete scrape of every seat that
-            // runs the module.
+            // Every module kind an MG forms a federation with. `meta` is the
+            // bundled `fedimint-meta-server` module and `fedi-social` the
+            // module code-based federations add; a guardian audit histogram
+            // carries each like any other kind. Omitting `meta` here once
+            // refused the complete scrape of every seat that runs the module.
             "module_kind" => matches!(
                 value.as_str(),
-                "lnv2" | "meta" | "mintv2" | "walletv2" | "multi_sig_stability_pool"
+                "lnv2"
+                    | "meta"
+                    | "mintv2"
+                    | "walletv2"
+                    | "multi_sig_stability_pool"
+                    | "fedi-social"
             ),
             "peer_id" | "self_id" => value.len() <= 5 && value.parse::<u16>().is_ok(),
             "le" => valid_bucket(shape.family, value),

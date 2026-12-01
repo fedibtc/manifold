@@ -25,6 +25,10 @@ pub struct SeatFacts {
     /// Guardian count used by DKG validation and leader setup.
     pub federation_size: FederationSize,
     pub created_at_ms: i64,
+    /// The grant the seat was redeemed from, for a seat the operator gave
+    /// away rather than sold. A grant seat belongs to a code-based
+    /// federation, which decides the modules it leads DKG with.
+    pub seat_grant: Option<SeatGrantRedemption>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

@@ -46,6 +46,7 @@ fn seat_facts_no(seat: u8, seat_no: u32) -> SeatFacts {
         plan: Plan::InfiniteBestEffort { price_msats: 0 },
         federation_size: FederationSize(7),
         created_at_ms: 1_700_000_000_000,
+        seat_grant: None,
     }
 }
 

@@ -1,7 +1,8 @@
 # REQ-bring-your-own-guardians: Federations formed from guardians the FA brings
 
 Source: Fedi product decision, the approved first-iteration scope for
-bring-your-own guardians.
+bring-your-own guardians, and a later product request for social backup in
+code-based federations.
 
 ## Status
 
@@ -15,6 +16,8 @@ SeatGrants, which the operator issues from the MG dashboard. Production
 refuses badgeless setup until the rest of this path ships
 ([SPEC-manifold-environment](../crates/manifold-environment/specs/SPEC-manifold-environment.md)). The records
 linked below carry their own `## Status` for the parts that do not apply yet.
+A guardian on an MG has no way yet to review and approve a member's social
+recovery, so a member could set up social backup but not recover with it.
 
 ## Requirement
 
@@ -39,6 +42,11 @@ unchanged.
   setup-payment federation.
 - **Size.** A code-based federation has 4 through 20 guardians. The Fedi-verified
   path keeps its range. Operators get no new control over permitted sizes.
+- **Social backup.** A code-based federation includes Fedi's `fedi-social`
+  module, so its members can set up Fedi's social backup
+  ([SPEC-seat-grant](../crates/mg/specs/SPEC-seat-grant.md#modules)). A
+  Fedi-verified federation does not include it. A federation's modules are
+  fixed when it forms, so a federation never gains the module later.
 - **Operators without a badge.** An MG can be set up and operated with no badge
   and no Holder authorization. Such an MG is not publicly discoverable. One MG
   may serve code-based seats, Fedi-verified seats, or both, and advertises at

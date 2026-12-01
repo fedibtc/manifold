@@ -280,6 +280,44 @@ fn v2_module_metrics_have_exact_reviewed_shapes() {
 }
 
 #[test]
+fn module_audit_histograms_admit_every_kind_an_mg_forms_with() {
+    let family = "consensus_item_processing_module_audit_duration_seconds";
+    let audit = |kind: &str| {
+        let body = duration_histogram(
+            family,
+            &format!("module_id=\"65535\",module_kind=\"{kind}\","),
+        );
+        policy()
+            .admit_until(body.as_bytes(), identity(), None)
+            .expect("the scrape parses")
+    };
+    // Fedi-verified federations commit the first five; code-based ones add
+    // fedi-social.
+    for kind in [
+        "lnv2",
+        "meta",
+        "mintv2",
+        "walletv2",
+        "multi_sig_stability_pool",
+        "fedi-social",
+    ] {
+        let admitted = audit(kind);
+        assert!(!admitted.discarded_invalid_admitted, "{kind}");
+        assert!(
+            admitted
+                .samples
+                .iter()
+                .any(|sample| sample.contains(&format!("module_kind=\"{kind}\""))),
+            "{kind} should be admitted"
+        );
+    }
+    // A kind no MG formation commits stays refused.
+    for kind in ["fedi_social", "ln", "dummy"] {
+        assert!(audit(kind).discarded_invalid_admitted, "{kind}");
+    }
+}
+
+#[test]
 fn peer_transport_metrics_have_exact_reviewed_shapes() {
     // As fedimintd's Prometheus encoder writes them: sorted labels, a
     // fractional RTT, and HELP/TYPE comments.

@@ -73,7 +73,8 @@ running the same mnemonic is another install too, and redeems only its own
 codes. Grant state therefore needs no backup
 ([SPEC-nostr-backup-restore](./SPEC-nostr-backup-restore.md)). A seat created
 from a grant still carries the grant's nonce and label in its seat document,
-so a restored seat shows which code it came from.
+so a restored seat shows which code it came from and is still a grant seat
+([Modules](#modules)).
 
 ## Redeeming
 
@@ -135,3 +136,37 @@ An FA previews every code before it creates any seat, and creates seats only
 once the set of codes is final, because each seat is bound to its federation
 size. It rejects two codes for the same MG key. On `OfferChanged`, it quotes
 again with the same grant and retries.
+
+## Modules
+
+A code-based federation includes Fedi's `fedi-social` module, so its members
+can set up social backup
+([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+A federation's modules are fixed at DKG by the one setup code that names the
+federation. A grant seat's code names the Manifold set
+([ARCH-manifold-guardian-seat-processes](./ARCH-manifold-guardian-seat-processes.md#child-environment))
+and `fedi-social`; a seat taken through the public offer names the Manifold set
+alone. Every seat of a code-based federation is a grant seat and no seat of a
+Fedi-verified one is, so whichever seat the FA asks to name the federation,
+only code-based federations commit `fedi-social`. A restored grant seat is
+still a grant seat, so a seat restored before its DKG names the same modules.
+
+DKG needs every guardian's fedimintd to know every named module: a guardian
+that lacks one generates different module configs and DKG fails. So every
+guardian of a code-based federation must run a release that bundles
+`fedi-social`, and it does:
+
+- Only a release that redeems grants issues them, and every such release
+  bundles `fedi-social`. Every later release must keep bundling it.
+- A grant redeems only on the install that issued it, and an earlier release
+  refuses to start on that install's database, whose schema it does not know.
+  An MG cannot be moved back to a release from before grants while one of its
+  codes is outstanding.
+- An FA uses a quote only when its terms echo the request it sent, grant
+  included. A release from before the grant field drops the grant from the
+  terms. The one release that carries the field without redeeming grants
+  quotes only its public offer and already bundles `fedi-social`.
+
+A guardian moved to another MG keeps the federation's modules, so the
+destination must bundle `fedi-social` too. In a code-based federation it comes
+from a grant as well.
