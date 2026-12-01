@@ -389,8 +389,13 @@ impl MetricsPoller {
         let mut complete = true;
         let mut total_bytes = 0usize;
         'seats: for seat in response.seats {
-            let Some((federation_id, invite_code)) = seat_federation(seat.invite_code.as_ref())
-            else {
+            // An unavailable or not-yet-formed seat is listed without an
+            // invite. It has no federation to label metrics with, so there is
+            // nothing to collect, and the poll is still complete.
+            let Some(invite) = seat.invite_code.as_ref() else {
+                continue;
+            };
+            let Some((federation_id, invite_code)) = seat_federation(invite) else {
                 self.observability
                     .record(AdmissionOutcome::InvalidFederationInvite);
                 complete = false;
@@ -537,9 +542,9 @@ impl MetricsPoller {
 /// bech32m invite. Parsing also accepts prefixed base32 of any length, so an
 /// invite too long for bech32m has no canonical invite.
 fn seat_federation(
-    invite: Option<&fedi_decentralized_service_manifold_guardian::InviteCode>,
+    invite: &fedi_decentralized_service_manifold_guardian::InviteCode,
 ) -> Option<(String, Option<String>)> {
-    let invite = fedimint_core::invite_code::InviteCode::from_str(&invite?.0).ok()?;
+    let invite = fedimint_core::invite_code::InviteCode::from_str(&invite.0).ok()?;
     let mut canonical = String::new();
     let canonical = write!(canonical, "{invite}").is_ok().then_some(canonical);
     Some((invite.federation_id().to_string(), canonical))
