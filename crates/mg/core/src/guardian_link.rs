@@ -8,8 +8,11 @@
 //!   fleet keeps in memory for ten minutes and shows as a QR code. The app
 //!   dials the [`GUARDIAN_LINK_ALPN`] service with that secret and its
 //!   push-gateway hook; [`GuardianLinkRpc`] consumes the secret and stores
-//!   the link. That is the phone's only call: the hook lives a year and is
-//!   not renewed, so when it expires the host links the phone again.
+//!   the link with the Iroh endpoint the phone dialed from, its device key.
+//! - **Social recovery.** Over a connection from that endpoint, the phone
+//!   fetches a member's recovery video and approves the recovery; the fleet
+//!   finds the seat holding it and calls its `fedimintd` with the seat's own
+//!   API password, which never leaves the MG.
 //! - **Attention.** [`Fleet::attention_reasons`] derives the coarse set of
 //!   reasons the operator should look from what the daemon already holds:
 //!   the latest readiness report (the Health page's checks), the
@@ -29,10 +32,15 @@ use std::time::Duration;
 
 use fedi_decentralized_domain::{AdmittedFeaturePolicy, ProtocolV1};
 use fedi_decentralized_service_manifold_guardian::{
-    DEVICE_LABEL_MAX_CHARS, DkgCompletionCallback, DkgCompletionCallbackInput, GuardianLinkError,
-    GuardianLinkInvite, GuardianLinkResult, GuardianLinkService, LinkDeviceRequest,
-    LinkDeviceResponse, LinkSecret,
+    ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, DEVICE_LABEL_MAX_CHARS,
+    DkgCompletionCallback, DkgCompletionCallbackInput, GetSocialRecoveryVideoRequest,
+    GetSocialRecoveryVideoResponse, GuardianLinkError, GuardianLinkInvite, GuardianLinkResult,
+    GuardianLinkService, GuardianLinkServiceServer, LinkDeviceRequest, LinkDeviceResponse,
+    LinkSecret, SocialRecoveryId,
 };
+use fedi_iroh_rpc::iroh::EndpointId;
+use fedi_iroh_rpc::{RpcConnectionContext, RpcError, RpcResult, RpcServiceHandler};
+use fedi_social_server::common::common::RecoveryId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -542,15 +550,71 @@ async fn tick(
     Ok(outcome == CallbackAttemptOutcome::Delivered)
 }
 
-/// The Iroh service the operator's app talks to.
+/// The Iroh service the operator's app talks to, for one call: it knows the
+/// endpoint the call came over, which Iroh authenticated.
 #[derive(Clone)]
 pub struct GuardianLinkRpc {
     fleet: Arc<Fleet>,
+    caller: EndpointId,
 }
 
 impl GuardianLinkRpc {
+    pub fn new(fleet: Arc<Fleet>, caller: EndpointId) -> Self {
+        Self { fleet, caller }
+    }
+
+    /// Admit a call from the linked device only: the endpoint it linked from,
+    /// while the guardian link is on.
+    async fn authorize_device(&self, verb: &'static str) -> GuardianLinkResult<()> {
+        if !self.fleet.guardian_link_enabled() {
+            return Err(GuardianLinkError::NotLinked);
+        }
+        let link = self
+            .fleet
+            .db()
+            .guardian_link()
+            .await
+            .map_err(|error| internal(verb, &error))?;
+        match link.and_then(|link| link.device_endpoint_id) {
+            Some(device) if device == self.caller => Ok(()),
+            _ => Err(GuardianLinkError::NotLinked),
+        }
+    }
+}
+
+/// The [`GUARDIAN_LINK_ALPN`] handler: serves each call as a
+/// [`GuardianLinkRpc`] for the endpoint of its connection.
+pub struct GuardianLinkHandler {
+    fleet: Arc<Fleet>,
+}
+
+impl GuardianLinkHandler {
     pub fn new(fleet: Arc<Fleet>) -> Self {
         Self { fleet }
+    }
+}
+
+#[async_trait::async_trait]
+impl RpcServiceHandler for GuardianLinkHandler {
+    async fn handle_rpc(&self, method: &str, body: &[u8]) -> RpcResult<Vec<u8>> {
+        self.handle_rpc_with_context(RpcConnectionContext::default(), method, body)
+            .await
+    }
+
+    async fn handle_rpc_with_context(
+        &self,
+        context: RpcConnectionContext,
+        method: &str,
+        body: &[u8],
+    ) -> RpcResult<Vec<u8>> {
+        let caller = context
+            .remote_node_id
+            .as_deref()
+            .and_then(|id| id.parse::<EndpointId>().ok())
+            .ok_or_else(|| RpcError::Iroh("the connection names no remote endpoint".to_owned()))?;
+        GuardianLinkServiceServer::new(GuardianLinkRpc::new(self.fleet.clone(), caller))
+            .handle_rpc(method, body)
+            .await
     }
 }
 
@@ -572,6 +636,14 @@ fn validate_device_label(label: &str) -> GuardianLinkResult<()> {
     Ok(())
 }
 
+/// The member's recovery id in the `fedi-social` module's own type.
+fn recovery_id(id: SocialRecoveryId) -> RecoveryId {
+    RecoveryId(
+        fedimint_core::secp256k1::PublicKey::from_slice(&id.0.serialize())
+            .expect("a valid compressed public key parses in every secp256k1 release"),
+    )
+}
+
 impl GuardianLinkService for GuardianLinkRpc {
     async fn link_device(
         &self,
@@ -588,12 +660,40 @@ impl GuardianLinkService for GuardianLinkRpc {
         }
         self.fleet
             .db()
-            .replace_guardian_link(request.device_label.trim(), &request.callback)
+            .replace_guardian_link(request.device_label.trim(), self.caller, &request.callback)
             .await
             .map_err(|error| internal("link_device", &error))?;
         self.fleet.guardian_link.changed.notify_one();
         tracing::info!("guardian link established");
         Ok(LinkDeviceResponse {
+            version: ProtocolV1,
+        })
+    }
+
+    async fn get_social_recovery_video(
+        &self,
+        request: GetSocialRecoveryVideoRequest,
+    ) -> GuardianLinkResult<GetSocialRecoveryVideoResponse> {
+        self.authorize_device("get_social_recovery_video").await?;
+        let video = self
+            .fleet
+            .social_recovery_video(recovery_id(request.recovery_id))
+            .await?;
+        Ok(GetSocialRecoveryVideoResponse {
+            version: ProtocolV1,
+            video,
+        })
+    }
+
+    async fn approve_social_recovery(
+        &self,
+        request: ApproveSocialRecoveryRequest,
+    ) -> GuardianLinkResult<ApproveSocialRecoveryResponse> {
+        self.authorize_device("approve_social_recovery").await?;
+        self.fleet
+            .approve_social_recovery(recovery_id(request.recovery_id))
+            .await?;
+        Ok(ApproveSocialRecoveryResponse {
             version: ProtocolV1,
         })
     }

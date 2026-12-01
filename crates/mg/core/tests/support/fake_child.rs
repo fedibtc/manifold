@@ -20,10 +20,13 @@ use super::*;
 /// of reading the kind out of the config would miss every endpoint here.
 pub(crate) const FAKE_META_INSTANCE_ID: fedimint_core::core::ModuleInstanceId = 2;
 pub(crate) const FAKE_LNV2_INSTANCE_ID: fedimint_core::core::ModuleInstanceId = 3;
+pub(crate) const FAKE_FEDI_SOCIAL_INSTANCE_ID: fedimint_core::core::ModuleInstanceId = 4;
 
 /// The endpoint names below are string literals because `register_method`
-/// needs `&'static str`; this keeps them honest about the id above.
+/// needs `&'static str`; this keeps them honest about the ids above.
 const _: () = assert!(FAKE_META_INSTANCE_ID == 2);
+const _: () = assert!(FAKE_LNV2_INSTANCE_ID == 3);
+const _: () = assert!(FAKE_FEDI_SOCIAL_INSTANCE_ID == 4);
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FakeApiState {
@@ -85,6 +88,13 @@ pub(crate) struct FakeApiState {
     /// Fail every local API request at the transport, as if the connection
     /// between the MG and its child were cut while consensus continues.
     pub api_cut: bool,
+    /// The `fedi-social` module's recoveries: the JSON recovery id and the
+    /// JSON verification document `get_verification` answers with.
+    pub social_recoveries: std::collections::BTreeMap<String, Value>,
+    /// Each `get_verification` request as `(recovery id, auth)`, in order.
+    pub social_verification_requests: Vec<(Value, Option<String>)>,
+    /// Each `approve_recovery` request as `(recovery id, auth)`, in order.
+    pub social_approvals: Vec<(Value, Option<String>)>,
 }
 
 #[derive(Clone)]
@@ -305,6 +315,39 @@ async fn start_api_server(api_port: u16, state: Arc<Mutex<FakeApiState>>) -> Fak
             }
             state.lnv2_gateway_auth.push(auth);
             Ok::<_, ErrorObjectOwned>(state.lnv2_gateways.insert(gateway))
+        })
+        .unwrap();
+    module
+        .register_method("module_4_get_verification", |params, state, _ext| {
+            let auth = request_auth(params.clone())?;
+            let id = request_params(params)?;
+            let mut state = state.lock().unwrap();
+            if state.api_cut {
+                return Err(ErrorObjectOwned::owned(-32000, "api cut", None::<()>));
+            }
+            state.social_verification_requests.push((id.clone(), auth));
+            let key = id.as_str().unwrap_or_default().to_owned();
+            Ok::<_, ErrorObjectOwned>(state.social_recoveries.get(&key).cloned())
+        })
+        .unwrap();
+    module
+        .register_method("module_4_approve_recovery", |params, state, _ext| {
+            let auth = request_auth(params.clone())?;
+            let id = request_params(params)?;
+            let mut state = state.lock().unwrap();
+            if state.api_cut {
+                return Err(ErrorObjectOwned::owned(-32000, "api cut", None::<()>));
+            }
+            let key = id.as_str().unwrap_or_default().to_owned();
+            if !state.social_recoveries.contains_key(&key) {
+                return Err(ErrorObjectOwned::owned(
+                    -32000,
+                    "invalid request: recovery id not found",
+                    None::<()>,
+                ));
+            }
+            state.social_approvals.push((id, auth));
+            Ok::<_, ErrorObjectOwned>(Value::Null)
         })
         .unwrap();
     FakeApiServer {

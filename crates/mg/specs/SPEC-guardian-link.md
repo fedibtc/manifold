@@ -13,9 +13,11 @@ must agree on.
 ## Contract
 
 An MG operator links one Fedi app installation to their MG so the daemon
-can push a notification when the fleet needs the operator's attention. The
-daemon never talks to the phone directly: it invokes a push-gateway hook the
-app created, exactly as it invokes an FI's DKG completion hook.
+can push a notification when the fleet needs the operator's attention, and so
+the operator can approve members' social recoveries from the phone. The
+daemon never calls the phone: it invokes a push-gateway hook the app created,
+exactly as it invokes an FI's DKG completion hook, and answers the phone's
+calls.
 
 - **Link offer.** The dashboard (`CreateGuardianLinkOffer`) mints a 32-byte
   secret the daemon keeps in memory for ten minutes and shows as the URI
@@ -30,9 +32,15 @@ app created, exactly as it invokes an FI's DKG completion hook.
   endpoint. The app takes the `fman` key from the URI as given, to name the
   guardian: nothing binds it to `node`, because the URI comes from the host's
   own dashboard and a wrong name can only mislabel the link, which then
-  carries only the fixed alert. `link_device` is the app's only
-  call; it carries no device key, since nothing after it needs one. One
-  device is linked at a time: `link_device` replaces the previous device.
+  carries only the fixed alert.
+- **Device key.** Iroh authenticates the phone's endpoint too: `link_device`
+  stores the endpoint id the call came over as the link's device key, and
+  every later call is admitted only over a connection from that endpoint, else
+  `NotLinked`. The app dials from an endpoint whose secret key it keeps with
+  the link. The request itself names no key, so an app that predates device
+  keys links unchanged but cannot use the later calls, and a link stored
+  before this release has no device key: that phone links again. One device
+  is linked at a time: `link_device` replaces the previous device and its key.
 - **Hook.** `link_device` carries a hook URL under the Manifold
   environment's push-gateway origin, else `PushGatewayUnusable`. The app creates
   the hook with its own fixed title and body, workflow `guardian_link`, and
@@ -46,6 +54,22 @@ app created, exactly as it invokes an FI's DKG completion hook.
   that is the cadence this design accepts: every notification is one generic "look at your dashboard". The
   app shows no guardian status of its own; the dashboard is where the host
   sees why.
+- **Social recovery.** The linked phone acts as the host's guardians in a
+  member's social recovery, as the app's guardian mode does with a typed
+  guardian password, without that password leaving the MG.
+  `get_social_recovery_video` takes the recovery id from the member's
+  recovery QR code. The daemon asks each live seat whose federation has the
+  `fedi-social` module, through the seat's local `fedimintd` and its own API
+  password (`get_verification`), and answers with the video of the first
+  seat that holds the recovery; a recovery id derives from the member's secret
+  for one federation, so no second seat holds it. `approve_social_recovery`
+  finds the seat the same way and calls `approve_recovery` there, which
+  releases that guardian's decryption share to the member. Neither names a
+  seat or federation, and the answer names none. When no seat holds the
+  recovery, `RecoveryNotFound`; when a seat that could hold it did not answer,
+  `RecoveryUnavailable`, which a retry can clear. A response is at most
+  6 MiB: the member's own request to `fedimintd` carries the video
+  hex-encoded in a JSON body of at most 10 MiB.
 - **Reasons.** One per failing check of the latest readiness report, the
   checks the dashboard's Health page shows: `relay_check_failed`,
   `discovery_check_failed`, `bitcoin_check_failed`, `version_check_failed`
@@ -119,8 +143,8 @@ While it is off, `GuardianLink` reports `availability: "disabled"` and the
 dashboard shows neither the Mobile notifications page nor its navigation item, so a
 host does not learn the feature exists. `CreateGuardianLinkOffer` and
 `TestGuardianLinkNotification` fail, `link_device` answers `InvalidInvite`
-even for an offer made while it was on, and the notifier sends nothing and
-records nothing as told. A link stored while it was on is kept; when the flag
+even for an offer made while it was on, the social-recovery calls answer
+`NotLinked`, and the notifier sends nothing and records nothing as told. A link stored while it was on is kept; when the flag
 turns it on again, the next notifier pass tells the reasons current then.
 `RevokeGuardianLink` works either way. When on, `availability` is
 `no_push_gateway` in an environment without a push-gateway origin

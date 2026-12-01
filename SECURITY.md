@@ -1057,6 +1057,22 @@ publisher can do that. Keep the signing keys in distinct custody. Neither
 publication can select its own or the other's trust root. Staging and production have no
 feature key until a separately reviewed profile change.
 
+## MG guardian link
+
+The operator's linked phone
+([SPEC-guardian-link](crates/mg/specs/SPEC-guardian-link.md)) holds guardian
+authority over social recovery: over a connection from the Iroh endpoint it
+linked from, it can read any member's recovery video and release the
+decryption share of every seat this MG runs whose federation has `fedi-social`.
+That is one guardian's share per federation, the same authority a guardian
+password typed into the app's guardian mode gives, but the MG calls the
+seat's `fedimintd` with the seat's own API password, which never leaves the
+host. The device key is that endpoint's secret key, kept in the app's local
+database with the link; whoever copies it acts as the linked phone until the
+host revokes the link or links another phone. Only the one-time dashboard
+secret, which the dashboard's authentication protects, links a phone. A link
+made before this authority existed has no device key and grants nothing.
+
 ## Reporting
 
 Do not open a public issue for a security-sensitive problem. Use GitHub's
