@@ -12,7 +12,8 @@ An MG exposes one authenticated telemetry service over the fixed
 `fedi/fman/guardian-telemetry/1` Iroh ALPN. One 32-byte capability authorizes
 all three surfaces owned by that MG:
 
-- discovery of its known seats and their optional public invite codes;
+- discovery of its known seats, each with its lifecycle state and, when
+  formed, its public invite code;
 - default-deny projected access to a Running seat's loopback `fedimintd`
   Prometheus endpoint; and
 - listing and incrementally reading the MG and retained seat safe-event
@@ -63,9 +64,24 @@ material in Nostr remain rejected alternatives.
 ## Protocol and bounds
 
 All requests carry `TelemetryCapability`. `list_guardian_telemetry_seats`
-returns every seat known to the fleet, sorted by `SeatId`, as
-`{ seat_id, invite_code: Option<InviteCode> }`. An unavailable or
-not-yet-formed seat is still discoverable with no invite.
+returns every seat known to the fleet, decommissioned seats included, sorted by
+`SeatId`, as `{ seat_id, state }`. The state is one of `forming` (created or in
+DKG), `transferring_in` (pulling its guardian under a transfer grant),
+`running` and `data_loss` (each with the formed invite), `transferred` (its
+guardian moved to another MG), `removed`, and `decommissioned`. MG derives it
+from the same seat report that `GetStatus` projects, so the listing and the
+seat's status cannot disagree. Only a `running` seat can be scraped. A seat
+whose guardian moved away keeps its formed invite but is listed as
+`transferred`, never as a seat to scrape.
+
+Decoders accept the `{ seat_id, invite_code: Option<InviteCode> }` shape that
+MG releases before seat states sent: an invite reads as `running` and no
+invite as `unknown`, a state MG never sends that also stands for a state kind
+the decoder does not know. A state added later therefore reaches older
+decoders as `unknown` rather than failing the listing. Collectors that predate
+seat states reject the stated shape, so collectors are deployed before the MG
+release that states seat states; that ordering is an approved exception under
+[`GATE-production-compatibility`](../../../specs/GATE-production-compatibility.md).
 
 `scrape_guardian_metrics` additionally names a `SeatId`. After global
 capability verification, MG permits only a Running seat, connects only to that
@@ -152,11 +168,11 @@ and wakes the worker to register the replacement. This is the explicit
 operator recovery path when existing collector access should be revoked or a
 receiver has lost its target. Downstream collectors first request the
 authenticated seat list and then decide which returned seats or invites to
-consume. The cloud collector derives a canonical federation id from each formed
-invite and binds it to the scrape of that exact seat for operational
-attribution. Authentication proves which MG made this assertion; it does not
-independently attest that the seat is a guardian of that federation or that the
-child uses its configuration. Consumers that need authorization, billing,
+consume. The cloud collector scrapes only `running` seats; it derives a
+canonical federation id from each running seat's invite and binds it to the
+scrape of that exact seat for operational attribution. Authentication proves
+which MG made this assertion; it does not independently attest that the seat is
+a guardian of that federation or that the child uses its configuration. Consumers that need authorization, billing,
 dispute evidence, or membership proof must independently verify the
 invite-derived federation/config binding.
 

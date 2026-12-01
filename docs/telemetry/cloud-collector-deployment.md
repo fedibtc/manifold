@@ -243,18 +243,28 @@ The collector exports
 `cloud_fman_telemetry_metrics_admission_total{event=...}` with exactly six
 events: `admitted`, `known_deny_discarded`, `unknown_discarded`,
 `invalid_admitted_discarded`, `rejected`, and `invalid_federation_invite`. The
-last one counts a listed seat that the collector skipped because its invite does
-not parse. A seat the MG lists without an invite, because it is not formed or
-not available, has nothing to collect: the collector skips it without counting
-it, the poll still completes, and its `seat_fresh` stays 0. Discard events mean the collector
+last one counts a running seat that the collector skipped because its invite
+does not parse. The collector scrapes only seats the MG lists as `running`. A
+seat in any other state has nothing to collect: the collector skips it without
+counting it, the poll still completes, and its `seat_fresh` stays 0. Discard events mean the collector
 kept independently valid allowlisted families while omitting the affected
 family; they do not expose the discarded family's name, labels, or values.
 `target_fresh=1` therefore means the target completed a bounded safe projection,
 not that every desired family was present or valid.
-`cloud_fman_telemetry_seat_fresh{fman_id,fman_name,guardian_seat_id}` reports
-each seat of the MG's latest successful seat listing. It shows which seat keeps
-`target_fresh` at 0, including a seat that never served an observation, and a
-seat listed without an invite, which does not keep `target_fresh` at 0. Alert on increases in
+`cloud_fman_telemetry_seat_fresh{fman_id,fman_name,guardian_seat_id,state}`
+reports each seat of the MG's latest successful seat listing. `state` is the
+lifecycle state the MG stated for the seat, one of `forming`,
+`transferring_in`, `running`, `data_loss`, `transferred`, `removed`,
+`decommissioned`, and `unknown`. `unknown` is a seat that an MG release before
+seat states listed without an invite, or a listing stored before the collector
+recorded states. A `running` seat at 0 is a seat that keeps `target_fresh` at
+0, including one that never served an observation. A seat in any other state,
+such as `transferred` for a seat whose guardian moved to another MG, is
+expected at 0 and does not keep `target_fresh` at 0, so alert on
+`seat_fresh{state="running"} == 0`, not on every seat at 0. A seat that
+changes state starts a new series. A collector built before seat states
+cannot read the listing of an MG that states them and counts every poll of
+that MG as a `list` failure, so upgrade the collector before MGs. Alert on increases in
 `unknown_discarded`, `invalid_admitted_discarded`, or `rejected` and investigate
 before changing the inventory. The collector also emits at most one fixed,
 `safe_to_share` projection-degradation warning per five minutes; it never puts

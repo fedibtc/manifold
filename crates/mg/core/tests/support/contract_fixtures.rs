@@ -26,7 +26,7 @@ use fedi_decentralized_domain::MgVersion;
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_service_manifold_guardian::{
     DkgCompletionCallback, DkgCompletionCallbackInput, FaId, FederationId, GuardianLinkInvite,
-    InviteCode, LinkSecret, Plan, QuoteId, SeatHealth, SeatId, ServiceStatus,
+    InviteCode, LinkSecret, Plan, QuoteId, SeatHealth, SeatId,
 };
 use fedi_decentralized_service_manifold_guardian::{
     SeatGrant, SeatGrantCode, SeatGrantInstallation, SeatGrantLabel, SeatGrantNonce, Timestamp,
@@ -61,6 +61,7 @@ use mg_core::seat::{PaymentClaimStatus, SeatBackupStatus, SeatPhase, SeatReport,
 use mg_core::seat_readiness::{
     ReadinessOutcome, ReadinessReport, UptimeComparison, UptimePermille, UptimeWaitSecs,
 };
+use mg_core::transfer_state::TransferStatus;
 use mg_core::wallet::{PayoutRail, PayoutRequestId};
 use serde_json::Value;
 use stability_pool_client::common::{Account, AccountType};
@@ -981,19 +982,19 @@ pub fn seat_reports_fixture() -> Value {
         },
         SeatReport::Active {
             phase: SeatPhase::Transfer {
-                status: ServiceStatus::AwaitingTransfer,
+                status: TransferStatus::AwaitingTransfer,
             },
             health: SeatHealth::Unavailable,
         },
         SeatReport::Active {
             phase: SeatPhase::Transfer {
-                status: ServiceStatus::Transferred,
+                status: TransferStatus::Transferred,
             },
             health: SeatHealth::Unavailable,
         },
         SeatReport::Active {
             phase: SeatPhase::Transfer {
-                status: ServiceStatus::Removed,
+                status: TransferStatus::Removed,
             },
             health: SeatHealth::Unavailable,
         },

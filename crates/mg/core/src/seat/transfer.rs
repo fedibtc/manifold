@@ -14,7 +14,9 @@
 //! 3. Confirmed: read the guardian's config files and Iroh secrets and
 //!    return them.
 
-use fedi_decentralized_service_manifold_guardian::{SeatTransferGrant, SignedRequest, Timestamp};
+use fedi_decentralized_service_manifold_guardian::{
+    SeatTransferGrant, ServiceStatus, SignedRequest, Timestamp,
+};
 use secp256k1::Keypair;
 
 use super::{ProcessSlot, Seat, SeatCommand, SeatLoop, SeatVerbError};
@@ -122,9 +124,7 @@ impl SeatLoop {
             }
             Some(OutgoingTransfer::Removed) => {
                 return Err(SeatVerbError::WrongState {
-                    status: TransferPhase::Outgoing(OutgoingTransfer::Removed)
-                        .service_status()
-                        .expect("outgoing has status"),
+                    status: ServiceStatus::Removed,
                 });
             }
             Some(OutgoingTransfer::Stopped) => {}

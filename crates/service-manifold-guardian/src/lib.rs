@@ -115,7 +115,7 @@ pub use telemetry::{
     FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GUARDIAN_TELEMETRY_ALPN,
     GuardianMetricsResponse, GuardianTelemetryApi, GuardianTelemetryApiClient,
     GuardianTelemetryApiServer, GuardianTelemetryRegistrationRequest,
-    GuardianTelemetryRegistrationResponse, GuardianTelemetrySeat,
+    GuardianTelemetryRegistrationResponse, GuardianTelemetrySeat, GuardianTelemetrySeatState,
     InvalidSafeEventJournalIncarnation, ListGuardianTelemetrySeatsRequest,
     ListGuardianTelemetrySeatsResponse, ListSafeEventJournalsRequest,
     ListSafeEventJournalsResponse, MAX_GUARDIAN_METRICS_BODY_BYTES,

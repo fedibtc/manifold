@@ -35,8 +35,8 @@ use fedi_decentralized_domain::{
 };
 use fedi_decentralized_service_manifold_guardian::{
     FEDERATION_METADATA_OBJECT_MAX_BYTES, FaId, FederationName, FedimintStats,
-    FormationSeatBinding, GuardianCode, InviteCode, MetaConsensusBase, MetaFieldKey,
-    MetaFieldValue, Plan, SeatHealth, SeatId, ServiceStatus,
+    FormationSeatBinding, GuardianCode, GuardianTelemetrySeatState, InviteCode, MetaConsensusBase,
+    MetaFieldKey, MetaFieldValue, Plan, SeatHealth, SeatId, ServiceStatus,
 };
 use fedimint_core::base32::{self, FEDIMINT_PREFIX};
 use fedimint_core::config::ClientConfig;
@@ -66,7 +66,7 @@ use crate::seat_process::{
     SeatProcessError, SeatProcessSpawner, effective_iroh_api_key, effective_iroh_p2p_key,
     seat_data_dir,
 };
-use crate::transfer_state::TransferPhase;
+use crate::transfer_state::{TransferPhase, TransferStatus};
 
 /// Content digest of one candidate whole-object metadata target.
 ///
@@ -229,11 +229,43 @@ pub enum SeatReport {
     },
 }
 
+impl SeatReport {
+    /// The lifecycle state the telemetry seat listing states for this seat.
+    /// Projected from the report, so telemetry and `GetStatus` cannot
+    /// disagree about a seat.
+    #[must_use]
+    pub fn telemetry_state(self) -> GuardianTelemetrySeatState {
+        match self {
+            Self::Decommissioned { .. } => GuardianTelemetrySeatState::Decommissioned,
+            Self::Active { phase, .. } => match phase {
+                SeatPhase::Created | SeatPhase::DkgInProgress => {
+                    GuardianTelemetrySeatState::Forming
+                }
+                SeatPhase::Transfer {
+                    status: TransferStatus::AwaitingTransfer,
+                } => GuardianTelemetrySeatState::TransferringIn,
+                SeatPhase::Transfer {
+                    status: TransferStatus::Transferred,
+                } => GuardianTelemetrySeatState::Transferred,
+                SeatPhase::Transfer {
+                    status: TransferStatus::Removed,
+                } => GuardianTelemetrySeatState::Removed,
+                SeatPhase::DataLoss { invite_code } => {
+                    GuardianTelemetrySeatState::DataLoss { invite_code }
+                }
+                SeatPhase::Running { invite_code } => {
+                    GuardianTelemetrySeatState::Running { invite_code }
+                }
+            },
+        }
+    }
+}
+
 /// A created seat's ceremony phase derived from runtime and durable evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SeatPhase {
     /// Durable transfer work or retirement, preceding formed/directory status.
-    Transfer { status: ServiceStatus },
+    Transfer { status: TransferStatus },
     /// fedimintd holds no local params yet.
     Created,
     /// DKG was started and fedimintd is inside its API gap.
@@ -803,6 +835,13 @@ impl Seat {
     }
 
     pub(crate) async fn report(&self) -> Result<SeatReport, SeatVerbError> {
+        self.current_report()
+    }
+
+    /// The report from the shared runtime mirror and one data-directory
+    /// check. It never probes the child or waits behind a lifecycle command,
+    /// so telemetry discovery can read it synchronously.
+    pub(crate) fn current_report(&self) -> Result<SeatReport, SeatVerbError> {
         let final_data_exists = self.data_dir.try_exists().map_err(|error| {
             SeatVerbError::internal(anyhow!("inspect final seat data dir: {error}"))
         })?;
@@ -862,13 +901,6 @@ impl Seat {
     pub(crate) async fn invite_code(&self) -> Result<InviteCode, SeatVerbError> {
         self.verb_request(|reply| SeatCommand::InviteCode { reply })
             .await
-    }
-
-    /// Invite already present in the shared runtime mirror. Telemetry
-    /// discovery must never turn listing into a child probe or wait behind a
-    /// lifecycle command.
-    pub(crate) fn cached_invite_code(&self) -> Option<InviteCode> {
-        self.state.borrow().formed_invite.clone()
     }
 
     /// `GetPeerAttestation`'s unsigned material: what this seat can prove
@@ -958,13 +990,13 @@ impl Seat {
 }
 
 impl SeatRuntimeFacts {
-    fn transfer_status(&self) -> Option<ServiceStatus> {
-        self.transfer_phase.and_then(TransferPhase::service_status)
+    fn transfer_status(&self) -> Option<TransferStatus> {
+        self.transfer_phase.and_then(TransferPhase::transfer_status)
     }
 
     fn unformed_status(&self) -> ServiceStatus {
         if let Some(status) = self.transfer_status() {
-            return status;
+            return status.service_status();
         }
         match self.process_slot {
             ProcessSlotPhase::DkgAcknowledged => ServiceStatus::DkgInProcess,
@@ -983,7 +1015,9 @@ impl SeatRuntimeFacts {
 
     fn reject_transfer_work(&self) -> Result<(), SeatVerbError> {
         if let Some(status) = self.transfer_status() {
-            return Err(SeatVerbError::WrongState { status });
+            return Err(SeatVerbError::WrongState {
+                status: status.service_status(),
+            });
         }
         Ok(())
     }
@@ -992,7 +1026,7 @@ impl SeatRuntimeFacts {
         if self.decommissioned_at_ms.is_some() {
             ServiceStatus::Decommissioned
         } else if let Some(status) = self.transfer_status() {
-            status
+            status.service_status()
         } else if self.formed_invite.is_some() {
             if final_data_exists {
                 ServiceStatus::Running
