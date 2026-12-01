@@ -24,5 +24,20 @@
     "invite_code": "fed11fixturelostinvite",
     "phase": "data_loss",
     "state": "active"
+  },
+  {
+    "health": "unavailable",
+    "phase": "AwaitingTransfer",
+    "state": "active"
+  },
+  {
+    "health": "unavailable",
+    "phase": "Transferred",
+    "state": "active"
+  },
+  {
+    "health": "unavailable",
+    "phase": "Removed",
+    "state": "active"
   }
 ]

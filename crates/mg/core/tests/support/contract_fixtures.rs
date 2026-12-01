@@ -26,7 +26,7 @@ use fedi_decentralized_domain::MgVersion;
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_service_manifold_guardian::{
     DkgCompletionCallback, DkgCompletionCallbackInput, FaId, FederationId, GuardianLinkInvite,
-    InviteCode, LinkSecret, Plan, QuoteId, SeatHealth, SeatId,
+    InviteCode, LinkSecret, Plan, QuoteId, SeatHealth, SeatId, ServiceStatus,
 };
 use fedi_decentralized_service_manifold_guardian::{
     SeatGrant, SeatGrantCode, SeatGrantInstallation, SeatGrantLabel, SeatGrantNonce, Timestamp,
@@ -951,8 +951,9 @@ pub fn seat_grants_fixture() -> Value {
 const SEAT_GRANT_FIXTURE_URI: &str = "manifold:seat-grant?v=1&env=development&node=a09aa5f47a67598\
     02ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0&key=4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa&grant=eyJncmFudF9ub25jZSI6IjVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWEiLCJpbnN0YWxsYXRpb24iOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlIiwiaXNzdWVkX2F0IjoxNzUzNTAwMDAwLCJsYWJlbCI6IkJvb2sgY2x1YiJ9&sig=33dd2ff96722771034eb6659b0891ed820eecdccfeb9f74dfa677631682c8c7b5cba389ca3997cddd264472fc44cf624755fe1f3cd4b82f4d0c91858e1e1b02f";
 
-/// Every `SeatReport` shape: the decommissioned terminal, and each `SeatPhase`
-/// an active seat passes through, across the three `SeatHealth` values.
+/// Every `SeatReport` shape: the decommissioned terminal, each `SeatPhase`
+/// an active seat passes through across the three `SeatHealth` values, and
+/// each transfer status `SeatRuntimeFacts::report` emits (always unavailable).
 pub fn seat_reports_fixture() -> Value {
     let reports = vec![
         SeatReport::Decommissioned {
@@ -975,6 +976,24 @@ pub fn seat_reports_fixture() -> Value {
         SeatReport::Active {
             phase: SeatPhase::DataLoss {
                 invite_code: InviteCode("fed11fixturelostinvite".to_owned()),
+            },
+            health: SeatHealth::Unavailable,
+        },
+        SeatReport::Active {
+            phase: SeatPhase::Transfer {
+                status: ServiceStatus::AwaitingTransfer,
+            },
+            health: SeatHealth::Unavailable,
+        },
+        SeatReport::Active {
+            phase: SeatPhase::Transfer {
+                status: ServiceStatus::Transferred,
+            },
+            health: SeatHealth::Unavailable,
+        },
+        SeatReport::Active {
+            phase: SeatPhase::Transfer {
+                status: ServiceStatus::Removed,
             },
             health: SeatHealth::Unavailable,
         },

@@ -667,7 +667,10 @@ const mgSeatReportsMirror = [
     health: 'unavailable',
     phase: 'data_loss',
     invite_code: 'fed11fixturelostinvite'
-  }
+  },
+  { state: 'active', health: 'unavailable', phase: 'AwaitingTransfer' },
+  { state: 'active', health: 'unavailable', phase: 'Transferred' },
+  { state: 'active', health: 'unavailable', phase: 'Removed' }
 ] satisfies SeatReport[];
 
 const readGuardianFee = {

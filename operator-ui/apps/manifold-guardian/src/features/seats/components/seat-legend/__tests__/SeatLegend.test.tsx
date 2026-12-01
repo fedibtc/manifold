@@ -37,4 +37,18 @@ describe('SeatLegend', () => {
     expect(phase).toContain('Running');
     expect(phase).toContain('Data loss');
   });
+
+  it('should enumerate the transfer phases and the health each one shows', () => {
+    render(<SeatLegend />);
+
+    const phase = screen.getByText(/generating its keys/i).textContent ?? '';
+    expect(phase).toContain('Transferring in');
+    expect(phase).toContain('Transferred');
+    expect(phase).toContain('Removed');
+
+    const health = screen.getByText(/serving normally/i).textContent ?? '';
+    expect(health).toContain('Transfer in progress');
+    expect(health).toContain('Moved to another host');
+    expect(health).toContain('Moved, data removed');
+  });
 });
