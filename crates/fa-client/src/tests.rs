@@ -927,6 +927,9 @@ struct MgState {
     /// Grants the fake MGs refuse as used, revoked or another install's, at
     /// `GetQuote` and `CreateSeat` alike.
     unusable_seat_grants: Mutex<HashSet<SeatGrantNonce>>,
+    /// MGs answering as a release that predates grants: their signed terms
+    /// drop the request's grant.
+    seat_grant_dropping_mgs: Mutex<HashSet<usize>>,
     /// Every `GetVersion` call, by MG.
     version_calls: Mutex<Vec<usize>>,
 }
@@ -1309,6 +1312,16 @@ impl ManifoldGuardianService for TestMg {
         } else {
             self.manager_key
         };
+        let mut request = request;
+        if self
+            .state
+            .seat_grant_dropping_mgs
+            .lock()
+            .expect("test lock")
+            .contains(&self.index)
+        {
+            request.seat_grant = None;
+        }
         let signed_quote = SignedResponse::create(
             &GetQuoteResponse {
                 terms: QuoteTerms {

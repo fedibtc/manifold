@@ -234,6 +234,30 @@ async fn a_guardian_without_free_seats_is_reported_as_such() {
     assert_eq!(previews[0], Err(SeatGrantError::NoFreeSeats));
 }
 
+/// An MG release that predates grants quotes a plain free seat instead: its
+/// terms drop the grant. Such a seat would lack the code-based federation's
+/// modules, so the code is refused rather than taken as free.
+#[tokio::test]
+async fn a_quote_without_the_grant_is_refused() {
+    let mg_state = Arc::new(MgState::default());
+    mg_state
+        .seat_grant_dropping_mgs
+        .lock()
+        .expect("test lock")
+        .insert(1);
+    let (_, _, client) = priced_mgs_client(mg_state, MgConfig::given_away()).await;
+    let previews = client
+        .preview_seat_grants(
+            &seat_grant_codes(4),
+            &fedimintd_version_range(),
+            MgDiscoveryOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(previews[1], Err(SeatGrantError::GuardianIncompatible));
+    assert!(previews[0].is_ok() && previews[2].is_ok() && previews[3].is_ok());
+}
+
 /// One failing code stops the start before anything is saved or any seat is
 /// created, and every failing code is named.
 #[tokio::test]
