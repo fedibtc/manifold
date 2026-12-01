@@ -9,8 +9,8 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`b106236579484d42bf861730e7d4fd4b6cc43ac6` (tag `v0.13.1-fedi1`). The machine-checked
-[`fedimint-metrics-v0.13.1-fedi1.tsv`](./fedimint-metrics-v0.13.1-fedi1.tsv)
+`1b9b789e989740edcaabd554498b4c6008237ad2` (tag `v0.13.1-fedi2`). The machine-checked
+[`fedimint-metrics-v0.13.1-fedi2.tsv`](./fedimint-metrics-v0.13.1-fedi2.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or
 that source registration set drifts. Compared with fedi13, the fedi15 source
@@ -42,7 +42,8 @@ neither registers metrics.
 fedi30-idle lets an idle guardian create AlephBFT units at a slower pace, switched at
 runtime over the driven control channel, and adds the
 `consensus_transaction_ordering_latency_seconds` histogram: the ordering latency of
-batches that carry a transaction, without labels. The existing
+batches that carry a transaction, without labels. 0.13.1-fedi2 reads consensus P2P
+frames from a peer concurrently, behind a runtime kill switch; it registers no metrics. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
@@ -58,7 +59,7 @@ register no Prometheus metric families of their own. "Including SPv2" and
 Cargo-selected `fedibtc/stability-pool` and `fedixyz/fedi` server sources, not
 that they can be omitted from future review.
 
-The bundled Fedimint release label is `0.13.1-fedi1`, while `fedimintd` emits its
+The bundled Fedimint release label is `0.13.1-fedi2`, while `fedimintd` emits its
 Cargo package version `0.13.1` in `app_start_ts{version=...}`. That
 reviewed baseline selects the current safe shapes; it is not a collector
 target-version requirement. The collector accepts bounded release metadata from
