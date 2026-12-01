@@ -508,7 +508,13 @@ async fn transfer_proofs_follow_live_enrollment_and_reloaded_material() {
         &signing_key,
     )
     .unwrap();
-    assert!(service.transfer_admission_proof(&request).is_err());
+    assert!(
+        service
+            .transfer_admission_proof(&request)
+            .unwrap()
+            .is_none(),
+        "an MG without a badge sends no proof"
+    );
     let mut proofs = Vec::new();
     for issued_at in [now_secs() - 1, now_secs()] {
         let event = issued_authorization_event_at(&Keys::generate(), keys.public_key(), issued_at);
@@ -519,12 +525,12 @@ async fn transfer_proofs_follow_live_enrollment_and_reloaded_material() {
             ))
             .await
             .unwrap();
-        let proof = service.transfer_admission_proof(&request).unwrap();
+        let proof = service.transfer_admission_proof(&request).unwrap().unwrap();
         assert_eq!(
             proof.holder_authorization,
             service.holder_authorizations()[0]
         );
-        TransferSeatCall::new(request.clone(), proof.clone())
+        TransferSeatCall::new(request.clone(), Some(proof.clone()))
             .verify(RequestTimestamp(now_secs()))
             .unwrap()
             .1
@@ -553,6 +559,7 @@ async fn transfer_proofs_follow_live_enrollment_and_reloaded_material() {
         reloaded
             .transfer_admission_proof(&request)
             .unwrap()
+            .unwrap()
             .holder_authorization,
         proofs[1].holder_authorization,
     );
@@ -560,7 +567,13 @@ async fn transfer_proofs_follow_live_enrollment_and_reloaded_material() {
         .inner
         .holder_authorizations
         .send_replace(Vec::new());
-    assert!(reloaded.transfer_admission_proof(&request).is_err());
+    assert!(
+        reloaded
+            .transfer_admission_proof(&request)
+            .unwrap()
+            .is_none(),
+        "a badge that is no longer retained is not presented"
+    );
 }
 
 #[test]

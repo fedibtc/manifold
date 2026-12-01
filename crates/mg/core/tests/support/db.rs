@@ -44,14 +44,23 @@ pub(crate) fn transfer_call(
     let signature = subject.sign_schnorr(&nostr_sdk::secp256k1::Message::from_digest(digest));
     TransferSeatCall::new(
         signed,
-        DestinationAdmissionProof {
+        Some(DestinationAdmissionProof {
             version: 1,
             holder_authorization: envelope,
             signature: ManagerSignature(
                 secp256k1::schnorr::Signature::from_slice(signature.as_ref()).unwrap(),
             ),
-        },
+        }),
     )
+}
+
+/// Build the call of a destination without a badge, which carries no proof.
+pub(crate) fn proofless_transfer_call(
+    request: &fedi_decentralized_service_manifold_guardian::TransferSeatRequest,
+    destination: &secp256k1::Keypair,
+) -> fedi_decentralized_service_manifold_guardian::TransferSeatCall {
+    use fedi_decentralized_service_manifold_guardian::{MgSignedRequest, TransferSeatCall};
+    TransferSeatCall::new(MgSignedRequest::create(request, destination).unwrap(), None)
 }
 
 /// Seed the bare seat row needed by tests that exercise post-admission work.

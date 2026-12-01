@@ -52,7 +52,7 @@ fn methods_record_the_api_version_that_added_them() {
             .find(|(name, _)| *name == method)
             .map(|(_, version)| *version)
     };
-    assert_eq!(MG_API_VERSION, MgApiVersion(2));
+    assert_eq!(MG_API_VERSION, CODE_SEAT_TRANSFER_API_VERSION);
     assert_eq!(
         added_in("get_fedimint_stats"),
         Some(FEDIMINT_STATS_API_VERSION)
@@ -61,6 +61,10 @@ fn methods_record_the_api_version_that_added_them() {
     assert_eq!(added_in("get_version"), Some(MgApiVersion(1)));
     assert_eq!(
         added_in("transfer_seat"),
+        Some(CODE_SEAT_TRANSFER_API_VERSION)
+    );
+    assert_eq!(
+        added_in("pull_seat"),
         Some(GUARDIAN_TRANSFER_V2_API_VERSION)
     );
     assert_eq!(added_in("no_such_method"), None);
