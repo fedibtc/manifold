@@ -16,8 +16,12 @@ SeatGrants, which the operator issues from the MG dashboard. Production
 refuses badgeless setup until the rest of this path ships
 ([SPEC-manifold-environment](../crates/manifold-environment/specs/SPEC-manifold-environment.md)). The records
 linked below carry their own `## Status` for the parts that do not apply yet.
-A guardian on an MG has no way yet to review and approve a member's social
-recovery, so a member could set up social backup but not recover with it.
+An MG operator cannot approve a member's social recovery yet. Approval is
+to come from the operator's linked Fedi app over the guardian link
+([SPEC-guardian-link](../crates/mg/specs/SPEC-guardian-link.md)), with the MG
+calling its own guardian's recovery endpoints so the guardian password never
+leaves it. Until then, a member can set up social backup but cannot recover
+with it.
 
 ## Requirement
 
