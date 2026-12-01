@@ -216,11 +216,10 @@ impl VerifiedCandidate {
 
 /// Attestation provenance of one selected seat.
 ///
-/// Every MVP seat must be Fedi-attested. The pinned/BYO seat shape is reserved
-/// but its intake is deferred (`specs/ARCH-fa-client-discovery-selection.md`), so the
-/// current walk only produces Fedi-attested seats; the enum is non-exhaustive
-/// so a separately governed future provenance can arrive without a breaking
-/// change.
+/// Every selected seat is Fedi-attested. Seats of a code-based federation are
+/// never selected: they come from SeatGrants (`crate::seat_grants`), so the
+/// walk only produces Fedi-attested seats; the enum is non-exhaustive so a
+/// separately governed future provenance can arrive without a breaking change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SeatProvenance {

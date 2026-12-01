@@ -19,6 +19,7 @@ mod mg;
 mod mg_trust;
 mod ports;
 mod replacement_checks;
+mod seat_grants;
 mod seat_purchase;
 mod selection;
 mod setup_payment_federations;
@@ -49,8 +50,8 @@ pub use discovery::{
 pub use eligibility::{ReplacementCandidate, ReplacementCheck, ReplacementReason};
 pub use error::{
     AbandonUnavailableReason, Capability, FaError, FaErrorCode, FaResult, FailureDisposition,
-    FormationFailure, GuardianTransferRole, MgCause, MgFailure, MgOperation,
-    SelectionReauthorizationReason, UnsupportedTransferMg,
+    FormationFailure, GuardianTransferRole, MgCause, MgFailure, MgOperation, NewCodeReason,
+    SeatGrantError, SeatGrantFailure, SelectionReauthorizationReason, UnsupportedTransferMg,
 };
 pub use federation_reader::ConnectorsConsensusReader;
 pub use federation_stats::{ActiveWalletComparison, CombinedFigure, FederationStats};
@@ -93,6 +94,7 @@ pub use ports::{
     PaymentReservationRecovery, PreparedSeatPayment, SeatPaymentRecovery, SettledSeatRefund,
 };
 pub use replacement_checks::{ReplacementReceipt, ReplacementStartError};
+pub use seat_grants::SeatGrantPreview;
 pub use selection::{
     MG_SELECTION_PREVIEW_VALIDITY, MG_SELECTION_PROBE_TIMEOUT, MgReplacementApproval,
     MgReplacementPreview, MgSelectionApproval, MgSelectionPreview, MgSelectionQuery,

@@ -59,6 +59,13 @@ never places the URL bearer in argv, persists it, or emits it.
 `--poll-interval-secs` and `--poll-timeout-secs` set the driver timing of
 every `create`.
 
+`create-from-codes` takes one `--guardian-code` per guardian (4 through 20)
+and calls `create_from_seat_grants`: no preview of the registry, no payment
+wallet, and no spending cap, because every grant seat is free. It accepts
+the same `--fa-spv2-account-file`, Fedimint release bounds and driver timing
+as `create`, but no completion callback, and writes one `FaStatus` like
+`create`.
+
 Advertisements name only an MG Iroh endpoint id. Every endpoint the CLI binds
 uses n0 address lookup, except when the test-only `MG_E2E_LOCAL_IROH` is set:
 then it disables relays and seeds a memory address lookup from
@@ -243,7 +250,7 @@ against hostile local filesystem behavior.
 
 `--json` is a stable, newline-delimited output contract. Successful `init`
 writes exactly one stdout object with `fiPubkey` and `state`; `status`, `create`,
-`resume`, and successful `authorize-payments` write exactly one stdout `FaStatus`
+`create-from-codes`, `resume`, and successful `authorize-payments` write exactly one stdout `FaStatus`
 value. A formation intent carries `fedimintd_versions` as its inclusive-minimum,
 exclusive-maximum range and `fedimintd_dkg_version` as the selected
 major/minor/vendor identity. Successful `discover` and `preview`
