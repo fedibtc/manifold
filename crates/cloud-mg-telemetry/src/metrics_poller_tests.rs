@@ -57,9 +57,10 @@ fn invite_without_canonical_form() -> (String, String) {
 #[test]
 fn an_invite_without_a_canonical_form_keeps_its_federation() {
     let (encoded, expected_federation) = invite_without_canonical_form();
-    let (federation_id, invite_code) =
-        seat_federation(&fedi_decentralized_service_manifold_guardian::InviteCode(encoded))
-            .unwrap();
+    let (federation_id, invite_code) = seat_federation(
+        &fedi_decentralized_service_manifold_guardian::InviteCode(encoded),
+    )
+    .unwrap();
     assert_eq!(federation_id, expected_federation);
     assert!(invite_code.is_none());
 }
