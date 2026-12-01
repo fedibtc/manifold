@@ -28,6 +28,10 @@
 //! - `walletv2_legacy_vote_delay`, a kill switch: the child votes the
 //!   walletv2 block count one block further behind its backend's tip, as
 //!   fedimint 0.12 does.
+//! - `p2p_sequential_frame_reads`, a kill switch: the child reads one p2p
+//!   message from a peer at a time on its consensus connections, as fedimint
+//!   did before it read them concurrently. Open connections switch before
+//!   the next message they accept.
 //!
 //! Guardians with a switch on and guardians with it off agree on every
 //! consensus outcome, so each MG may apply a change on its own schedule.
@@ -44,6 +48,8 @@ fn features(policy: Option<&AdmittedFeaturePolicy>) -> Features {
         iroh_legacy_timeouts: policy.is_some_and(AdmittedFeaturePolicy::iroh_legacy_timeouts),
         walletv2_legacy_vote_delay: policy
             .is_some_and(AdmittedFeaturePolicy::walletv2_legacy_vote_delay),
+        p2p_sequential_frame_reads: policy
+            .is_some_and(AdmittedFeaturePolicy::p2p_sequential_frame_reads),
     }
 }
 

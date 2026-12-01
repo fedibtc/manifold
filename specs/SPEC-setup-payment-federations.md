@@ -302,6 +302,15 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   on and guardians with it off agree on every consensus outcome. Optional:
   absent means off in every environment. MGs before the 0.13 line run 0.12
   and ignore both, as do FAs that admit unknown fields;
+- `p2p_sequential_frame_reads`, a boolean kill switch that makes each seat's
+  fedimintd read one p2p message from a peer at a time on its consensus
+  connections, as it did before it read them concurrently. Publishing `true`
+  is the rollback of concurrent reads. MGs apply a change to their running
+  seats without restarting them; open connections switch before the next
+  message they accept. Either setting interoperates with every guardian.
+  Optional: absent means off in every environment. MGs whose fedimintd reads
+  one message at a time anyway ignore it, as do FAs that admit unknown
+  fields;
 - `ecash_payouts_disabled`, a boolean that stops MGs from starting new ecash
   payouts ([SPEC-admin-socket](../crates/mg/specs/SPEC-admin-socket.md)).
   Optional: absent, `null` or `false` means ecash payouts are on. A running

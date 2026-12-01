@@ -6145,6 +6145,26 @@ async fn seats_take_start_time_switches_at_respawn() {
     assert_eq!(fake.state().features[1], vote_delay);
     assert_eq!(spawner.spawn_count(), spawns);
 
+    // So does the sequential p2p reads kill switch.
+    let sequential_reads = Features {
+        walletv2_legacy_vote_delay: true,
+        p2p_sequential_frame_reads: true,
+        ..Features::default()
+    };
+    policy.send_replace(Some(feature_policy(serde_json::json!({
+        "walletv2_legacy_vote_delay": true,
+        "p2p_sequential_frame_reads": true,
+    }))));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.state().features.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the kill switch reaches the running child");
+    assert_eq!(fake.state().features[2], sequential_reads);
+    assert_eq!(spawner.spawn_count(), spawns);
+
     // The replacement child starts with the changed start-time switch.
     fake.exit(1);
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -6154,7 +6174,7 @@ async fn seats_take_start_time_switches_at_respawn() {
     })
     .await
     .expect("the exited child is replaced");
-    assert_eq!(spawner.start_features().last(), Some(&vote_delay));
+    assert_eq!(spawner.start_features().last(), Some(&sequential_reads));
     fleet.shutdown().await;
 }
 #[path = "fleet/payout.rs"]

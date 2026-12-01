@@ -159,11 +159,13 @@ fn manifest_keeps_the_fedimintd_switches() {
     content["aleph_idle_round_delay_ms"] = serde_json::json!(250);
     content["iroh_legacy_timeouts"] = serde_json::json!(true);
     content["walletv2_legacy_vote_delay"] = serde_json::json!(false);
+    content["p2p_sequential_frame_reads"] = serde_json::json!(true);
     let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
     let read = read_content(&path).expect("a policy with every switch is publishable");
     assert_eq!(read.legacy_features.aleph_idle_round_delay_ms, Some(250));
     assert_eq!(read.legacy_features.iroh_legacy_timeouts, Some(true));
     assert_eq!(read.legacy_features.walletv2_legacy_vote_delay, Some(false));
+    assert_eq!(read.legacy_features.p2p_sequential_frame_reads, Some(true));
     setup_payment_federations_event_builder(&read).expect("the switches are admitted");
 
     content["aleph_idle_round_delay_ms"] = serde_json::json!(901);

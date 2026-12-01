@@ -69,7 +69,7 @@ const WALLETV2_PEGIN_BLOCKS: &str = "8";
 /// is built from: `fedimintdMetricVersion` and `fedimintSourceRev` in
 /// `flake.nix`.
 const FEDIMINTD_VERSION: &str = "0.13.1";
-const FEDIMINTD_SOURCE_REV: &str = "b106236579484d42bf861730e7d4fd4b6cc43ac6";
+const FEDIMINTD_SOURCE_REV: &str = "1b9b789e989740edcaabd554498b4c6008237ad2";
 const REPLAY_WALLET_DIR_ENV: &str = "MG_E2E_REPLAY_WALLET_DIR";
 const GATEWAY_CLI_BIN_ENV: &str = "FLIP_E2E_GATEWAY_CLI_BIN";
 /// fa-cli's local-E2E routes from advertised MG endpoint ids to loopback
@@ -81,6 +81,8 @@ const PAYOUT_CRASH_SEAM_REACHED: &str = "payout-crash-seam-reached";
 /// Fedimint's v1 modules.
 const LEGACY_MODULES_ENABLE: &str = "enable-legacy-modules";
 const GUARDIAN_COUNT: usize = 7;
+/// The smallest federation guardian codes form.
+const CODE_GUARDIAN_COUNT: usize = 4;
 /// Ports between consecutive MGs of one test's port grid: room for an MG's
 /// seat blocks and, in the transfer tests, its pinned endpoint.
 const MG_PORT_STRIDE: u16 = 100;
@@ -300,6 +302,152 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
         .expect("release bitcoind lease");
     std::fs::remove_dir_all(&temp).expect("remove Manifold Guardian E2E tempdir after success");
 
+    Ok(())
+}
+
+/// Four operators each hand the FA one guardian code, and the FA forms from
+/// those codes alone: no discovery, no selection, no payment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manifold_guardian_0_1_forms_four_guardians_from_codes_under_defe() {
+    if env::var_os(OPT_IN_ENV).is_none() {
+        eprintln!("skipping Manifold Guardian 0.1 E2E; set {OPT_IN_ENV}=1 to run");
+        return;
+    }
+
+    tokio::time::timeout(FORMATION_TIMEOUT, run_formation_from_guardian_codes())
+        .await
+        .expect("guardian-code formation E2E timed out")
+        .expect("guardian-code formation E2E failed");
+}
+
+async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
+    let manifold_guardian_bin = locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")?;
+    let fa_cli_bin = locate_binary(FA_CLI_BIN_ENV, "fa-cli")?;
+    let fedimint_cli_bin = locate_binary(FEDIMINT_CLI_BIN_ENV, "fedimint-cli")?;
+
+    let mut defe = AsyncDefeClient::connect_from_env()
+        .await
+        .context("connect to defe from env; run under `defe exec` or a persistent defe server")?;
+    let bitcoind_lease = defe
+        .request_bitcoind(SharingMode::Exclusive)
+        .await
+        .context("allocate real regtest bitcoind through defe")?;
+    let ResourceDescriptor::Bitcoind(bitcoind) = &bitcoind_lease.descriptor else {
+        anyhow::bail!("expected bitcoind descriptor from defe");
+    };
+    // Onboarding publishes each MG's Holder authorization here; the FA
+    // itself never reads the registry on this path.
+    let nostr_relay_lease = defe
+        .request_nostr_relay(SharingMode::Exclusive)
+        .await
+        .context("allocate Nostr relay through defe")?;
+    let ResourceDescriptor::NostrRelay(nostr_relay) = &nostr_relay_lease.descriptor else {
+        anyhow::bail!("expected Nostr relay descriptor");
+    };
+    let setup_payment_publisher =
+        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?
+            .public_key()
+            .to_string();
+
+    let temp = mg_e2e_temp_dir()?;
+    eprintln!("guardian-code formation E2E data dir: {}", temp.display());
+    let port_base = reserve_mg_port_grid(CODE_GUARDIAN_COUNT)?;
+    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, CODE_GUARDIAN_COUNT);
+    let (daemons, locators) = start_daemons(
+        &manifold_guardian_bin,
+        &temp,
+        bitcoind,
+        1,
+        port_base,
+        Some(&iroh_overrides),
+        CODE_GUARDIAN_COUNT,
+        Some(NostrEnv {
+            relay_urls: &nostr_relay.url,
+            holder_relay_url: &nostr_relay.url,
+            setup_payment_publisher: &setup_payment_publisher,
+        }),
+        None,
+    )
+    .await;
+
+    let mut codes = Vec::with_capacity(CODE_GUARDIAN_COUNT);
+    for index in 0..CODE_GUARDIAN_COUNT {
+        let label = format!("e2e code {index}");
+        let issued = manifold_guardian_admin(
+            &manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &["guardian-codes", "create", "--label", &label],
+        )
+        .await?;
+        let uri = issued["status"]["uri"]
+            .as_str()
+            .with_context(|| format!("a new guardian code carries its URI: {issued}"))?;
+        codes.push(uri.to_owned());
+    }
+
+    let state_dir = temp.join("fa-codes");
+    let mut init = Command::new(&fa_cli_bin);
+    init.arg("--state-dir").arg(&state_dir).arg("init");
+    run_expect_success(init, "fa-cli init", Duration::from_secs(10)).await?;
+    let fa_fee_account_file = write_fa_fee_account_fixture(&state_dir)?;
+    let mut create = Command::new(&fa_cli_bin);
+    create
+        .arg("--state-dir")
+        .arg(&state_dir)
+        .arg("--json")
+        .arg("create-from-codes")
+        .arg("--fa-spv2-account-file")
+        .arg(fa_fee_account_file)
+        .arg("--poll-timeout-secs")
+        .arg("120");
+    for code in &codes {
+        create.arg("--guardian-code").arg(code);
+    }
+    create
+        .env("MG_E2E_LOCAL_IROH", "1")
+        .env(MG_ENDPOINT_ADDRS_ENV, mg_endpoint_addrs(&locators))
+        .env(
+            fedi_decentralized_manifold_environment::DEV_NOSTR_RELAYS_ENV,
+            &nostr_relay.url,
+        )
+        .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", &iroh_overrides);
+    let output = run_expect_success(create, "fa-cli create-from-codes", FA_CLI_TIMEOUT).await?;
+    let output: serde_json::Value = serde_json::from_str(output.trim())?;
+    let invite_code = formed_invite(&output)
+        .map(ToOwned::to_owned)
+        .with_context(|| format!("the FA forms from four guardian codes: {output}"))?;
+
+    for index in 0..CODE_GUARDIAN_COUNT {
+        let grants = manifold_guardian_admin(
+            &manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &["guardian-codes", "list"],
+        )
+        .await?;
+        anyhow::ensure!(
+            grants["grants"][0]["status"]["state"] == "used",
+            "MG {index} records its code as used by the formation: {grants}"
+        );
+    }
+
+    assert_formation_has_v2_module_set(&temp, CODE_GUARDIAN_COUNT)?;
+    let fedimint_cli = FedimintCli {
+        bin: &fedimint_cli_bin,
+        data_dir: temp.join("fedimint-cli-client"),
+        iroh_overrides: &iroh_overrides,
+        esplora_url: None,
+    };
+    fedimint_cli
+        .run(
+            &["join-federation", &invite_code],
+            FEDIMINT_CLI_JOIN_TIMEOUT,
+        )
+        .await
+        .context("fedimint-cli joins the federation formed from guardian codes")?;
+    wait_for_seat_bindings_consensus(&fedimint_cli, CODE_GUARDIAN_COUNT).await?;
+    shutdown_daemons(daemons).await?;
+    defe.release(bitcoind_lease.handle_id).await?;
+    std::fs::remove_dir_all(&temp)?;
     Ok(())
 }
 
