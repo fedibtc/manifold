@@ -22,8 +22,11 @@ use crate::{
     mg_reports::{MgReport, Stated},
 };
 
-const MAX_METRIC_STATE_BYTES: i64 = 64 * 1024 * 1024;
-const MAX_METRIC_STATE_SAMPLES: i64 = 200_000;
+// A seat's latest snapshot takes about 300 KiB and 900 samples, so these hold
+// about 430 seats. Seats past the bound keep aging snapshots and their MG never
+// reads as fully polled, so raise them before the fleet reaches it.
+const MAX_METRIC_STATE_BYTES: i64 = 128 * 1024 * 1024;
+const MAX_METRIC_STATE_SAMPLES: i64 = 400_000;
 const MAX_METRIC_SNAPSHOT_ROWS: i64 = MAX_TARGETS * 64;
 
 /// One federation whose invite an authenticated MG asserted for a current seat.
@@ -3829,7 +3832,10 @@ mod tests {
         // Fill the byte cap to within 10,000 bytes with few samples, so the
         // byte cap and not the sample cap is the binding limit.
         let row = samples(1_000, 4_000);
-        let rows = MAX_METRIC_STATE_BYTES / 4_100_000;
+        // Whole rows up to the cap leave less than one row, which is within
+        // the 4 MiB row bound, for the filler.
+        let row_bytes = i64::try_from(serde_json::to_vec(&row).unwrap().len()).unwrap();
+        let rows = MAX_METRIC_STATE_BYTES / row_bytes;
         for index in 0..rows {
             insert_snapshot(&store, &format!("seat-{index:02}"), 90_000, &row).await;
         }
