@@ -35,6 +35,14 @@ pub enum PayoutMethod {
 }
 
 impl PayoutMethod {
+    /// The method's stored and logged name.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Lightning { .. } => "lightning",
+            Self::Ecash => "ecash",
+        }
+    }
+
     pub(crate) fn rail(&self) -> PayoutRail {
         match self {
             Self::Lightning { .. } => PayoutRail::Lightning,
@@ -71,6 +79,16 @@ pub enum PayoutScope {
         #[serde(serialize_with = "serialize_display")]
         invite_code: fedimint_core::invite_code::InviteCode,
     },
+}
+
+impl PayoutScope {
+    /// The scope's stored and logged name.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::PaymentFederation { .. } => "payment_federation",
+            Self::GuardianFee { .. } => "guardian_fee",
+        }
+    }
 }
 
 /// The Lightning payment a job pays, written before it is paid. Its rail and
