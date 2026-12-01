@@ -18,16 +18,15 @@ const VALID_INVITE: &str = "fed11qgqpu8rhwden5te0vejkg6tdd9h8gepwd4cxcumxv4jzuen
 
 #[test]
 fn federation_attribution_requires_a_parseable_invite() {
-    assert!(seat_federation(None).is_none());
     assert!(
-        seat_federation(Some(
-            &fedi_decentralized_service_manifold_guardian::InviteCode("not-an-invite".to_owned())
+        seat_federation(&fedi_decentralized_service_manifold_guardian::InviteCode(
+            "not-an-invite".to_owned()
         ))
         .is_none()
     );
-    let (federation_id, invite_code) = seat_federation(Some(
+    let (federation_id, invite_code) = seat_federation(
         &fedi_decentralized_service_manifold_guardian::InviteCode(VALID_INVITE.to_owned()),
-    ))
+    )
     .unwrap();
     let invite_code = invite_code.unwrap();
     assert_eq!(federation_id.len(), 64);
@@ -58,10 +57,9 @@ fn invite_without_canonical_form() -> (String, String) {
 #[test]
 fn an_invite_without_a_canonical_form_keeps_its_federation() {
     let (encoded, expected_federation) = invite_without_canonical_form();
-    let (federation_id, invite_code) = seat_federation(Some(
-        &fedi_decentralized_service_manifold_guardian::InviteCode(encoded),
-    ))
-    .unwrap();
+    let (federation_id, invite_code) =
+        seat_federation(&fedi_decentralized_service_manifold_guardian::InviteCode(encoded))
+            .unwrap();
     assert_eq!(federation_id, expected_federation);
     assert!(invite_code.is_none());
 }
@@ -231,7 +229,7 @@ async fn assert_healthy_seat_survives(
                 good_seat: good_seat.clone(),
                 good_invite: good_invite.to_owned(),
                 bad_seat: bad_seat.clone(),
-                bad_failure,
+                bad_failure: bad_failure.clone(),
                 bad_first,
             })),
         )
@@ -294,10 +292,13 @@ async fn assert_healthy_seat_survives(
     );
     poller.connect_address = Some(router.endpoint().addr());
     let started = tokio::time::Instant::now();
+    // A seat listed without an invite is not formed or not available: it has
+    // nothing to collect, so only the other cases leave the poll incomplete.
+    let expect_complete = matches!(bad_failure, BadSeatFailure::MissingInvite);
     let commit = poller.collect_target(&target, started + budget).await;
     assert!(started.elapsed() < budget + Duration::from_secs(1));
     assert_collection_failures(&poller, failed_stage);
-    assert!(!commit.complete);
+    assert_eq!(commit.complete, expect_complete);
     assert_eq!(commit.snapshots.len(), 1);
     assert_eq!(commit.snapshots[0].guardian_seat_id, good_seat.to_string());
     assert!(!commit.snapshots[0].samples.is_empty());
