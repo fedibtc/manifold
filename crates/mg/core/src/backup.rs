@@ -87,12 +87,13 @@ pub struct SeatBackupDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<TransferBackup>,
     /// The SeatGrant the seat was redeemed from, so a restored seat still
-    /// shows which code it came from
-    /// ([SPEC-seat-grant](../../specs/SPEC-seat-grant.md)). Display only: no
-    /// grant issued before a restore redeems after it, so an older reader
-    /// that drops the field loses nothing that refuses a grant. Absent for a
-    /// seat taken through the public offer; omission preserves those seats'
-    /// document digests.
+    /// shows which code it came from and, before its DKG, still leads with
+    /// the code-based module set
+    /// ([SPEC-seat-grant](../../specs/SPEC-seat-grant.md)). No grant issued
+    /// before a restore redeems after it, so an older reader that drops the
+    /// field loses nothing that refuses a grant. Absent for a seat taken
+    /// through the public offer; omission preserves those seats' document
+    /// digests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat_grant: Option<SeatGrantRedemption>,
 }
@@ -387,7 +388,7 @@ impl SeatBackupDocument {
             guardian,
             decommissioned_at_ms,
             transfer: None,
-            seat_grant: None,
+            seat_grant: facts.seat_grant.clone(),
         }
     }
 
@@ -462,6 +463,7 @@ impl SeatBackupDocument {
             plan: self.plan.clone(),
             federation_size: self.federation_size,
             created_at_ms: self.created_at_ms,
+            seat_grant: self.seat_grant.clone(),
         }
     }
 }
@@ -547,7 +549,6 @@ pub(crate) async fn seat_publication_plan(
         outgoing,
         formed_invite,
         decommissioned_at_ms,
-        seat_grant,
     } = db.seat_recovery_facts(&facts.seat_id).await?;
     let payment = payment.map(|record| PaymentBackup::from_record(&record));
     let removed = outgoing == Some(crate::transfer_state::OutgoingTransfer::Removed);
@@ -583,7 +584,6 @@ pub(crate) async fn seat_publication_plan(
         federation_invite,
     });
     let mut document = SeatBackupDocument::new(facts, payment, guardian, decommissioned_at_ms);
-    document.seat_grant = seat_grant;
     let accepted_backup = incoming.filter(|_| !removed).and_then(|incoming| {
         let keys = incoming.accepted()?;
         Some(IncomingTransferBackup::Accepted {

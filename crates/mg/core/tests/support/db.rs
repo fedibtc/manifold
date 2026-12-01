@@ -119,6 +119,7 @@ pub(crate) async fn insert_test_seat(db: &Db, new_seat: NewSeat) -> SeatFacts {
         plan: new_seat.plan,
         federation_size: new_seat.federation_size,
         created_at_ms,
+        seat_grant: new_seat.seat_grant.map(|grant| grant.redemption),
     }
 }
 

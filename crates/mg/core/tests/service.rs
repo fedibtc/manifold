@@ -931,9 +931,12 @@ async fn a_seat_from_a_seat_grant_takes_a_transferred_guardian() {
     assert_eq!(
         rpc.fleet
             .db()
-            .seat_grant_redemption(&seat_id)
+            .list_seats()
             .await
             .unwrap()
+            .into_iter()
+            .find(|seat| seat.facts.seat_id == seat_id)
+            .and_then(|seat| seat.facts.seat_grant)
             .map(|redemption| redemption.grant_nonce),
         Some(grant_nonce(&rpc, &grant)),
         "the seat still came from the code"
@@ -942,6 +945,119 @@ async fn a_seat_from_a_seat_grant_takes_a_transferred_guardian() {
         grant_state(&rpc, &grant).await,
         crate::fleet::IssuedSeatGrantStatus::Used { seat_id }
     );
+    rpc.fleet.shutdown().await;
+}
+
+/// The leader's setup code fixes a new federation's modules. A seat redeemed
+/// from a SeatGrant belongs to a code-based federation and leads with Fedi's
+/// `fedi-social` module on top of the Manifold set; a seat taken through the
+/// public offer leads with the Manifold set alone, and a code without a
+/// federation name names no modules (SPEC-seat-grant *Modules*).
+#[tokio::test]
+async fn a_grant_seat_leads_dkg_with_fedi_social_and_a_sold_seat_does_not() {
+    use fedimint_core::base32::{self, FEDIMINT_PREFIX};
+    use fedimint_core::setup_code::PeerSetupCode;
+
+    async fn code(
+        rpc: &ManifoldGuardianRpc,
+        key: &Keypair,
+        seat_id: &SeatId,
+        federation_name: Option<&str>,
+    ) -> (GuardianCode, Option<std::collections::BTreeSet<String>>) {
+        let code = rpc
+            .get_dkg_code(
+                SignedRequest::create(
+                    &GetDkgCodeRequest {
+                        ts: now(),
+                        fa_id: FaId(key.x_only_public_key().0),
+                        seat_id: seat_id.clone(),
+                        federation_name: federation_name
+                            .map(|name| FederationName(name.to_owned())),
+                    },
+                    key,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .guardian_code;
+        let setup: PeerSetupCode = base32::decode_prefixed(FEDIMINT_PREFIX, &code.0).unwrap();
+        let modules = setup
+            .enabled_modules
+            .map(|kinds| kinds.iter().map(ToString::to_string).collect());
+        (code, modules)
+    }
+    let manifold = [
+        "lnv2",
+        "meta",
+        "mintv2",
+        "multi_sig_stability_pool",
+        "walletv2",
+    ];
+    let expected = |extra: &[&str]| {
+        Some(
+            manifold
+                .iter()
+                .chain(extra)
+                .map(|kind| (*kind).to_owned())
+                .collect::<std::collections::BTreeSet<_>>(),
+        )
+    };
+
+    let sold_temp = TempDir::new().unwrap();
+    let (sold, sold_key, _, sold_seat) = rpc_with_owned_seat(&sold_temp, None).await;
+    assert_eq!(
+        code(&sold, &sold_key, &sold_seat, Some("Sold")).await.1,
+        expected(&[])
+    );
+    sold.fleet.shutdown().await;
+
+    let temp = TempDir::new().unwrap();
+    let rpc = rpc(&temp).await;
+    let fa_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
+    let grant = issued_grant(&rpc, "Book club").await;
+    let quote = rpc
+        .get_quote(grant_quote_request(
+            FaId(fa_key.x_only_public_key().0),
+            4,
+            &grant,
+        ))
+        .await
+        .unwrap();
+    let CreateSeatOutcome::Accepted { seat_id, .. } =
+        create_seat_from(&rpc, &fa_key, quote).await.unwrap()
+    else {
+        panic!("a grant quote is refused")
+    };
+    rpc.fleet
+        .config()
+        .process_spawner
+        .fake()
+        .configure(&seat_id, FakeApiState::default())
+        .await;
+    assert_eq!(code(&rpc, &fa_key, &seat_id, None).await.1, None);
+    let (leader, modules) = code(&rpc, &fa_key, &seat_id, Some("Book club")).await;
+    assert_eq!(modules, expected(&["fedi-social"]));
+
+    // StartDkg recomputes the seat's own code before it starts, so the code
+    // the FA was handed is the one the ceremony runs with.
+    let mut guardian_codes = vec![leader];
+    guardian_codes.extend((1..4).map(|index| bare_dkg_code(endpoint_setup(index))));
+    rpc.start_dkg(
+        SignedRequest::create(
+            &StartDkgRequest {
+                ts: now(),
+                fa_id: FaId(fa_key.x_only_public_key().0),
+                seat_id: seat_id.clone(),
+                guardian_codes,
+                completion_callback: None,
+            },
+            &fa_key,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
     rpc.fleet.shutdown().await;
 }
 

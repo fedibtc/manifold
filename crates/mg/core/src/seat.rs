@@ -854,7 +854,6 @@ impl Seat {
         payment_claim: PaymentClaimStatus,
         completion_callback: CompletionCallbackStatus,
         backup: Option<SeatBackupStatus>,
-        seat_grant: Option<crate::facts::SeatGrantRedemption>,
     ) -> SeatSummary {
         SeatSummary {
             seat_id: self.facts.seat_id.clone(),
@@ -865,7 +864,7 @@ impl Seat {
             decommissioned: self.is_decommissioned(),
             completion_callback,
             backup,
-            seat_grant,
+            seat_grant: self.facts.seat_grant.clone(),
         }
     }
 
@@ -2636,13 +2635,7 @@ impl SeatLoop {
             Some(name) => (
                 Some(name.0.clone()),
                 Some(u32::from(self.facts.federation_size.0)),
-                Some(
-                    formation_module_kinds()
-                        .iter()
-                        .copied()
-                        .map(ModuleKind::clone_from_str)
-                        .collect::<BTreeSet<_>>(),
-                ),
+                Some(formation_module_kinds(&self.facts)),
             ),
             None => (None, None, None),
         };
@@ -2678,15 +2671,17 @@ impl SeatLoop {
     }
 }
 
-/// The module kinds a federation this MG leads is formed with: the Manifold
-/// v2 set. The local formation harness can instead form one with Fedimint's
-/// v1 mint, Lightning, and wallet modules, as a payment federation the MG
-/// joins may have, while the file `MG_E2E_LEGACY_MODULES` names exists.
-fn formation_module_kinds() -> &'static [&'static str] {
+/// The module kinds a federation this seat leads is formed with: the Manifold
+/// v2 set, plus Fedi's `fedi-social` module when the seat was redeemed from a
+/// SeatGrant ([SPEC-seat-grant](../../specs/SPEC-seat-grant.md#modules)).
+/// The local formation harness can instead form one with Fedimint's v1 mint,
+/// Lightning, and wallet modules, as a payment federation the MG joins may
+/// have, while the file `MG_E2E_LEGACY_MODULES` names exists.
+fn formation_module_kinds(facts: &SeatFacts) -> BTreeSet<ModuleKind> {
     let legacy = std::env::var_os("MG_E2E_LOCAL_IROH").is_some()
         && std::env::var_os("MG_E2E_LEGACY_MODULES")
             .is_some_and(|marker| std::path::Path::new(&marker).is_file());
-    if legacy {
+    let base: &[&str] = if legacy {
         &["ln", "meta", "mint", "multi_sig_stability_pool", "wallet"]
     } else {
         &[
@@ -2696,7 +2691,12 @@ fn formation_module_kinds() -> &'static [&'static str] {
             "multi_sig_stability_pool",
             "walletv2",
         ]
-    }
+    };
+    base.iter()
+        .copied()
+        .chain(facts.seat_grant.is_some().then_some("fedi-social"))
+        .map(ModuleKind::clone_from_str)
+        .collect()
 }
 
 /// Return each authenticated guardian account from the verified directory.

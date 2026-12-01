@@ -102,32 +102,25 @@ fn nonce_from_row(table: &'static str, bytes: Vec<u8>) -> Result<SeatGrantNonce,
         })
 }
 
-/// The grant one seat was redeemed from, if any, on the caller's connection
-/// (so recovery facts read it from their one snapshot).
-pub(super) async fn seat_grant_redemption(
-    conn: &mut sqlx::SqliteConnection,
+/// The grant one seat was redeemed from, as its `seat_grant_redemptions`
+/// row stores it.
+pub(super) fn redemption_from_row(
     seat_id: &SeatId,
-) -> Result<Option<SeatGrantRedemption>, DbError> {
-    let row: Option<(Vec<u8>, Option<String>)> =
-        sqlx::query_as("SELECT grant_nonce, label FROM seat_grant_redemptions WHERE quote_id = ?")
-            .bind(seat_id.as_bytes().as_slice())
-            .fetch_optional(conn)
-            .await?;
-    row.map(|(nonce, label)| {
-        Ok(SeatGrantRedemption {
-            grant_nonce: nonce_from_row("seat_grant_redemptions", nonce)?,
-            label: label
-                .map(|label| {
-                    SeatGrantLabel::new(label).map_err(|err| DbError::CorruptRow {
-                        table: "seat_grant_redemptions",
-                        key: seat_id.to_string(),
-                        detail: err.to_string(),
-                    })
+    nonce: Vec<u8>,
+    label: Option<String>,
+) -> Result<SeatGrantRedemption, DbError> {
+    Ok(SeatGrantRedemption {
+        grant_nonce: nonce_from_row("seat_grant_redemptions", nonce)?,
+        label: label
+            .map(|label| {
+                SeatGrantLabel::new(label).map_err(|err| DbError::CorruptRow {
+                    table: "seat_grant_redemptions",
+                    key: seat_id.to_string(),
+                    detail: err.to_string(),
                 })
-                .transpose()?,
-        })
+            })
+            .transpose()?,
     })
-    .transpose()
 }
 
 /// Whether a presented nonce is refused: used by a seat or revoked. Read on
@@ -294,13 +287,5 @@ impl Db {
         grant_nonce: &SeatGrantNonce,
     ) -> Result<bool, DbError> {
         seat_grant_refused(&mut *self.pool().acquire().await?, grant_nonce).await
-    }
-
-    /// The grant one seat was redeemed from, if any.
-    pub(crate) async fn seat_grant_redemption(
-        &self,
-        seat_id: &SeatId,
-    ) -> Result<Option<SeatGrantRedemption>, DbError> {
-        seat_grant_redemption(&mut *self.pool().acquire().await?, seat_id).await
     }
 }

@@ -43,6 +43,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 
+#[path = "manifold_guardian_0_1_formation/code_based_formation.rs"]
+mod code_based_formation;
 #[path = "manifold_guardian_0_1_formation/fedimintd_mixed_release.rs"]
 mod fedimintd_mixed_release;
 #[path = "manifold_guardian_0_1_formation/guardian_transfer.rs"]
@@ -430,7 +432,20 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
         );
     }
 
-    assert_formation_has_v2_module_set(&temp, CODE_GUARDIAN_COUNT)?;
+    // A code-based federation also commits Fedi's social backup module
+    // (SPEC-seat-grant *Modules*).
+    assert_formation_module_set(
+        &temp,
+        CODE_GUARDIAN_COUNT,
+        &[
+            "fedi-social",
+            "lnv2",
+            "meta",
+            "mintv2",
+            stability_pool_common::KIND.as_str(),
+            "walletv2",
+        ],
+    )?;
     let fedimint_cli = FedimintCli {
         bin: &fedimint_cli_bin,
         data_dir: temp.join("fedimint-cli-client"),

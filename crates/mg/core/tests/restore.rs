@@ -40,6 +40,7 @@ fn facts(seat: u8) -> SeatFacts {
         plan: Plan::InfiniteBestEffort { price_msats: 1_000 },
         federation_size: FederationSize(7),
         created_at_ms: 1_700_000_000_000,
+        seat_grant: None,
     }
 }
 
@@ -487,19 +488,20 @@ async fn a_restore_is_a_new_seat_grant_installation() {
     use fedi_decentralized_service_manifold_guardian::{SeatGrantLabel, SeatGrantNonce};
 
     let identity = test_identity();
-    let mut granted = SeatBackupDocument::new(
+    let granted = SeatBackupDocument::new(
         &SeatFacts {
             plan: Plan::InfiniteBestEffort { price_msats: 0 },
+            seat_grant: Some(crate::facts::SeatGrantRedemption {
+                grant_nonce: SeatGrantNonce::from_bytes([0x3c; 32]),
+                label: Some(SeatGrantLabel::new("Cedar family").unwrap()),
+            }),
             ..facts(1)
         },
         None,
         None,
         None,
     );
-    granted.seat_grant = Some(crate::facts::SeatGrantRedemption {
-        grant_nonce: SeatGrantNonce::from_bytes([0x3c; 32]),
-        label: Some(SeatGrantLabel::new("Cedar family").unwrap()),
-    });
+    assert!(granted.seat_grant.is_some());
     let recovered = recovered(vec![granted.clone()], Vec::new());
 
     let original = TempDir::new().unwrap();
@@ -513,10 +515,11 @@ async fn a_restore_is_a_new_seat_grant_installation() {
         db.seat_grant_installation().await.unwrap(),
         original.seat_grant_installation().await.unwrap()
     );
-    assert_eq!(
-        db.seat_grant_redemption(&granted.seat_id).await.unwrap(),
-        granted.seat_grant
-    );
+    // The restored seat is still a grant seat, so it still leads DKG with
+    // the code-based module set.
+    let restored = db.list_seats().await.unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].facts.seat_grant, granted.seat_grant);
     assert!(db.seat_grants().await.unwrap().is_empty());
 }
 
