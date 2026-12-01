@@ -104,8 +104,10 @@ equal to the untrusted bucketing issuer. The first verified author reached owns
 each commitment-signing `service_pubkey`; another author with that key is
 rejected as `DuplicateServicePubkey`. Seats of a code-based federation are not
 selected: they come from operator-issued SeatGrants
-([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)). There is no FA-owned or
-other pinned exception.
+([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)), previewed and redeemed
+without discovery or badge verification
+([ARCH-fa-client](./ARCH-fa-client.md#formation-from-seatgrants)). There is no
+FA-owned or other pinned exception.
 
 Each verified badge holder may occupy only one seat, regardless of issuer or
 MG service key. Later candidates sharing that holder are rejected as

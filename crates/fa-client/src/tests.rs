@@ -3,6 +3,7 @@ mod discovery;
 mod federation_stats;
 mod maintenance;
 mod recovery_policy;
+mod seat_grants;
 mod seat_purchase;
 mod selection;
 mod transfer;
@@ -783,6 +784,8 @@ struct QuoteRecord {
     quote_id: QuoteId,
     payment_federation_id: Option<FederationId>,
     fedimintd_version: FedimintdVersion,
+    federation_size: FederationSize,
+    seat_grant: Option<SeatGrantNonce>,
 }
 
 #[derive(Clone)]
@@ -918,6 +921,12 @@ struct MgState {
     removed_seats: Mutex<Vec<(usize, SeatId)>>,
     /// Per-MG `GetVersion` answer; absent answers `Current`.
     versions: Mutex<HashMap<usize, TestMgVersion>>,
+    /// MG index -> the MG index whose Nostr identity its trust material
+    /// claims, as an MG replaying another MG's trust material would.
+    trust_material_identity_overrides: Mutex<HashMap<usize, usize>>,
+    /// Grants the fake MGs refuse as used, revoked or another install's, at
+    /// `GetQuote` and `CreateSeat` alike.
+    unusable_seat_grants: Mutex<HashSet<SeatGrantNonce>>,
     /// Every `GetVersion` call, by MG.
     version_calls: Mutex<Vec<usize>>,
 }
@@ -1107,6 +1116,14 @@ struct TestMg {
 }
 
 impl TestMg {
+    fn grant_is_unusable(&self, grant: &SeatGrant) -> bool {
+        self.state
+            .unusable_seat_grants
+            .lock()
+            .expect("test lock")
+            .contains(&grant.grant_nonce)
+    }
+
     fn price_msats(&self) -> u64 {
         self.state
             .price_overrides_msats
@@ -1218,6 +1235,31 @@ impl ManifoldGuardianService for TestMg {
         }
         let payment_federation_id = request.payment_federation_id.clone();
         let fedimintd_version = request.fedimintd_version.clone();
+        let federation_size = request.federation_size;
+        // Like the real MG, a grant is quoted free whatever this MG charges,
+        // for 4 through 20 guardians, past its advertised sizes.
+        let seat_grant = match &request.seat_grant {
+            Some(grant) => {
+                let grant = grant
+                    .verify(&self.manager_key.x_only_public_key().0)
+                    .map_err(|_| ManifoldGuardianError::Unauthorized)?
+                    .into_inner();
+                if !SEAT_GRANT_FEDERATION_SIZES.contains(&request.federation_size.0) {
+                    return Err(ManifoldGuardianError::UnsupportedFederationSize);
+                }
+                if request.plan != (Plan::InfiniteBestEffort { price_msats: 0 })
+                    || request.payment_federation_id.is_some()
+                    || request.refund_issuance.is_some()
+                {
+                    return Err(ManifoldGuardianError::PlanNotOffered);
+                }
+                if self.grant_is_unusable(&grant) {
+                    return Err(ManifoldGuardianError::SeatGrantUnusable);
+                }
+                Some(grant.grant_nonce)
+            }
+            None => None,
+        };
         if self.config.reject_quote {
             return Err(ManifoldGuardianError::Other(
                 "test daemon rejects the selected payment federation".to_owned(),
@@ -1229,7 +1271,11 @@ impl ManifoldGuardianService for TestMg {
         let mut quote_nonce = [0; 32];
         quote_nonce[..8].copy_from_slice(&(call as u64).to_be_bytes());
         quote_nonce[8..16].copy_from_slice(&(self.index as u64).to_be_bytes());
-        let configured_price_msats = self.price_msats();
+        let configured_price_msats = if seat_grant.is_some() {
+            0
+        } else {
+            self.price_msats()
+        };
         let (price_msats, payment) = if configured_price_msats == 0 {
             assert!(
                 request.payment_federation_id.is_none(),
@@ -1286,6 +1332,8 @@ impl ManifoldGuardianService for TestMg {
                 quote_id,
                 payment_federation_id,
                 fedimintd_version,
+                federation_size,
+                seat_grant,
             });
         Ok(signed_quote)
     }
@@ -1301,6 +1349,15 @@ impl ManifoldGuardianService for TestMg {
         let quote_id = quote.quote_id();
         let seat_id = SeatId::from(quote_id);
         self.state.create_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(grant) = &quote.terms.request.seat_grant {
+            let grant = grant
+                .verify(&self.manager_key.x_only_public_key().0)
+                .map_err(|_| ManifoldGuardianError::InvalidPayment)?
+                .into_inner();
+            if self.grant_is_unusable(&grant) {
+                return Err(ManifoldGuardianError::SeatGrantUnusable);
+            }
+        }
         self.state
             .allocated_quotes
             .lock()
@@ -1717,7 +1774,15 @@ impl ManifoldGuardianService for TestMg {
             .expect("test lock")
             .push(self.index);
         let now = test_now_secs();
-        let keys = mg_keys(self.index);
+        let keys = mg_keys(
+            self.state
+                .trust_material_identity_overrides
+                .lock()
+                .expect("test lock")
+                .get(&self.index)
+                .copied()
+                .unwrap_or(self.index),
+        );
         let material = fedi_decentralized_domain::MgTrustMaterial {
             mg_pubkey: fedi_decentralized_domain::Pubkey(keys.public_key().to_string()),
             issued_at: Timestamp(now),
@@ -6732,9 +6797,12 @@ fn older_saved_admissions_without_badge_holders_still_decode() {
         test_peer_badge_verifier().provenance().into(),
         Timestamp(123),
     );
-    let mut stored = serde_json::to_value(&admission).unwrap();
-    stored.as_object_mut().unwrap().remove("holder");
-    let legacy: crate::db::MgAdmission = serde_json::from_value(stored).unwrap();
+    let mut stored = crate::db::admission_row_for_test(&admission);
+    stored["peer_badge"]
+        .as_object_mut()
+        .unwrap()
+        .remove("holder");
+    let legacy = crate::db::admission_from_row_for_test(stored).unwrap();
     assert_eq!(legacy.holder(), None);
     assert_eq!(legacy.mg_id(), admission.mg_id());
     assert_eq!(

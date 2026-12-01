@@ -6,8 +6,10 @@ The wire format and the MG side apply: the MG issues, lists and revokes
 grants over its admin socket
 ([SPEC-admin-socket](./SPEC-admin-socket.md#operations)) and redeems them at
 `GetQuote` and `CreateSeat`. The MG dashboard's Guardian codes page drives
-those verbs where badgeless setup is on, so not in production yet. Formation
-from grants in `fa-client` and the Fedi app does not exist yet.
+those verbs where badgeless setup is on, so not in production yet. `fa-client`
+previews grants and forms a federation from them
+([ARCH-fa-client](../../fa-client/specs/ARCH-fa-client.md#formation-from-seatgrants));
+the Fedi app does not use it yet.
 
 ## Record justification
 

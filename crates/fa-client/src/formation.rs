@@ -92,7 +92,10 @@ impl QuoteAttemptPolicy {
 }
 
 fn quote_attempt_policy(admission: &MgAdmission) -> QuoteAttemptPolicy {
-    if admission.requires_effect_authorization() {
+    // A guardian code's seat is never replaced by a fresh selection: there
+    // is none to make, and dropping the formation would forfeit the seats
+    // other codes already gave.
+    if admission.requires_effect_authorization() && admission.seat_grant().is_none() {
         QuoteAttemptPolicy::ReplaceableSelection
     } else {
         QuoteAttemptPolicy::ExactRecovery
@@ -237,6 +240,10 @@ impl FormationRunOptions {
     }
 
     /// Return the per-capability request timeout.
+    pub(crate) fn run_timeout(self) -> Duration {
+        self.run_timeout
+    }
+
     pub(crate) fn request_timeout(self) -> Duration {
         self.request_timeout
     }
@@ -606,6 +613,15 @@ pub(crate) enum SeatPresentation<R> {
 pub(crate) struct SeatRefusal<T> {
     pub(crate) error: MgFailure,
     pub(crate) release_proof: Option<T>,
+}
+
+/// What one seat-acquisition pass ended with.
+enum AcquiredSeats<S> {
+    /// Every seat exists, with a live session.
+    Sessions(Vec<S>),
+    /// An MG refused a guardian code's quote because its offer changed; the
+    /// row is fresh again and needs a new quote with the same grant.
+    RequoteSeatGrants,
 }
 
 enum TerminalSeatOutcome {
@@ -1019,7 +1035,7 @@ where
         finish_driver_run(result, self.inner.store.release_driver_lease(lease).await)
     }
 
-    async fn create_with_seats_and_callback(
+    pub(crate) async fn create_with_seats_and_callback(
         &self,
         intent: FormationIntent,
         seats: Vec<InitialSeat>,
@@ -1712,70 +1728,83 @@ where
             return Ok(());
         }
 
-        self.prepare_quotes(recovery, fa_id, run).await?;
-        if let Some(requirements) = recovery.payment_requirements(fa_id)?
-            && !recovery.payments_authorized(&requirements)
-        {
-            // An intent spending cap that covers the checked aggregate total
-            // self-authorizes exactly once: the same durable quote-bound
-            // authorization is recorded as an explicit `authorize_payments`
-            // call would write, so recovery and abandon semantics are
-            // identical. The cap is the consumer's approval of the *initial*
-            // aggregate only, so self-authorization is gated on the durable
-            // `payment_authorization_recorded` tombstone: once any aggregate
-            // authorization was ever recorded, a replaced quote set (for
-            // example re-quoted after a verified refusal cleared a member)
-            // parks for explicit authorization even when the fresh total is
-            // still under the cap. A cap that is absent or exceeded likewise
-            // parks the formation with the aggregate action carrying both
-            // numbers.
-            let under_cap = !recovery.payment_authorization_recorded
-                && recovery
-                    .snapshot
-                    .intent
-                    .max_total_msats
-                    .is_some_and(|cap| requirements.total_msats <= cap);
-            if under_cap {
-                let authorizations = requirements
-                    .seats
-                    .iter()
-                    .map(|requirement| QuoteAuthorization {
-                        index: requirement.index,
-                        quote_id: requirement.quote_id,
-                    })
-                    .collect::<Vec<_>>();
-                self.inner
-                    .store
-                    .authorize_payments(
-                        &recovery.snapshot.formation_id,
-                        &requirements.authorization_id,
-                        &authorizations,
-                    )
-                    .await?;
-                recovery.apply_payment_authorization(
-                    requirements.authorization_id.clone(),
-                    authorizations,
-                );
-            } else if !recovery.payment_outputs_started {
-                return Err(FaError::SelectionReauthorizationRequired {
-                    reason: SelectionReauthorizationReason::QuoteTotalExceedsLimit,
-                    failure: None,
-                });
-            } else {
-                recovery.snapshot.phase = FormationPhase::AwaitingPaymentReadiness;
-                recovery.snapshot.action_required =
-                    Some(FormationActionRequired::AuthorizePayments(requirements));
-                recovery.snapshot.freshness = FormationFreshness::Fresh;
-                self.publish_snapshot(recovery.snapshot.clone());
-                return Ok(());
+        let sessions = loop {
+            self.prepare_quotes(recovery, fa_id, run)
+                .await
+                .map_err(|error| attribute_seat_grant(recovery, error))?;
+            if let Some(requirements) = recovery.payment_requirements(fa_id)?
+                && !recovery.payments_authorized(&requirements)
+            {
+                // An intent spending cap that covers the checked aggregate total
+                // self-authorizes exactly once: the same durable quote-bound
+                // authorization is recorded as an explicit `authorize_payments`
+                // call would write, so recovery and abandon semantics are
+                // identical. The cap is the consumer's approval of the *initial*
+                // aggregate only, so self-authorization is gated on the durable
+                // `payment_authorization_recorded` tombstone: once any aggregate
+                // authorization was ever recorded, a replaced quote set (for
+                // example re-quoted after a verified refusal cleared a member)
+                // parks for explicit authorization even when the fresh total is
+                // still under the cap. A cap that is absent or exceeded likewise
+                // parks the formation with the aggregate action carrying both
+                // numbers.
+                let under_cap = !recovery.payment_authorization_recorded
+                    && recovery
+                        .snapshot
+                        .intent
+                        .max_total_msats
+                        .is_some_and(|cap| requirements.total_msats <= cap);
+                if under_cap {
+                    let authorizations = requirements
+                        .seats
+                        .iter()
+                        .map(|requirement| QuoteAuthorization {
+                            index: requirement.index,
+                            quote_id: requirement.quote_id,
+                        })
+                        .collect::<Vec<_>>();
+                    self.inner
+                        .store
+                        .authorize_payments(
+                            &recovery.snapshot.formation_id,
+                            &requirements.authorization_id,
+                            &authorizations,
+                        )
+                        .await?;
+                    recovery.apply_payment_authorization(
+                        requirements.authorization_id.clone(),
+                        authorizations,
+                    );
+                } else if !recovery.payment_outputs_started {
+                    return Err(FaError::SelectionReauthorizationRequired {
+                        reason: SelectionReauthorizationReason::QuoteTotalExceedsLimit,
+                        failure: None,
+                    });
+                } else {
+                    recovery.snapshot.phase = FormationPhase::AwaitingPaymentReadiness;
+                    recovery.snapshot.action_required =
+                        Some(FormationActionRequired::AuthorizePayments(requirements));
+                    recovery.snapshot.freshness = FormationFreshness::Fresh;
+                    self.publish_snapshot(recovery.snapshot.clone());
+                    return Ok(());
+                }
             }
-        }
 
-        recovery.snapshot.action_required = None;
-        recovery.snapshot.phase = FormationPhase::AcquiringSeats;
-        recovery.snapshot.freshness = FormationFreshness::Fresh;
-        self.publish_snapshot(recovery.snapshot.clone());
-        let sessions = self.acquire_seats(recovery, fa_id, run).await?;
+            recovery.snapshot.action_required = None;
+            recovery.snapshot.phase = FormationPhase::AcquiringSeats;
+            recovery.snapshot.freshness = FormationFreshness::Fresh;
+            self.publish_snapshot(recovery.snapshot.clone());
+            match self
+                .acquire_seats(recovery, fa_id, run)
+                .await
+                .map_err(|error| attribute_seat_grant(recovery, error))?
+            {
+                AcquiredSeats::Sessions(sessions) => break sessions,
+                AcquiredSeats::RequoteSeatGrants => {
+                    ensure_time_remaining(run.deadline, "quoting guardian codes again")?;
+                }
+            }
+        };
         self.run_dkg(recovery, &sessions, fa_id, run).await
     }
 
@@ -1850,6 +1879,7 @@ where
             let expected_payer = expected_payer.clone();
             let payment_federation = payment_federation.as_ref();
             let policy = quote_attempt_policy(&seat.admission);
+            let seat_grant = seat.admission.seat_grant().cloned();
             pending.push(async move {
                 let (signed_quote, _) = self
                     .request_quote_with_retry(
@@ -1861,6 +1891,7 @@ where
                         policy,
                         expected_payer.as_ref(),
                         payment_federation,
+                        seat_grant.as_ref(),
                         run,
                     )
                     .await?;
@@ -2107,6 +2138,7 @@ where
         policy: QuoteAttemptPolicy,
         expected_payer: Option<&FederationId>,
         payment_federation: Option<&OnceCell<FederationId>>,
+        seat_grant: Option<&SignedResponse<SeatGrant>>,
         run: DriverRun<'_>,
     ) -> FaResult<(
         SignedResponse<GetQuoteResponse>,
@@ -2134,6 +2166,7 @@ where
                     policy,
                     expected_payer,
                     payment_federation,
+                    seat_grant,
                     run,
                 )
                 .await
@@ -2169,7 +2202,7 @@ where
         recovery: &mut ActiveFormationRecovery,
         fa_id: FaId,
         run: DriverRun<'_>,
-    ) -> FaResult<Vec<SeatSession<MgClient<F::Client>>>> {
+    ) -> FaResult<AcquiredSeats<SeatSession<MgClient<F::Client>>>> {
         let formation_id = recovery.snapshot.formation_id.clone();
         let formation_id = &formation_id;
         let intent = recovery.snapshot.intent.clone();
@@ -2711,6 +2744,7 @@ where
         // Free and already durable presentations move no wallet value and do
         // not consume change needed by a sibling, so they retain parallel
         // transport progress after every new payment is safely checkpointed.
+        let mut refused_seat_grants = Vec::new();
         let mut pending = FuturesUnordered::new();
         for presentation in presentations {
             pending.push(self.complete_pending_seat_work(
@@ -2738,6 +2772,21 @@ where
             };
             let acceptance = match creation {
                 SeatCreation::Accepted(acceptance) => acceptance,
+                SeatCreation::Refused(_)
+                    if recovery.seats[position].admission.seat_grant().is_some() =>
+                {
+                    // The MG's offer changed between quote and presentation.
+                    // The grant still holds, so quote it again rather than
+                    // give up the seat (SPEC-seat-grant).
+                    let seat = &recovery.seats[position];
+                    let refused = seat.signed_quote.clone().ok_or_else(|| {
+                        FaError::StorageInvariant(format!(
+                            "refused FA seat row {position} has no quote"
+                        ))
+                    })?;
+                    refused_seat_grants.push((seat.progress.index, refused));
+                    continue;
+                }
                 SeatCreation::Refused(refund) => {
                     terminal_quotes.push((position, refund.release_proof));
                     first_terminal_outcome
@@ -2769,6 +2818,14 @@ where
         if let Some(error) = first_barrier_error {
             return Err(error);
         }
+        if !refused_seat_grants.is_empty() {
+            self.inner
+                .store
+                .clear_refused_seat_grant_quotes(formation_id, &refused_seat_grants)
+                .await?;
+            *recovery = self.active_recovery(fa_id).await?;
+            return Ok(AcquiredSeats::RequoteSeatGrants);
+        }
         if first_terminal_outcome.as_ref().is_some_and(|outcome| {
             outcome.requires_pre_output_reauthorization(recovery.payment_outputs_started)
         }) {
@@ -2799,7 +2856,8 @@ where
                     FaError::StorageInvariant(format!("missing live session for seat {position}"))
                 })
             })
-            .collect()
+            .collect::<FaResult<_>>()
+            .map(AcquiredSeats::Sessions)
     }
 
     async fn refresh_unstarted_payments(
@@ -2894,6 +2952,9 @@ where
                         policy,
                         expected_payer.as_ref(),
                         payment_federation,
+                        // Only a paid quote is refreshed, and a guardian
+                        // code's quote is free.
+                        None,
                         run,
                     )
                     .await?;
@@ -3432,6 +3493,7 @@ where
         policy: QuoteAttemptPolicy,
         expected_payer: Option<&FederationId>,
         payment_federation: Option<&OnceCell<FederationId>>,
+        seat_grant: Option<&SignedResponse<SeatGrant>>,
         run: DriverRun<'_>,
     ) -> FaResult<(
         SignedResponse<GetQuoteResponse>,
@@ -3448,11 +3510,104 @@ where
                 )
             })
             .await?;
+        let quote_request = if let Some(seat_grant) = seat_grant {
+            // A guardian code gives its seat away whatever the MG advertises:
+            // only the release line binds it
+            // ([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)).
+            if !crate::seat_grants::release_matches(
+                &availability.fedimintd_version,
+                &intent.fedimintd_versions,
+                &intent.fedimintd_dkg_version,
+            ) {
+                return Err(client
+                    .failure(MgOperation::GetAvailability, MgCause::UnsupportedVersion)
+                    .into());
+            }
+            crate::seat_grants::seat_grant_quote_request(
+                fa_id,
+                availability.fedimintd_version,
+                intent.federation_size,
+                seat_grant.clone(),
+            )
+        } else {
+            self.selected_quote_request(
+                index,
+                &availability,
+                intent,
+                fa_id,
+                policy,
+                expected_payer,
+                payment_federation,
+                client,
+                run,
+            )
+            .await?
+        };
+        let result = async {
+            let signed_quote = client
+                .call(run, MgOperation::GetQuote, |client| async {
+                    crate::mg::fold_transport(
+                        self.inner
+                            .ports
+                            .mg_connector
+                            .get_quote(client, quote_request.clone())
+                            .await,
+                    )
+                })
+                .await?;
+            let quote = self
+                .verify_quote(index, &signed_quote, locator, intent, fa_id, expected_payer)
+                .map_err(|_| client.failure(MgOperation::GetQuote, MgCause::InvalidResponse))?;
+            if quote.terms.request != quote_request {
+                return Err(client
+                    .failure(MgOperation::GetQuote, MgCause::InvalidResponse)
+                    .into());
+            }
+            Ok((signed_quote, quote))
+        }
+        .await;
+        result.map_err(|error| match error {
+            FaError::Mg(failure)
+                if policy.allows_selection_reauthorization()
+                    && matches!(
+                        failure.cause,
+                        MgCause::CapacityExhausted
+                            | MgCause::PlanNotOffered
+                            | MgCause::PaymentFederationNotAccepted
+                            | MgCause::UnsupportedVersion
+                            | MgCause::UnsupportedFederationSize
+                            | MgCause::InvalidResponse
+                    ) =>
+            {
+                FaError::SelectionReauthorizationRequired {
+                    reason: SelectionReauthorizationReason::SelectedMgUnavailable,
+                    failure: Some(failure),
+                }
+            }
+            error => error,
+        })
+    }
+
+    /// The quote request for a selected seat: the plan and payment its live
+    /// availability calls for.
+    #[allow(clippy::too_many_arguments)]
+    async fn selected_quote_request(
+        &self,
+        index: usize,
+        availability: &GetAvailabilityResponse,
+        intent: &ResolvedFormationIntent,
+        fa_id: FaId,
+        policy: QuoteAttemptPolicy,
+        expected_payer: Option<&FederationId>,
+        payment_federation: Option<&OnceCell<FederationId>>,
+        client: &MgClient<F::Client>,
+        run: DriverRun<'_>,
+    ) -> FaResult<GetQuoteRequest> {
         // One shared predicate with the selection walk's live probe
         // (`selection::match_requested_availability`), so a candidate the
         // probing preview seats is exactly a candidate this gate accepts.
         let matched = match crate::selection::match_requested_availability(
-            &availability,
+            availability,
             intent.federation_size,
             &intent.fedimintd_versions,
             &intent.fedimintd_dkg_version,
@@ -3535,7 +3690,7 @@ where
             ),
             None => None,
         };
-        let quote_request = GetQuoteRequest {
+        Ok(GetQuoteRequest {
             fa_id,
             fedimintd_version,
             federation_size: intent.federation_size,
@@ -3543,49 +3698,6 @@ where
             payment_federation_id,
             refund_issuance,
             seat_grant: None,
-        };
-        let result = async {
-            let signed_quote = client
-                .call(run, MgOperation::GetQuote, |client| async {
-                    crate::mg::fold_transport(
-                        self.inner
-                            .ports
-                            .mg_connector
-                            .get_quote(client, quote_request.clone())
-                            .await,
-                    )
-                })
-                .await?;
-            let quote = self
-                .verify_quote(index, &signed_quote, locator, intent, fa_id, expected_payer)
-                .map_err(|_| client.failure(MgOperation::GetQuote, MgCause::InvalidResponse))?;
-            if quote.terms.request != quote_request {
-                return Err(client
-                    .failure(MgOperation::GetQuote, MgCause::InvalidResponse)
-                    .into());
-            }
-            Ok((signed_quote, quote))
-        }
-        .await;
-        result.map_err(|error| match error {
-            FaError::Mg(failure)
-                if policy.allows_selection_reauthorization()
-                    && matches!(
-                        failure.cause,
-                        MgCause::CapacityExhausted
-                            | MgCause::PlanNotOffered
-                            | MgCause::PaymentFederationNotAccepted
-                            | MgCause::UnsupportedVersion
-                            | MgCause::UnsupportedFederationSize
-                            | MgCause::InvalidResponse
-                    ) =>
-            {
-                FaError::SelectionReauthorizationRequired {
-                    reason: SelectionReauthorizationReason::SelectedMgUnavailable,
-                    failure: Some(failure),
-                }
-            }
-            error => error,
         })
     }
 
@@ -4440,6 +4552,14 @@ where
                     ))
                 })?;
 
+            // A guardian code's MG named its identity only through its trust
+            // material. The seat-binding directory and every later check of
+            // the formed federation match seats to MGs by that identity, so
+            // the MG's attestation must name it again.
+            let claimed_mg_id = recovery.seats[position]
+                .admission
+                .seat_grant()
+                .map(|_| recovery.seats[position].admission.mg_id());
             pending.push(async move {
                 let response = self
                     .get_peer_attestation_with_retry(formation_id, session, fa_id, run)
@@ -4449,6 +4569,9 @@ where
                     .attestation
                     .guardian_fee_account
                     != expected_guardian_fee_account
+                    || claimed_mg_id.is_some_and(|mg_id| {
+                        response.mg_peer_attestation.attestation.mg_pubkey.0 != mg_id.to_string()
+                    })
                 {
                     return Err(session
                         .client
@@ -5156,6 +5279,25 @@ pub(crate) fn now_secs() -> FaResult<u64> {
         return Ok(now);
     }
     Ok(fedimint_core::time::duration_since_epoch().as_secs())
+}
+
+/// Name the guardian code behind an MG failure of a code-based formation's
+/// seat, so the consumer learns what the FA can do about it.
+fn attribute_seat_grant(recovery: &ActiveFormationRecovery, error: FaError) -> FaError {
+    let FaError::Mg(failure) = &error else {
+        return error;
+    };
+    let Some(seat) = recovery.seats.iter().find(|seat| {
+        seat.admission.seat_grant().is_some() && seat.progress.locator.service_pubkey == failure.mg
+    }) else {
+        return error;
+    };
+    FaError::SeatGrants {
+        failures: vec![crate::SeatGrantFailure {
+            index: seat.progress.index,
+            error: crate::SeatGrantError::from_mg_failure(failure),
+        }],
+    }
 }
 
 fn validate_live_admissions(
