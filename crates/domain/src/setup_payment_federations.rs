@@ -483,6 +483,14 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walletv2_legacy_vote_delay: Option<bool>,
 
+    /// Kill switch: seats' fedimintd read one p2p message from a peer at a
+    /// time on consensus connections, as before concurrent reads
+    /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
+    /// Optional on the wire: absent means off. A change reaches every running
+    /// seat without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_sequential_frame_reads: Option<bool>,
+
     /// Whether MGs refuse to start new ecash payouts, so Fedi can switch the
     /// payout method off without a release. Optional on the wire: absent or
     /// `false` means ecash payouts are on. Lightning payouts, and the status
@@ -537,6 +545,7 @@ pub struct AdmittedFeaturePolicy {
     aleph_idle_round_delay_ms: Option<u64>,
     iroh_legacy_timeouts: bool,
     walletv2_legacy_vote_delay: bool,
+    p2p_sequential_frame_reads: bool,
     ecash_payouts_disabled: bool,
     min_mg_version: Option<MgVersion>,
     recommended_min_mg_version: Option<MgVersion>,
@@ -787,6 +796,7 @@ impl FeaturePolicy {
             aleph_idle_round_delay_ms,
             iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(false),
             walletv2_legacy_vote_delay: content.walletv2_legacy_vote_delay.unwrap_or(false),
+            p2p_sequential_frame_reads: content.p2p_sequential_frame_reads.unwrap_or(false),
             ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
             min_mg_version: content.min_mg_version,
             recommended_min_mg_version: content.recommended_min_mg_version,
@@ -908,6 +918,13 @@ impl AdmittedFeaturePolicy {
     #[must_use]
     pub fn walletv2_legacy_vote_delay(&self) -> bool {
         self.walletv2_legacy_vote_delay
+    }
+
+    /// Return whether seats read one p2p message from a peer at a time on
+    /// consensus connections; off when the event omits the flag.
+    #[must_use]
+    pub fn p2p_sequential_frame_reads(&self) -> bool {
+        self.p2p_sequential_frame_reads
     }
 
     /// Whether MGs refuse to start new ecash payouts; `false` when the event

@@ -45,6 +45,7 @@ fn content(invites: &[&str]) -> String {
             aleph_idle_round_delay_ms: None,
             iroh_legacy_timeouts: None,
             walletv2_legacy_vote_delay: None,
+            p2p_sequential_frame_reads: None,
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
