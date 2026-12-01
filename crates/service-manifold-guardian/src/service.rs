@@ -4,17 +4,18 @@ use fedi_iroh_rpc::service;
 
 use crate::status::{GetFedimintStatsRequest, GetFedimintStatsResponse};
 use crate::{
-    CreateSeatRequest, CreateSeatResponse, DecommissionSeatRequest, DecommissionSeatResponse,
-    GUARDIAN_TRANSFER_V2_API_VERSION, GetAvailabilityRequest, GetAvailabilityResponse,
-    GetDkgCodeRequest, GetDkgCodeResponse, GetInviteCodeRequest, GetInviteCodeResponse,
-    GetMgTrustMaterialRequest, GetMgTrustMaterialResponse, GetPeerAttestationRequest,
-    GetPeerAttestationResponse, GetQuoteRequest, GetQuoteResponse, GetStatusRequest,
-    GetStatusResponse, GetVersionRequest, GetVersionResponse, ManifoldGuardianError, MgApiVersion,
-    ProposeFormationMetaRequest, ProposeFormationMetaResponse, PullSeatRequest, PullSeatResponse,
-    RegisterGatewayRequest, RegisterGatewayResponse, RemoveSeatRequest, RemoveSeatResponse,
-    ReplaceSeatBindingRequest, ReplaceSeatBindingResponse, RestartDkgRequest, RestartDkgResponse,
-    SetMetaFieldRequest, SetMetaFieldResponse, SignedRequest, SignedResponse, StartDkgRequest,
-    StartDkgResponse, TransferSeatCall, TransferSeatResponse,
+    CODE_SEAT_TRANSFER_API_VERSION, CreateSeatRequest, CreateSeatResponse, DecommissionSeatRequest,
+    DecommissionSeatResponse, GUARDIAN_TRANSFER_V2_API_VERSION, GetAvailabilityRequest,
+    GetAvailabilityResponse, GetDkgCodeRequest, GetDkgCodeResponse, GetInviteCodeRequest,
+    GetInviteCodeResponse, GetMgTrustMaterialRequest, GetMgTrustMaterialResponse,
+    GetPeerAttestationRequest, GetPeerAttestationResponse, GetQuoteRequest, GetQuoteResponse,
+    GetStatusRequest, GetStatusResponse, GetVersionRequest, GetVersionResponse,
+    ManifoldGuardianError, MgApiVersion, ProposeFormationMetaRequest, ProposeFormationMetaResponse,
+    PullSeatRequest, PullSeatResponse, RegisterGatewayRequest, RegisterGatewayResponse,
+    RemoveSeatRequest, RemoveSeatResponse, ReplaceSeatBindingRequest, ReplaceSeatBindingResponse,
+    RestartDkgRequest, RestartDkgResponse, SetMetaFieldRequest, SetMetaFieldResponse,
+    SignedRequest, SignedResponse, StartDkgRequest, StartDkgResponse, TransferSeatCall,
+    TransferSeatResponse,
 };
 
 /// Result type for Manifold Guardian protocol calls.
@@ -166,8 +167,11 @@ pub trait ManifoldGuardianService {
     ) -> FmResult<PullSeatResponse>;
 
     /// Stop this MG's seat named by the grant and hand its guardian over to
-    /// the grant's destination, which signs this call.
-    #[added_in(GUARDIAN_TRANSFER_V2_API_VERSION)]
+    /// the grant's destination, which signs this call. A seat that came from
+    /// a SeatGrant needs no destination admission proof from
+    /// [`CODE_SEAT_TRANSFER_API_VERSION`]; earlier MGs required one for every
+    /// seat.
+    #[added_in(CODE_SEAT_TRANSFER_API_VERSION)]
     async fn transfer_seat(&self, request: TransferSeatCall) -> FmResult<TransferSeatResponse>;
 
     /// Vote to replace one moved peer's directory entry and fee recipient.

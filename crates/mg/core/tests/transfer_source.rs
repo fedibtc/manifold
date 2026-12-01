@@ -249,7 +249,7 @@ async fn restored_retirement_fences_survive_restart_and_keep_the_formed_row() {
 }
 
 async fn source(spawner: Arc<FakeSeatProcessSpawner>) -> Source {
-    source_with(Duration::from_millis(10), |_| spawner).await
+    source_with(Duration::from_millis(10), false, |_| spawner).await
 }
 
 async fn running_source() -> Source {
@@ -258,7 +258,15 @@ async fn running_source() -> Source {
 
 /// A source whose every child is the formed guardian serving consensus.
 async fn running_source_with_backoff(backoff: Duration) -> Source {
-    source_with(backoff, |invite| {
+    source_with(backoff, false, |invite| {
+        Arc::new(FakeSeatProcessSpawner::configured(invite))
+    })
+    .await
+}
+
+/// A running source whose seat was created from one of its SeatGrants.
+async fn running_granted_source() -> Source {
+    source_with(Duration::from_millis(10), true, |invite| {
         Arc::new(FakeSeatProcessSpawner::configured(invite))
     })
     .await
@@ -266,6 +274,7 @@ async fn running_source_with_backoff(backoff: Duration) -> Source {
 
 async fn source_with(
     respawn_backoff: Duration,
+    from_seat_grant: bool,
     spawner: impl FnOnce(&str) -> Arc<FakeSeatProcessSpawner>,
 ) -> Source {
     let root = TempDir::new().unwrap();
@@ -283,6 +292,20 @@ async fn source_with(
     let destination =
         secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, &[62; 32]).unwrap();
     let seat_id = SeatId::from(QuoteId([150; 32]));
+    let seat_grant = if from_seat_grant {
+        Some(crate::db::NewSeatGrant {
+            installation: db.seat_grant_installation().await.unwrap(),
+            redemption: crate::facts::SeatGrantRedemption {
+                grant_nonce:
+                    fedi_decentralized_service_manifold_guardian::SeatGrantNonce::from_bytes(
+                        [153; 32],
+                    ),
+                label: None,
+            },
+        })
+    } else {
+        None
+    };
     let facts = crate::test_support::insert_test_seat(
         &db,
         NewSeat {
@@ -291,7 +314,7 @@ async fn source_with(
             plan: Plan::InfiniteBestEffort { price_msats: 0 },
             federation_size: FederationSize(1),
             payment: None,
-            seat_grant: None,
+            seat_grant,
         },
     )
     .await;
@@ -414,6 +437,11 @@ async fn saturated_replacement_admission_leaves_other_rpcs_available() {
     })
     .await
     .expect("excess admissions fail fast and unrelated RPC completes");
+    // The admitted calls read the seat's origin before they verify.
+    eventually("the admitted calls reach verification", || {
+        source.verification.calls.load(Ordering::SeqCst) == 4
+    })
+    .await;
     assert_eq!(source.verification.calls.load(Ordering::SeqCst), 4);
     assert!(source.outgoing().await.is_none());
     requests.abort_all();
@@ -463,6 +491,93 @@ async fn replacement_admission_fences_stop_and_every_package_release() {
     source.verification.accepted.store(true, Ordering::SeqCst);
     assert!(rpc.transfer_seat(request()).await.is_ok());
     source.fleet.shutdown().await;
+}
+
+/// A seat that came from a SeatGrant admits the destination the FA's grant
+/// names without a PeerBadge: a destination without a badge sends no proof,
+/// and the source asks no verifier, before the stop and on every release.
+/// The same proofless call to a seat sold through verified selection is
+/// refused before anything stops.
+#[tokio::test]
+async fn a_seat_from_a_seat_grant_admits_a_destination_without_a_badge() {
+    use fedi_decentralized_service_manifold_guardian::{
+        ManifoldGuardianError, ManifoldGuardianService,
+    };
+    let rpc_for = |source: &Source| {
+        crate::service::ManifoldGuardianRpc::new(
+            source.fleet.clone(),
+            tokio::sync::watch::channel(None).1,
+            tokio::sync::watch::channel(None).1,
+        )
+    };
+
+    let verified = running_source().await;
+    verified
+        .verification
+        .accepted
+        .store(false, Ordering::SeqCst);
+    let child = verified.child().await;
+    eventually("the guardian is configured", || {
+        verified.seat.child_configured_for_test()
+    })
+    .await;
+    assert!(matches!(
+        rpc_for(&verified)
+            .transfer_seat(crate::test_support::proofless_transfer_call(
+                &verified.pull(),
+                &verified.destination,
+            ))
+            .await,
+        Err(ManifoldGuardianError::Unauthorized)
+    ));
+    assert_eq!(verified.outgoing().await, None);
+    assert!(child.state().shutdown_after_current_session.is_empty());
+    verified.fleet.shutdown().await;
+
+    let granted = running_granted_source().await;
+    // No badge of any destination verifies here; the seat's grant is what
+    // admits it.
+    granted.verification.accepted.store(false, Ordering::SeqCst);
+    let rpc = rpc_for(&granted);
+    let request =
+        || crate::test_support::proofless_transfer_call(&granted.pull(), &granted.destination);
+    let child = granted.child().await;
+    eventually("the guardian is configured", || {
+        granted.seat.child_configured_for_test()
+    })
+    .await;
+    assert!(matches!(
+        rpc.transfer_seat(request()).await,
+        Err(ManifoldGuardianError::AwaitingSessionEnd)
+    ));
+    assert_eq!(child.state().shutdown_after_current_session.len(), 1);
+    child.stop_at_session_boundary();
+    granted.wait_for_stopped().await;
+    let released = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match rpc.transfer_seat(request()).await {
+                Err(ManifoldGuardianError::AwaitingBackup) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                response => return response,
+            }
+        }
+    })
+    .await
+    .expect("the relays confirm the stopped seat");
+    assert!(released.is_ok(), "the stopped guardian is released");
+    // The grant still binds the release to the destination it names.
+    let other = secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, &[64; 32]).unwrap();
+    assert!(matches!(
+        rpc.transfer_seat(crate::test_support::proofless_transfer_call(
+            &pull_as(granted.signed(), &other),
+            &other,
+        ))
+        .await,
+        Err(ManifoldGuardianError::SeatTransferGrantMismatch)
+    ));
+    assert_eq!(granted.verification.calls.load(Ordering::SeqCst), 0);
+    granted.fleet.shutdown().await;
 }
 
 /// Without a policy that enables transfer, a running source with no stored

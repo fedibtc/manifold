@@ -51,7 +51,10 @@ covers every current verb, including the guardian transfer whose
 `TransferSeat` carries the destination's admission proof. Releases before
 it changed verb shapes without a version, so an MG from before `GetVersion`
 promises no current shape. A change to a verb's wire shape or a new verb
-takes the next version. The answer is a
+takes the next version. Version 2 added `GetFedimintStats`. Version 3 lets
+`TransferSeat` leave out the admission proof, which a source seat that came
+from a SeatGrant does not need, so an MG without a badge can take such a
+seat ([SPEC-guardian-transfer](./SPEC-guardian-transfer.md)). The answer is a
 constant of the build and reads no state; it describes the build, not
 whether the policy lets the MG start a transfer. A reader ignores fields it
 does not know. An MG from before `GetVersion` answers with the RPC layer's

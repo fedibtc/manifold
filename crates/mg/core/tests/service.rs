@@ -316,8 +316,9 @@ async fn start_dkg_rejects_off_origin_callback_when_gateway_is_configured() {
 }
 
 /// `GetVersion` names this build and an API version with the guardian
-/// transfer whose `TransferSeat` carries the destination's admission proof,
-/// whatever the policy says about starting transfers.
+/// transfer whose `TransferSeat` carries the destination's admission proof
+/// or, for a seat from a SeatGrant, none, whatever the policy says about
+/// starting transfers.
 #[tokio::test]
 async fn get_version_names_this_release_and_its_api_version() {
     let temp = TempDir::new().unwrap();
@@ -326,7 +327,11 @@ async fn get_version_names_this_release_and_its_api_version() {
     assert_eq!(version.mg_version.to_string(), env!("CARGO_PKG_VERSION"));
     assert_eq!(
         version.api_version,
-        fedi_decentralized_service_manifold_guardian::MgApiVersion(2)
+        fedi_decentralized_service_manifold_guardian::MgApiVersion(3)
+    );
+    assert!(
+        version
+            .supports(fedi_decentralized_service_manifold_guardian::CODE_SEAT_TRANSFER_API_VERSION)
     );
     assert!(
         version.supports(
@@ -861,6 +866,81 @@ async fn a_seat_grant_redeems_a_free_seat_past_price_sizes_and_readiness() {
             .await
             .unwrap_err(),
         ManifoldGuardianError::SeatGrantUnusable
+    );
+    rpc.fleet.shutdown().await;
+}
+
+/// SPEC-guardian-transfer: a guardian can move onto a seat that the FA took
+/// with a guardian code. The free grant seat takes the pull like a bought
+/// one and keeps its grant, so the moved guardian is a code seat here too,
+/// and the code it came from stays used.
+#[tokio::test]
+async fn a_seat_from_a_seat_grant_takes_a_transferred_guardian() {
+    use fedi_decentralized_service_manifold_guardian::PullSeatRequest;
+    let temp = TempDir::new().unwrap();
+    let rpc = rpc(&temp).await;
+    let fa_key = Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng());
+    let fa_id = FaId(fa_key.x_only_public_key().0);
+    let grant = issued_grant(&rpc, "Replacement").await;
+    let quote = rpc
+        .get_quote(grant_quote_request(fa_id, 4, &grant))
+        .await
+        .unwrap();
+    let CreateSeatOutcome::Accepted { seat_id, .. } =
+        create_seat_from(&rpc, &fa_key, quote).await.unwrap()
+    else {
+        panic!("a grant quote is refused")
+    };
+    let transfer = SeatTransferGrant {
+        ts: now(),
+        fa_id,
+        federation_id: fedi_decentralized_service_manifold_guardian::FederationId("test".into()),
+        source: fedi_decentralized_service_manifold_guardian::Locator::new(
+            fedi_iroh_rpc::iroh::EndpointAddr::new(
+                fedi_iroh_rpc::iroh::SecretKey::from_bytes(&[72; 32]).public(),
+            ),
+            Keypair::new(secp256k1::SECP256K1, &mut rand::thread_rng())
+                .x_only_public_key()
+                .0,
+        ),
+        source_seat_id: SeatId::from(fedi_decentralized_service_manifold_guardian::QuoteId(
+            [73; 32],
+        )),
+        destination_service_pubkey: rpc.fleet.identity().derive_service_pubkey(),
+        destination_seat_id: seat_id.clone(),
+    };
+    let pull = PullSeatRequest {
+        ts: now(),
+        fa_id,
+        seat_id: seat_id.clone(),
+        grant: SignedRequest::create(&transfer, &fa_key).unwrap(),
+        completion_callback: None,
+    };
+    rpc.pull_seat(SignedRequest::create(&pull, &fa_key).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        rpc.fleet
+            .db()
+            .incoming_transfer(&seat_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "the grant seat stores the move"
+    );
+    assert_eq!(
+        rpc.fleet
+            .db()
+            .seat_grant_redemption(&seat_id)
+            .await
+            .unwrap()
+            .map(|redemption| redemption.grant_nonce),
+        Some(grant_nonce(&rpc, &grant)),
+        "the seat still came from the code"
+    );
+    assert_eq!(
+        grant_state(&rpc, &grant).await,
+        crate::fleet::IssuedSeatGrantStatus::Used { seat_id }
     );
     rpc.fleet.shutdown().await;
 }

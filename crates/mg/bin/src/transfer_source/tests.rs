@@ -7,7 +7,7 @@ use mg_core::identity::RootMnemonic;
 use std::sync::Arc;
 
 #[tokio::test]
-async fn unbound_or_unenrolled_destination_fails_locally_without_dialing() {
+async fn unbound_destination_fails_locally_and_unenrolled_one_dials_without_a_proof() {
     let endpoint = iroh::Endpoint::bind(iroh::endpoint::presets::N0DisableRelay)
         .await
         .unwrap();
@@ -62,11 +62,14 @@ async fn unbound_or_unenrolled_destination_fails_locally_without_dialing() {
         )),
         db,
     ));
+    // Without a badge there is no proof to make, and that is no local
+    // failure: a source seat that came from a SeatGrant admits the call, so
+    // the adapter dials, and the unroutable source stalls it.
     assert!(
-        tokio::time::timeout(Duration::from_secs(1), adapter.transfer(&source, request),)
+        tokio::time::timeout(Duration::from_secs(1), adapter.transfer(&source, request))
             .await
-            .unwrap()
-            .is_err()
+            .is_err(),
+        "an unenrolled destination dials the source"
     );
     endpoint.close().await;
 }

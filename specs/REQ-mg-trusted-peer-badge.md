@@ -7,8 +7,9 @@ Source: Fedi product requirement, required for MVP.
 Each MG does not yet verify the other guardians' badges before a
 Fedi-verified DKG; FA selection is currently the only enforcement point.
 Doing it in MG needs MG-signed DKG codes bound to MG identities, because the
-setup codes the FA relays today are unsigned. The code-based exceptions below
-are not implemented yet
+setup codes the FA relays today are unsigned. Of the code-based exceptions below, the old
+MG's admission of a replacement destination without a badge is implemented;
+no FA forms or replaces from codes yet
 ([REQ-bring-your-own-guardians](./REQ-bring-your-own-guardians.md)).
 
 ## Requirement
@@ -26,8 +27,8 @@ destination.
 Code-based federations
 ([REQ-bring-your-own-guardians](./REQ-bring-your-own-guardians.md)) are the
 exception. Their seats come from operator-issued grants, not from badges, so
-no badge is required to form them, and the old MG admits a replacement
-destination that the FA supplies through a grant. An MG without a badge
+no badge is required to form them, and the old MG admits, without a badge,
+the replacement destination the FA names for a seat that came from a grant. An MG without a badge
 reports telemetry to a separate collector that admits it without a badge
 ([ARCH-cloud-mg-telemetry](./ARCH-cloud-mg-telemetry.md)).
 

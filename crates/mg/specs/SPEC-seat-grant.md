@@ -5,9 +5,11 @@
 The wire format and the MG side apply: the MG issues, lists and revokes
 grants over its admin socket
 ([SPEC-admin-socket](./SPEC-admin-socket.md#operations)) and redeems them at
-`GetQuote` and `CreateSeat`. The MG dashboard's Guardian codes page drives
-those verbs where badgeless setup is on, so not in production yet. `fa-client`
-previews grants and forms a federation from them
+`GetQuote` and `CreateSeat`, also for a transfer destination. As a transfer
+source it admits the destination of a seat from a grant without a badge. The
+MG dashboard's Guardian codes page drives those verbs where badgeless setup
+is on, so not in production yet. `fa-client` previews grants and forms a
+federation from them
 ([ARCH-fa-client](../../fa-client/specs/ARCH-fa-client.md#formation-from-seatgrants));
 the Fedi app does not use it yet.
 
@@ -122,6 +124,12 @@ whether the operator revoked it, another FA redeemed it first, or the MG was
 restored. Either way the FA does the same thing: it asks the operator for a new
 code. The operator sees each grant's state in its own list. The seat records
 that it came from a grant, and its label, in its backup.
+
+A seat from a grant can also be the destination of a guardian transfer in a
+code-based federation, quoted and created the same way. A guardian on a seat
+that came from a grant moves to the destination its FA names without a
+PeerBadge check, because the operator delegated later replacements with the
+code ([SPEC-guardian-transfer](./SPEC-guardian-transfer.md#contract)).
 
 An FA previews every code before it creates any seat, and creates seats only
 once the set of codes is final, because each seat is bound to its federation

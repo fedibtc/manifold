@@ -139,6 +139,6 @@ pub use types::{
     WELCOME_MESSAGE_META_FIELD_KEY, WindowedFigure,
 };
 pub use version::{
-    FEDIMINT_STATS_API_VERSION, GUARDIAN_TRANSFER_V2_API_VERSION, GetVersionRequest,
-    GetVersionResponse, MG_API_VERSION, MgApiVersion,
+    CODE_SEAT_TRANSFER_API_VERSION, FEDIMINT_STATS_API_VERSION, GUARDIAN_TRANSFER_V2_API_VERSION,
+    GetVersionRequest, GetVersionResponse, MG_API_VERSION, MgApiVersion,
 };

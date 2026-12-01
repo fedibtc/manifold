@@ -102,7 +102,7 @@ fn cbor<T: serde::Serialize>(value: &T) -> Vec<u8> {
 #[test]
 fn cbor_preserves_exact_signed_bytes_and_binary_fields() {
     let signed = request();
-    let call = TransferSeatCall::new(signed.clone(), proof(&signed));
+    let call = TransferSeatCall::new(signed.clone(), Some(proof(&signed)));
     let new_bytes = cbor(&call);
     let decoded: TransferSeatCall = ciborium::from_reader(&new_bytes[..]).unwrap();
     assert_eq!(decoded.request.payload, signed.payload);
@@ -141,7 +141,7 @@ fn cbor_preserves_exact_signed_bytes_and_binary_fields() {
 fn proof_binds_exact_request_and_envelope_and_never_repairs_service_auth() {
     let signed = request();
     let proof = proof(&signed);
-    TransferSeatCall::new(signed.clone(), proof.clone())
+    TransferSeatCall::new(signed.clone(), Some(proof.clone()))
         .verify(Timestamp(1_000))
         .unwrap()
         .1
@@ -152,7 +152,7 @@ fn proof_binds_exact_request_and_envelope_and_never_repairs_service_auth() {
     payload.ts = Timestamp(1_001);
     changed = MgSignedRequest::create(&payload, &key(2)).unwrap();
     assert!(
-        TransferSeatCall::new(changed, proof.clone())
+        TransferSeatCall::new(changed, Some(proof.clone()))
             .verify(Timestamp(1_001))
             .unwrap()
             .1
@@ -167,7 +167,7 @@ fn proof_binds_exact_request_and_envelope_and_never_repairs_service_auth() {
         .subject_pubkey
         .0 = key(9).x_only_public_key().0.to_string().parse().unwrap();
     assert!(
-        TransferSeatCall::new(signed.clone(), modified)
+        TransferSeatCall::new(signed.clone(), Some(modified))
             .verify(Timestamp(1_000))
             .unwrap()
             .1
@@ -188,7 +188,7 @@ fn proof_binds_exact_request_and_envelope_and_never_repairs_service_auth() {
         ),
     );
     assert!(
-        TransferSeatCall::new(signed.clone(), oversized)
+        TransferSeatCall::new(signed.clone(), Some(oversized))
             .verify(Timestamp(1_000))
             .unwrap()
             .1
@@ -198,7 +198,7 @@ fn proof_binds_exact_request_and_envelope_and_never_repairs_service_auth() {
     let mut modified = proof.clone();
     modified.version = 2;
     assert!(
-        TransferSeatCall::new(signed.clone(), modified)
+        TransferSeatCall::new(signed.clone(), Some(modified))
             .verify(Timestamp(1_000))
             .unwrap()
             .1
@@ -206,23 +206,23 @@ fn proof_binds_exact_request_and_envelope_and_never_repairs_service_auth() {
             .is_err()
     );
     assert!(
-        TransferSeatCall::new(signed.clone(), proof.clone())
+        TransferSeatCall::new(signed.clone(), Some(proof.clone()))
             .verify(Timestamp(4_601))
             .is_err()
     );
     let mut invalid = signed.clone();
     invalid.manager_signature = ManagerSignature(SECP256K1.sign_schnorr(&[0; 32], &key(2)));
     assert!(
-        TransferSeatCall::new(invalid, proof)
+        TransferSeatCall::new(invalid, Some(proof))
             .verify(Timestamp(1_000))
             .is_err()
     );
 }
 
 #[test]
-fn duplicate_fields_and_missing_or_null_proof_reject() {
+fn duplicate_fields_reject_and_missing_or_null_proof_decode_as_none() {
     let signed = request();
-    let call = TransferSeatCall::new(signed.clone(), proof(&signed));
+    let call = TransferSeatCall::new(signed.clone(), Some(proof(&signed)));
     let value: ciborium::Value = ciborium::from_reader(&cbor(&call)[..]).unwrap();
     for name in ["request", "destination_proof"] {
         let mut fields = value.as_map().unwrap().clone();
@@ -243,16 +243,60 @@ fn duplicate_fields_and_missing_or_null_proof_reject() {
         .find(|(k, _)| k.as_text() == Some("destination_proof"))
         .unwrap()
         .1 = ciborium::Value::Null;
+    let mut missing = fields.clone();
+    missing.retain(|(key, _)| key.as_text() != Some("destination_proof"));
+    for fields in [fields, missing] {
+        let decoded: TransferSeatCall =
+            ciborium::from_reader(&cbor(&ciborium::Value::Map(fields))[..]).unwrap();
+        assert!(decoded.destination_proof.is_none());
+        // The service signature still authenticates the request, but there is
+        // no subject approval for a badge-checking source to accept.
+        assert!(
+            decoded
+                .verify(Timestamp(1_000))
+                .unwrap()
+                .1
+                .verify_subject()
+                .is_err()
+        );
+    }
+}
+
+/// The call as releases before `CODE_SEAT_TRANSFER_API_VERSION` decode it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RequiredProofTransferSeatCall {
+    request: MgSignedRequest<TransferSeatRequest>,
+    destination_proof: DestinationAdmissionProof,
+}
+
+/// A call with a proof keeps the earlier wire shape byte for byte, so a
+/// badged destination still pulls from an earlier source; a call without
+/// one is left out of that shape, and an earlier source refuses it.
+#[test]
+fn proof_carrying_calls_keep_the_required_proof_wire_shape() {
+    let signed = request();
+    let proof = proof(&signed);
+    let call = TransferSeatCall::new(signed.clone(), Some(proof.clone()));
+    let old = RequiredProofTransferSeatCall {
+        request: signed.clone(),
+        destination_proof: proof,
+    };
+    assert_eq!(cbor(&call), cbor(&old));
+    let decoded: RequiredProofTransferSeatCall = ciborium::from_reader(&cbor(&call)[..]).unwrap();
+    assert_eq!(decoded.request.payload, signed.payload);
+
+    let proofless = TransferSeatCall::new(signed, None);
+    let value: ciborium::Value = ciborium::from_reader(&cbor(&proofless)[..]).unwrap();
     assert!(
-        ciborium::from_reader::<TransferSeatCall, _>(
-            &cbor(&ciborium::Value::Map(fields.clone()))[..]
-        )
-        .is_err()
+        value
+            .as_map()
+            .unwrap()
+            .iter()
+            .all(|(key, _)| key.as_text() != Some("destination_proof")),
+        "a call without a proof leaves the field out"
     );
-    fields.retain(|(key, _)| key.as_text() != Some("destination_proof"));
     assert!(
-        ciborium::from_reader::<TransferSeatCall, _>(&cbor(&ciborium::Value::Map(fields))[..])
-            .is_err()
+        ciborium::from_reader::<RequiredProofTransferSeatCall, _>(&cbor(&proofless)[..]).is_err()
     );
 }
 
@@ -305,14 +349,14 @@ async fn generated_rpc_authenticates_required_proof() {
     let signed = request();
     let response = crate::ManifoldGuardianServiceClient::new(connection)
         .transport()
-        .transfer_seat(TransferSeatCall::new(signed.clone(), proof(&signed)))
+        .transfer_seat(TransferSeatCall::new(signed.clone(), Some(proof(&signed))))
         .await
         .unwrap();
     assert_eq!(
         response.unwrap_err(),
         crate::ManifoldGuardianError::AwaitingBackup
     );
-    let call = TransferSeatCall::new(signed.clone(), proof(&signed));
+    let call = TransferSeatCall::new(signed.clone(), Some(proof(&signed)));
     let value: ciborium::Value = ciborium::from_reader(&cbor(&call)[..]).unwrap();
     for null in [false, true] {
         let mut fields = value.as_map().unwrap().clone();
@@ -321,13 +365,15 @@ async fn generated_rpc_authenticates_required_proof() {
             fields.push(("destination_proof".into(), ciborium::Value::Null));
         }
         let connection = client.connect(router.endpoint().addr(), NEW).await.unwrap();
-        assert!(
+        assert_eq!(
             MalformedTransferServiceClient::new(connection)
                 .transport()
                 .transfer_seat(ciborium::Value::Map(fields))
                 .await
-                .is_err(),
-            "missing and null proof must reject at the RPC decoder"
+                .unwrap()
+                .unwrap_err(),
+            crate::ManifoldGuardianError::Unauthorized,
+            "missing and null proof decode, and fail subject verification"
         );
     }
     router.shutdown().await.unwrap();

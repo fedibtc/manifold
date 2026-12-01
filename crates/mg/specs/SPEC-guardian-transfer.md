@@ -13,9 +13,9 @@ ships this code with transfer off, and Fedi turns it on by republishing the
 policy. Recovery assumes the latest published
 backup is returned and stale local snapshots are never restarted, as specified
 below; this implementation does not establish freshness against hostile rollback.
-Badge-free admission for source seats that came from a SeatGrant is not
-implemented: every destination still needs a PeerBadge and a
-holder-authorization proof.
+A source seat that came from a SeatGrant admits the destination the FA names
+without a PeerBadge or a holder-authorization proof, from MG API version 3;
+no FA moves such a seat yet.
 
 ## Record justification
 
@@ -85,6 +85,12 @@ again, each probe capped at the selection probe timeout:
 Otherwise the FA refuses with a typed error that names the old MGs and the
 voter count, and buys nothing.
 
+A seat that came from a SeatGrant moves to a seat from another SeatGrant
+(see [Contract](#contract)). Its destination needs API version 3, the first
+at which an MG without a badge pulls without an admission proof, so the FA
+asks the destination for version 3 rather than 1. The source and voter rules
+stay: every release that can host a seat from a SeatGrant is at version 3.
+
 The flag gates only the start of a transfer. A transfer that an MG already
 stored always runs to completion or recovery, so a policy change never
 leaves a guardian half moved:
@@ -108,7 +114,11 @@ leaves a guardian half moved:
 ## Contract
 
 An FA moves one formed guardian seat from a source MG to a `New` seat it
-bought on a destination MG. The move is cooperative: the source must come
+bought on a destination MG. In a code-based federation the destination seat
+comes from a SeatGrant the destination's operator shared: the FA quotes and
+creates it as for formation, free and once per grant
+([SPEC-seat-grant](./SPEC-seat-grant.md#redeeming)), and the seat keeps the
+grant, so a later move of the same guardian is again a move of a code seat. The move is cooperative: the source must come
 online once. The FA does not have to be online at the same time.
 
 1. The FA signs a `SeatTransferGrant` naming the federation, the source
@@ -154,7 +164,7 @@ online once. The FA does not have to be online at the same time.
    Unless the source seat came from a SeatGrant, destinations must also co-sign
    the exact service-signed request and their current holder-authorization
    envelope with the badge subject's Nostr key.
-   This required proof travels outside the unchanged signed request payload.
+   This proof travels outside the unchanged signed request payload.
    The source verifies the request-bound subject signature,
    issuance, and authorization, applies its own issuer/minimum-trust policy,
    and checks fresh revocation without discovering advertisements. The source
@@ -164,7 +174,14 @@ online once. The FA does not have to be online at the same time.
    requires fresh admission on every attempt. For a source seat that came from
    a SeatGrant, admission is the FA-signed grant and the destination's
    service-key signature alone: no holder-authorization proof is required, so a
-   destination without a badge can take the seat.
+   destination without a badge can take the seat. The source reads whether a
+   seat came from a grant from the grant redemption it recorded when it
+   created the seat, which a restore keeps
+   ([SPEC-seat-grant](./SPEC-seat-grant.md)); nothing in the call claims it.
+   A destination with a badge attaches its proof to every call, and one
+   without a badge leaves the proof out. A call without a proof needs MG API
+   version 3 at the source: earlier sources refuse it at the decoder, and
+   none of them hosts a seat from a SeatGrant.
 
    Admission does not depend on advertisement discovery or spare capacity.
     Rejection after a successful stop request cannot cancel that stop or
@@ -324,8 +341,9 @@ document. Honest destinations regenerate the proof from current local
 enrollment on every attempt; missing local material fails closed, including
 while startup has not yet bound the signing capability.
 
-The source rejects requests without proof; advertisements cannot substitute
-for the subject's approval. Direct admission does not promise global
+Except for a source seat that came from a SeatGrant, the source rejects
+requests without proof; advertisements cannot substitute for the subject's
+approval. Direct admission does not promise global
 latest-credential selection: a subject can approve an older still-authorized,
 still-valid credential until the issuer revokes it. The subject could already
 republish such a credential in a new advertisement. Direct admission does not
