@@ -41,8 +41,8 @@ and accepted by the key-locked seat-payment protocol
 ([SPEC-locked-payment](./SPEC-locked-payment.md)). The composition-root test
 pins the SPv2 configuration, and the live seven-guardian formation gate checks every committed
 `consensus.json` for the exact set rather than merely checking initializer
-availability; the local code-based formation gate checks the code-based set
-the same way. (un
+availability; the code-based formation gate checks the code-based set the
+same way. (un
 implementation-driven spec change surfaced by the paid E2E — awaiting
 owner read-through.)
 
