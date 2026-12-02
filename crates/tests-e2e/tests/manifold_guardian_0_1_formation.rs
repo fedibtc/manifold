@@ -231,8 +231,8 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
     let temp = mg_e2e_temp_dir()?;
     eprintln!("Manifold Guardian E2E data dir: {}", temp.display());
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
-    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
     // A second seat on each MG takes a code seat beside the sold one.
+    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 2, GUARDIAN_COUNT);
     let (daemons, locators) = start_daemons(
         &manifold_guardian_bin,
         &temp,
