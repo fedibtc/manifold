@@ -71,7 +71,7 @@ const WALLETV2_PEGIN_BLOCKS: &str = "8";
 /// is built from: `fedimintdMetricVersion` and `fedimintSourceRev` in
 /// `flake.nix`.
 const FEDIMINTD_VERSION: &str = "0.13.1";
-const FEDIMINTD_SOURCE_REV: &str = "420bf77791f8cc3c1069742b41fe90a181af6787";
+const FEDIMINTD_SOURCE_REV: &str = "30967ebcf37f246b753db0b6b4e1c9664fe45cc0";
 const REPLAY_WALLET_DIR_ENV: &str = "MG_E2E_REPLAY_WALLET_DIR";
 const GATEWAY_CLI_BIN_ENV: &str = "FLIP_E2E_GATEWAY_CLI_BIN";
 /// fa-cli's local-E2E routes from advertised MG endpoint ids to loopback

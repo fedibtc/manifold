@@ -6402,6 +6402,7 @@ dependencies = [
  "fedimint-core",
  "fedimint-ln-common",
  "fedimint-lnv2-common",
+ "fedimint-logging",
  "fedimint-mint-common",
  "fedimint-mintv2-common",
  "fedimint-server",
@@ -6418,6 +6419,7 @@ dependencies = [
  "mg-core",
  "mg-fedimint",
  "mg-nostr",
+ "mg-seats-host",
  "mg-telemetry",
  "nostr-sdk",
  "operator-ui-static",
@@ -6501,6 +6503,7 @@ dependencies = [
  "safe-tracing",
  "secp256k1 0.30.0",
  "serde",
+ "serde_bytes",
  "serde_json",
  "serde_json_canonicalizer",
  "sha2 0.10.9",
@@ -6605,6 +6608,25 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mg-seats-host"
+version = "0.1.22"
+dependencies = [
+ "anyhow",
+ "fedimint-core",
+ "fedimint-logging",
+ "fedimint-metrics",
+ "fedimint-rocksdb",
+ "fedimint-server",
+ "fedimint-server-core",
+ "fedimint-server-ui",
+ "fedimintd",
+ "futures",
+ "mg-core",
  "tokio",
  "tracing",
 ]
