@@ -4,10 +4,10 @@
 
 Formation from SeatGrants
 ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md))
-is implemented (see *Formation from SeatGrants* below). Replacing a guardian
-of a code-based federation is not: a guardian transfer still buys its
-destination seat through verified selection, and a code that becomes
-unusable after its formation is saved cannot be swapped for a new one.
+and replacing a guardian of a code-based federation with the guardian a code
+gives are implemented (see *Formation from SeatGrants* and *Guardian
+transfer* below). A code that becomes unusable after its formation is saved
+cannot be swapped for a new one.
 
 `fa-client` is the consumer-neutral state engine for the FA role: it discovers,
 verifies, selects, pays, and coordinates Manifold Guardians to form a Fedimint
@@ -816,9 +816,11 @@ seat, by the contract in
 [`SPEC-guardian-transfer`](../../mg/specs/SPEC-guardian-transfer.md). One
 transfer row owns the whole move, including its destination seat. One
 transfer is open at a time. It moves any guardian, so it is crate-private.
-The consumer interface is three calls: `request_guardian_replacement` starts
-a transfer and needs a replacement receipt, `run_guardian_transfer` finishes
-it, and `observe_guardian_transfer` reports it. The watch follows every
+The consumer interface is three calls: `request_guardian_replacement`, or
+`request_guardian_replacement_from_seat_grant` in a code-based federation
+(see *Replacement from a guardian code* below), starts a transfer and needs a
+replacement receipt, `run_guardian_transfer` finishes it, and
+`observe_guardian_transfer` reports it. The watch follows every
 transfer write. After a move completes it keeps the completed transfer until
 the next start, so a consumer sees the end. A purchase that ends without a
 seat clears it. A start waits while another operation
@@ -903,6 +905,47 @@ Pay-and-create uses: a refusal is `SelectedMgUnavailable` with the MG failure,
 and a rejected payment is `SelectedPayerUnavailable`. No closed state is
 stored: the transfer row is deleted. Any other failure leaves the purchase in
 the row for the next resume.
+
+### Replacement from a guardian code
+
+A guardian of a code-based federation (its `GuardianSource` is
+`SeatGrants`) is replaced only from a guardian code, and a guardian of a
+verified federation only through verified selection
+([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)):
+`preview_transfer_destination` and `request_guardian_replacement` refuse a
+code-based federation, and the code calls refuse a verified one, as
+`InvalidIntent`. The destination seat is then a seat from a SeatGrant, so it
+bundles the module set of a code-based federation
+([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md#modules)), and it stays a
+code seat for the next move.
+
+`preview_replacement_seat_grant` is write-free. It reads the guardians'
+Fedimint line as the verified preview does, then previews the one code as
+`preview_seat_grants` does, for the federation's size and that line, and
+also asks its MG for `GetVersion`. The result uses the formation's error
+groups, with one more: `AlreadyInFederation` for a code whose MG shares a
+service key with a current guardian, or whose MG identity hosts or hosted a
+peer of the federation. An MG without a badge has no holder, so the custody
+check covers only its identity. An MG below
+`CODE_SEAT_TRANSFER_API_VERSION`, or on another line, is
+`GuardianIncompatible`.
+
+`request_guardian_replacement_from_seat_grant` checks its receipt like
+`request_guardian_replacement`, then previews the code again within the run
+and records the purchase with that free quote and the code's grant: there is
+no approval, payer, price cap or payment. A code that fails is
+`FaError::SeatGrants` with one failure at index 0, and nothing is recorded. It
+returns `Busy` instead of waiting for another operation, since it holds no
+approval that could expire. The start then checks policy and versions as for
+any transfer, except that the destination must answer at
+`CODE_SEAT_TRANSFER_API_VERSION`. The purchase quotes with the grant and
+never reselects: when the MG refuses the creation with `OfferChanged`, the FA
+quotes the same grant again until the run deadline, as formation does. A
+quote or creation refused because the code is unusable or the MG is full
+created no seat, since the MG answers a replay of the quote that used the
+grant with that seat, so it closes the transfer with `FaError::SeatGrants`.
+The rest of the move is the same as for any transfer, including resume and
+the transfer loop; the destination keeps no badge holder.
 
 With the seat bought, the FA signs a grant, which has no expiry, and
 sends `PullSeat` with an optional completion callback. From then on the seat
@@ -991,7 +1034,8 @@ seals a backup that restore would refuse.
   and guardian-fee policy orchestration.
 - `liquidity` — post-formation FLIP selection and signed allocation recovery,
   including exact-URL gateway attachment and its durable readback proof.
-- `seat_grants` — SeatGrant code preview and code-based formation.
+- `seat_grants` — SeatGrant code preview, code-based formation, and the
+  preview of a replacement's code.
 - `seat_purchase` — selection and purchase of a transfer's destination seat.
 - `transfer` — guardian transfer onto its destination seat.
 - `maintenance` — typed post-formation consensus maintenance orchestration.

@@ -42,7 +42,7 @@ use fedi_decentralized_service_manifold_guardian::{
     DkgCompletionCallback, FederationId, FormationSeatBinding,
     GUARDIAN_FEE_RECIPIENTS_META_FIELD_KEY, GUARDIAN_TRANSFER_V2_API_VERSION,
     GetPeerAttestationRequest, GetStatusRequest, GetVersionRequest, Locator, ManifoldGuardianError,
-    ManifoldGuardianService, MetaConsensusBase, PullSeatRequest, RemoveSeatRequest,
+    ManifoldGuardianService, MetaConsensusBase, MgApiVersion, PullSeatRequest, RemoveSeatRequest,
     ReplaceSeatBindingRequest, SeatId, SeatTransferGrant, ServiceStatus, SignedRequest, Timestamp,
     rebind_transferred_seat,
 };
@@ -119,6 +119,27 @@ pub(crate) enum StoredTransferPhase {
     Binding,
     /// Consensus names the destination. The source still holds its copy.
     RemovingSource,
+}
+
+/// Where a new transfer gets its destination seat. It must match where the
+/// federation's guardians came from.
+pub(crate) enum TransferDestination {
+    /// A verified selection the user approved, paid from the payer unless
+    /// free.
+    Selected {
+        approval: TransferDestinationApproval,
+        payment_federation_id: Option<FederationId>,
+    },
+    /// The destination operator's guardian code, for a code-based
+    /// federation. The seat is free.
+    SeatGrant { code: String },
+}
+
+/// A [`TransferDestination`] after the checks that need no MG: an approval
+/// becomes its purchase, and a code waits for its preview in the run.
+enum CheckedDestination {
+    Approved(StoredSeatPurchase),
+    Code(String),
 }
 
 /// The one open guardian transfer.
@@ -221,8 +242,9 @@ where
     ///
     /// This moves any guardian, with no reason to replace it, so it is
     /// crate-private. Consumers start a transfer with
-    /// [`Self::request_guardian_replacement`], which requires a replacement
-    /// receipt.
+    /// [`Self::request_guardian_replacement`], or in a code-based federation
+    /// [`Self::request_guardian_replacement_from_seat_grant`], which require
+    /// a replacement receipt.
     #[cfg(test)]
     pub(crate) async fn start_guardian_transfer(
         &self,
@@ -236,8 +258,10 @@ where
         self.start_guardian_transfer_locked(
             &run,
             seat_index,
-            approval,
-            payment_federation_id,
+            TransferDestination::Selected {
+                approval,
+                payment_federation_id,
+            },
             completion_callback,
             options,
         )
@@ -267,24 +291,30 @@ where
         &self,
         _run: &tokio::sync::OwnedMutexGuard<()>,
         seat_index: u16,
-        approval: TransferDestinationApproval,
-        payment_federation_id: Option<FederationId>,
+        destination: TransferDestination,
         completion_callback: Option<DkgCompletionCallback>,
         options: MaintenanceRunOptions,
     ) -> FaResult<GuardianTransfer> {
         let options = options.run_options();
         options.validate_for_start(&self.inner.store)?;
         let fa_id = self.fa_id()?;
-        // The approval is checked against local state first, before any MG
-        // is asked.
+        // An approval is checked against local state first, before any MG
+        // is asked. A code is previewed again within the run.
         let federation = self.transfer_federation(fa_id).await?;
-        if federation.has_custody(approval.seat.mg_id, Some(approval.seat.holder)) {
-            return Err(FaError::InvalidIntent(
-                "the destination MG or holder hosts or hosted a peer of this federation".to_owned(),
-            ));
-        }
-        let destination = approval.seat.clone();
-        let purchase = self.seat_purchase(approval, &federation, payment_federation_id)?;
+        let destination = match destination {
+            TransferDestination::Selected {
+                approval,
+                payment_federation_id,
+            } => CheckedDestination::Approved(self.seat_purchase(
+                approval,
+                &federation,
+                payment_federation_id,
+            )?),
+            TransferDestination::SeatGrant { code } => {
+                federation.require_guardian_source(crate::GuardianSource::SeatGrants)?;
+                CheckedDestination::Code(code)
+            }
+        };
         let authority = self.maintenance_authority(fa_id).await?;
         if let Some(operation_id) = self.replacement_liquidity_blocker().await? {
             return Err(FaError::LiquidityOperationExists { operation_id });
@@ -294,31 +324,48 @@ where
             .iter()
             .find(|seat| seat.index == seat_index)
             .ok_or_else(|| FaError::InvalidIntent("no guardian has this seat index".to_owned()))?;
-        let transfer = StoredGuardianTransfer {
-            transfer_id: FormationId(format!(
-                "{}:guardian-transfer:{}",
-                federation.formation_id.0,
-                now_secs()?
-            )),
-            seat_index,
-            source_mg_id: source.mg_id,
-            source_locator: source.locator.clone(),
-            source_seat_id: source.seat_id.clone(),
-            federation_id: federation.federation_id()?,
-            completion_callback,
-            stage: TransferStage::Buying(purchase),
-        };
+        let transfer_id = FormationId(format!(
+            "{}:guardian-transfer:{}",
+            federation.formation_id.0,
+            now_secs()?
+        ));
         let (deadline, lease) = start_driver_run(&self.inner.store, options).await?;
         let run = DriverRun::new(options, deadline, &lease);
         let result = async {
+            let purchase = match destination {
+                CheckedDestination::Approved(purchase) => purchase,
+                CheckedDestination::Code(code) => {
+                    // The code may have been used or revoked since its
+                    // preview, so it is previewed again, and the seat is
+                    // bought at this quote.
+                    let deadline = run
+                        .deadline()
+                        .min(Instant::now() + crate::seat_grants::SEAT_GRANT_PREVIEW_TIMEOUT);
+                    let previewed = self
+                        .preview_replacement_code(&code, &federation, deadline)
+                        .await?
+                        .map_err(crate::seat_purchase::code_failure)?;
+                    self.seat_grant_purchase(previewed, &federation)?
+                }
+            };
             // An MG refuses to start a transfer that the policy does not
             // enable, so the FA does not pay for a seat it could not use.
             if !self.guardian_transfer_enabled(run).await? {
                 return Err(FaError::GuardianTransferDisabled);
             }
             // Nor for a transfer that an MG it needs cannot take part in.
-            self.check_guardian_transfer_support(&destination, &authority, seat_index, run)
+            self.check_guardian_transfer_support(&purchase, &authority, seat_index, run)
                 .await?;
+            let transfer = StoredGuardianTransfer {
+                transfer_id,
+                seat_index,
+                source_mg_id: source.mg_id,
+                source_locator: source.locator.clone(),
+                source_seat_id: source.seat_id.clone(),
+                federation_id: federation.federation_id()?,
+                completion_callback,
+                stage: TransferStage::Buying(purchase),
+            };
             lease
                 .write_guardian_transfer(fa_id, GuardianTransferWrite::Begin(transfer.clone()))
                 .await?;
@@ -332,6 +379,8 @@ where
     /// guardian transfer this client drives, before the FA pays for a seat.
     ///
     /// The destination must answer with support, since the FA would pay it.
+    /// A seat from a guardian code needs `CODE_SEAT_TRANSFER_API_VERSION`,
+    /// at which the destination pulls without a badge proof.
     /// The source must not answer without support, but a source probe that
     /// fails any other way does not block: a guardian usually needs a new
     /// host because its MG is down, and the move waits for the source anyway.
@@ -344,7 +393,7 @@ where
     /// not hold the start until the run's deadline.
     async fn check_guardian_transfer_support(
         &self,
-        destination: &crate::selection::ApprovedMgSeat,
+        destination: &StoredSeatPurchase,
         authority: &PostFormedAuthority,
         seat_index: u16,
         run: DriverRun<'_>,
@@ -353,6 +402,7 @@ where
             GuardianTransferRole::Destination,
             destination.mg_id,
             &destination.locator,
+            destination.admission.destination_api_version(),
         )];
         mgs.extend(authority.seats.iter().map(|seat| {
             let role = if seat.index == seat_index {
@@ -362,12 +412,16 @@ where
                     seat_index: seat.index,
                 }
             };
-            (role, seat.mg_id, &seat.locator)
+            (
+                role,
+                seat.mg_id,
+                &seat.locator,
+                GUARDIAN_TRANSFER_V2_API_VERSION,
+            )
         }));
-        let answers = futures::future::join_all(
-            mgs.iter()
-                .map(|(_, _, locator)| self.speaks_guardian_transfer(locator, run)),
-        )
+        let answers = futures::future::join_all(mgs.iter().map(|(_, _, locator, api_version)| {
+            self.speaks_guardian_transfer(locator, *api_version, run)
+        }))
         .await;
         // The binding vote of `publish_moved_binding`: every current seat,
         // with the destination in place of the source.
@@ -377,7 +431,7 @@ where
         let mut unsupported = Vec::new();
         let mut voters = 0u16;
         let mut endpoint_unsupported = false;
-        for ((role, mg_id, _), answer) in mgs.into_iter().zip(answers) {
+        for ((role, mg_id, _, _), answer) in mgs.into_iter().zip(answers) {
             match (role, answer) {
                 (GuardianTransferRole::Source, Ok(true)) => {}
                 (_, Ok(true)) => voters += 1,
@@ -404,6 +458,7 @@ where
     async fn speaks_guardian_transfer(
         &self,
         locator: &Locator,
+        api_version: MgApiVersion,
         run: DriverRun<'_>,
     ) -> FaResult<bool> {
         let probe = async {
@@ -415,7 +470,7 @@ where
                 })
                 .await
             {
-                Ok(version) => Ok(version.supports(GUARDIAN_TRANSFER_V2_API_VERSION)),
+                Ok(version) => Ok(version.supports(api_version)),
                 Err(FaError::Mg(failure)) if failure.cause == MgCause::UnsupportedVerb => Ok(false),
                 Err(error) => Err(error),
             }
