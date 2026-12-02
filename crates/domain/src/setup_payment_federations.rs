@@ -467,11 +467,13 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aleph_idle_round_delay_ms: Option<u64>,
 
-    /// Kill switch: MGs start their seats' fedimintd with 0.12's iroh QUIC
-    /// timeouts, 60s idle and 30s keep-alive, instead of 0.13's 5s and 1s
+    /// MGs start their seats' fedimintd with 0.12's iroh QUIC timeouts, 60s
+    /// idle and 30s keep-alive, instead of 0.13's 5s and 1s
     /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
-    /// Optional on the wire: absent means off. A change reaches a seat when
-    /// its fedimintd next starts.
+    /// The 1s keep-alive on every API connection costs a seat about 5.7 MB/h
+    /// each way. Optional on the wire: absent means on; `false` turns 0.13's
+    /// timeouts back on. A change reaches a seat when its fedimintd next
+    /// starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iroh_legacy_timeouts: Option<bool>,
 
@@ -794,7 +796,7 @@ impl FeaturePolicy {
             guardian_transfer_v2: content.guardian_transfer_v2,
             guardian_link: content.guardian_link,
             aleph_idle_round_delay_ms,
-            iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(false),
+            iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(true),
             walletv2_legacy_vote_delay: content.walletv2_legacy_vote_delay.unwrap_or(false),
             p2p_sequential_frame_reads: content.p2p_sequential_frame_reads.unwrap_or(false),
             ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
@@ -906,7 +908,7 @@ impl AdmittedFeaturePolicy {
         self.aleph_idle_round_delay_ms
     }
 
-    /// Return whether seats start with 0.12's iroh timeouts; off when the
+    /// Return whether seats start with 0.12's iroh timeouts; on when the
     /// event omits the flag.
     #[must_use]
     pub fn iroh_legacy_timeouts(&self) -> bool {
