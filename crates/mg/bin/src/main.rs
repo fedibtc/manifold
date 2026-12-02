@@ -89,8 +89,8 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// same binary). A background thread returns freed pages within about a
 /// second, instead of on a later allocation in the same arena. Under a
 /// 30-minute federation workload this lowered `fedimintd` anonymous memory by
-/// about 8% and peak RSS by about 4%. Heap profiling is on but not sampling,
-/// which costs nothing until the daemon switches sampling on for itself
+/// about 8% and peak RSS by about 4%. Heap profiling is on but not sampling;
+/// the daemon and each seat switch sampling on for themselves
 /// ([`heap_profile`]). `MALLOC_CONF` overrides these per option.
 ///
 /// jemalloc reads this symbol by name. On Linux the
@@ -215,9 +215,11 @@ async fn run() -> anyhow::Result<()> {
                 },
             );
         #[cfg(target_os = "linux")]
-        resource_report::spawn(resource_report::Role::Fedimintd);
-        #[cfg(target_os = "linux")]
-        network_report::spawn(network_report::Role::Fedimintd);
+        {
+            resource_report::spawn(resource_report::Role::Fedimintd);
+            network_report::spawn(network_report::Role::Fedimintd);
+            heap_profile::spawn();
+        }
         let never = run_bundled_fedimintd(safe_event_layer).await?;
         match never {}
     }
@@ -394,9 +396,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // including restored guardian children.
     tokio::fs::create_dir_all(&args.data_dir).await?;
     let db = mg_core::db::Db::open(&args.data_dir).await?;
-    // After the data-root lock, so one daemon at a time writes the dump file.
     #[cfg(target_os = "linux")]
-    heap_profile::spawn(args.data_dir.join("heap-profile.heap"));
+    heap_profile::spawn();
     db.bind_manifold_environment(manifold_environment.environment())
         .await?;
     // Operator surfaces bind once, before the fleet exists, and serve every
