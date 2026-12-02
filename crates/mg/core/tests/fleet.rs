@@ -4034,6 +4034,20 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
         Some(config.process.data_root.join("safe-events/fman"))
     );
 
+    // The seats host's journal is listed, last, once a seats host wrote it.
+    assert_eq!(
+        fleet.safe_event_journal_dir(&SafeEventJournal::SeatsHost),
+        None
+    );
+    let seats_host_journal = config.process.data_root.join("safe-events/seats-host");
+    std::fs::create_dir_all(&seats_host_journal).unwrap();
+    expected.push(SafeEventJournal::SeatsHost);
+    assert_eq!(fleet.safe_event_journals(), expected);
+    assert_eq!(
+        fleet.safe_event_journal_dir(&SafeEventJournal::SeatsHost),
+        Some(seats_host_journal)
+    );
+
     // A decommissioned seat stays listed, stating that it ended.
     assert!(fleet.decommission_seat(&first_listed).await.unwrap());
     assert_eq!(
