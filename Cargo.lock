@@ -729,7 +729,7 @@ dependencies = [
  "bitflags 2.13.0",
  "cexpr",
  "clang-sys",
- "itertools 0.12.1",
+ "itertools 0.10.5",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -5290,7 +5290,7 @@ checksum = "d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2"
 [[package]]
 name = "iroh"
 version = "1.4.1"
-source = "git+https://github.com/fedibtc/iroh?rev=ba77618cdf93ad7930fa934d5279ec556c46ef5d#ba77618cdf93ad7930fa934d5279ec556c46ef5d"
+source = "git+https://github.com/fedibtc/iroh?rev=8d74c2edcb1cbd9530d191fead702c9e3844a452#8d74c2edcb1cbd9530d191fead702c9e3844a452"
 dependencies = [
  "backon",
  "blake3",
@@ -5355,7 +5355,7 @@ dependencies = [
 [[package]]
 name = "iroh-base"
 version = "1.4.1"
-source = "git+https://github.com/fedibtc/iroh?rev=ba77618cdf93ad7930fa934d5279ec556c46ef5d#ba77618cdf93ad7930fa934d5279ec556c46ef5d"
+source = "git+https://github.com/fedibtc/iroh?rev=8d74c2edcb1cbd9530d191fead702c9e3844a452#8d74c2edcb1cbd9530d191fead702c9e3844a452"
 dependencies = [
  "curve25519-dalek 5.0.0-rc.0",
  "data-encoding",
@@ -5373,7 +5373,7 @@ dependencies = [
 [[package]]
 name = "iroh-dns"
 version = "1.4.1"
-source = "git+https://github.com/fedibtc/iroh?rev=ba77618cdf93ad7930fa934d5279ec556c46ef5d#ba77618cdf93ad7930fa934d5279ec556c46ef5d"
+source = "git+https://github.com/fedibtc/iroh?rev=8d74c2edcb1cbd9530d191fead702c9e3844a452#8d74c2edcb1cbd9530d191fead702c9e3844a452"
 dependencies = [
  "arc-swap",
  "cfg_aliases",
@@ -5626,7 +5626,7 @@ dependencies = [
 [[package]]
 name = "iroh-relay"
 version = "1.4.1"
-source = "git+https://github.com/fedibtc/iroh?rev=ba77618cdf93ad7930fa934d5279ec556c46ef5d#ba77618cdf93ad7930fa934d5279ec556c46ef5d"
+source = "git+https://github.com/fedibtc/iroh?rev=8d74c2edcb1cbd9530d191fead702c9e3844a452#8d74c2edcb1cbd9530d191fead702c9e3844a452"
 dependencies = [
  "blake3",
  "bytes",
@@ -6399,9 +6399,11 @@ dependencies = [
  "fedi-stability-pool-server",
  "fedimint-api-client",
  "fedimint-build",
+ "fedimint-connectors",
  "fedimint-core",
  "fedimint-ln-common",
  "fedimint-lnv2-common",
+ "fedimint-metrics",
  "fedimint-mint-common",
  "fedimint-mintv2-common",
  "fedimint-server",
@@ -8432,7 +8434,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.117",

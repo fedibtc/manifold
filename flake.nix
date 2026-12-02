@@ -25,7 +25,7 @@
     # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
     # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
     # MGs.
-    fedimint.url = "github:fedibtc/fedimint/v0.13.1-fedi3";
+    fedimint.url = "github:fedibtc/fedimint/e6dbd3851b84201cf68e93ca91f38931040caf22";
     # Stability Pool v2 module crates. MG bundles the server module; FLIP and
     # fa-client use the client.
     stability-pool = {
@@ -317,7 +317,7 @@
           "crates"
           # The cloud telemetry policy checks its reviewed source manifest from
           # Rust tests, so it must be present in the filtered Nix build source.
-          "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.tsv"
+          "docs/telemetry/fedimint-metrics-v0.13.1-fedi4.tsv"
           # Same arrangement for the captured guardian response those tests
           # replay through the shipped policy. The manifest above records what
           # the pinned source registers; this records what a running producer
@@ -1036,12 +1036,12 @@
         # the package README, and the OCI label. DKG uses a separate typed
         # major/minor/vendor identity, independent of the fork tag revision: this
         # 0.13 line advertises the 0.12 one, so it forms federations with 0.12 MGs.
-        fedimintdRelease = "0.13.1-fedi3";
+        fedimintdRelease = "0.13.1-fedi4";
         fedimintdDkgVersion = "0.12.0+fedi";
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
         fedimintdMetricVersion = "0.13.1";
-        fedimintSourceRev = "420bf77791f8cc3c1069742b41fe90a181af6787";
+        fedimintSourceRev = "e6dbd3851b84201cf68e93ca91f38931040caf22";
         stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
         fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
@@ -1254,7 +1254,7 @@
             ''
               set -euo pipefail
 
-              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.tsv}
+              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi4.tsv}
               privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
               source=${fedimint.outPath}
               stability_pool_source=${stabilityPoolPatched}
