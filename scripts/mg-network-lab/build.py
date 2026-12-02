@@ -61,6 +61,9 @@ def patch_fedimint(src: Path):
         read, read + '        crate::lab_metrics::record_frame("incoming", &bytes);\n'
     )
     send = "bincode::serialize_into(&mut bytes, &message)?;\n"
+    if tail.count(send) == 0:
+        # Branches that send the consensus encoding instead.
+        send = "let bytes = message.consensus_encode_to_vec();\n"
     assert tail.count(send) == 1, "iroh 1.0 send anchor"
     tail = tail.replace(
         send, send + '        crate::lab_metrics::record_frame("outgoing", &bytes);\n'
@@ -187,17 +190,14 @@ def main():
     patch_mg(tree)
     if os.environ.get("LAB_IROH"):
         patch_iroh(tree, Path(os.environ["LAB_IROH"]).resolve())
-    if os.environ.get("LAB_IROH035"):
-        # Build against an iroh-fedimint 0.35 checkout, such as a fork branch.
+    if os.environ.get("LAB_IROH035_BRANCH"):
+        # Build against another fedibtc/iroh 0.35 branch. A local path would
+        # collide with the iroh 1.x crates' output file names.
         cargo = tree / "Cargo.toml"
-        iroh035 = Path(os.environ["LAB_IROH035"]).resolve()
+        old = 'branch = "roboman/iroh-fedimint-0.35-rtt-actor-leak"'
         text = cargo.read_text()
-        old = 'git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-fedimint-0.35-rtt-actor-leak"'
-        for crate, path in (("iroh-base", "iroh-base"), ("iroh-fedimint", "iroh"), ("iroh-relay", "iroh-relay")):
-            line = f"{crate} = {{ {old} }}"
-            assert line in text, line
-            text = text.replace(line, f'{crate} = {{ path = "{iroh035 / path}" }}')
-        cargo.write_text(text)
+        assert text.count(old) == 3, "iroh 0.35 patch anchor"
+        cargo.write_text(text.replace(old, f'branch = "{os.environ["LAB_IROH035_BRANCH"]}"'))
     if os.environ.get("LAB_NOQ_PROTO"):
         # Build against a noq-proto checkout, such as one with a changed ACK policy.
         cargo = tree / "Cargo.toml"

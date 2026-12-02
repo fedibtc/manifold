@@ -39,14 +39,42 @@ const UNIT_MESSAGES: [&str; 7] = [
 ];
 const ALERT_MESSAGES: [&str; 3] = ["ForkAlert", "RmcMessage", "AlertRequest"];
 
-/// The kind of a bincode-encoded `P2PMessage`.
+/// The kind of a bincode- or consensus-encoded `P2PMessage`.
 fn classify(bytes: &[u8]) -> String {
     let Some(variant) = bytes.get(..4) else {
         return "short".to_owned();
     };
-    match u32::from_le_bytes(variant.try_into().expect("four bytes")) {
+    // Bincode starts with a little-endian u32 variant, so its first four
+    // bytes are a small number. The consensus encoding starts with a BigSize
+    // variant and then the BigSize length of a body that is never empty.
+    let bincode = variant[1..] == [0, 0, 0];
+    let (variant, body) = if bincode {
         // `Aleph(Vec<u8>)`: a u64 length, then SCALE `NetworkData`.
-        0 => match (bytes.get(12), bytes.get(13)) {
+        (u64::from(variant[0]), 12)
+    } else {
+        let mut at = 0;
+        let mut big_size = || -> Option<u64> {
+            let first = *bytes.get(at)?;
+            let (len, value) = match first {
+                0xfd => (3, u64::from(u16::from_be_bytes(bytes.get(at + 1..at + 3)?.try_into().ok()?))),
+                0xfe => (5, u64::from(u32::from_be_bytes(bytes.get(at + 1..at + 5)?.try_into().ok()?))),
+                0xff => (9, u64::from_be_bytes(bytes.get(at + 1..at + 9)?.try_into().ok()?)),
+                small => (1, u64::from(small)),
+            };
+            at += len;
+            Some(value)
+        };
+        let Some(variant) = big_size() else {
+            return "short".to_owned();
+        };
+        // `Aleph(Vec<u8>)`: the variant body length, then the vector length.
+        let _ = big_size();
+        let _ = big_size();
+        (variant, at)
+    };
+    let encoding = if bincode { "" } else { "c_" };
+    let kind = match variant {
+        0 => match (bytes.get(body), bytes.get(body + 1)) {
             (Some(0), Some(sub)) => format!(
                 "aleph_{}",
                 UNIT_MESSAGES.get(usize::from(*sub)).unwrap_or(&"unit_unknown")
@@ -64,9 +92,10 @@ fn classify(bytes: &[u8]) -> String {
         5 => "dkg_g1".to_owned(),
         6 => "dkg_g2".to_owned(),
         7 => "encodable".to_owned(),
-        8 => "default".to_owned(),
+        8 if bincode => "default".to_owned(),
         other => format!("variant_{other}"),
-    }
+    };
+    format!("{encoding}{kind}")
 }
 
 pub fn record_frame(direction: &str, bytes: &[u8]) {
