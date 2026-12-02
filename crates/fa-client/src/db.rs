@@ -687,6 +687,13 @@ impl MgAdmission {
         }
     }
 
+    pub(crate) fn guardian_source(&self) -> crate::GuardianSource {
+        match &self.source {
+            AdmissionSource::PeerBadge { .. } => crate::GuardianSource::VerifiedSelection,
+            AdmissionSource::SeatGrant { .. } => crate::GuardianSource::SeatGrants,
+        }
+    }
+
     /// The signed grant every quote for this row presents, for a seat from a
     /// guardian code.
     pub(crate) fn seat_grant(&self) -> Option<&SignedResponse<SeatGrant>> {
@@ -1336,6 +1343,7 @@ impl FaStore {
         let federation_invite = formed.payload.federation_invite;
         let seats = formed.payload.seats;
         let past_hosts = formed.payload.past_hosts;
+        let guardian_source = formed.payload.guardian_source;
         let mut entries = dbtx.find_by_prefix(&LiquidityOperationKeyPrefix).await;
         let mut liquidity = None;
         while let Some((_key, operation)) = entries.next().await {
@@ -1355,6 +1363,7 @@ impl FaStore {
             seats,
             liquidity,
             past_hosts,
+            guardian_source,
         };
         let semantic_hash = crate::backup::semantic_hash(&payload)?;
         let prior = dbtx.get_value(&BackupGenerationKey).await;
@@ -2367,6 +2376,12 @@ impl FaStore {
         let snapshot = FormationSnapshot {
             formation_id: stored.formation_id,
             intent: stored.intent,
+            // Load already refused a formation that mixes sources.
+            guardian_source: recoveries
+                .first()
+                .map_or(crate::GuardianSource::VerifiedSelection, |seat| {
+                    seat.admission.guardian_source()
+                }),
             phase,
             seats: recoveries
                 .iter()
@@ -5031,6 +5046,7 @@ fn formed_recovery(formed: FormedFederationRecord, fa_id: FaId) -> FaResult<FaRe
         freshness: FormationFreshness::Unsynced,
         backup_eligible: formed.backup_eligible,
         origin: formed.origin,
+        guardian_source: formed.payload.guardian_source,
     }))
 }
 
@@ -5048,6 +5064,7 @@ async fn record_formed_federation(
         .ok_or_else(|| FaError::Storage("persisted FA formation has no owner".to_owned()))?;
     let mut seats = Vec::with_capacity(usize::from(formation.seat_count));
     let mut seat_holders = Vec::new();
+    let mut guardian_source = None;
     for index in 0..formation.seat_count {
         let key = SeatKey {
             formation_id: formation.formation_id.0.clone(),
@@ -5064,6 +5081,8 @@ async fn record_formed_federation(
         if let Some(holder) = seat.admission.holder() {
             seat_holders.push((seat_id.clone(), holder));
         }
+        // Load already refused a formation that mixes sources.
+        guardian_source.get_or_insert(seat.admission.guardian_source());
         seats.push(crate::backup::FaBackupSeat {
             mg_identity: seat.admission.mg_id(),
             seat_id,
@@ -5096,6 +5115,8 @@ async fn record_formed_federation(
                 seats,
                 liquidity: None,
                 past_hosts: Vec::new(),
+                guardian_source: guardian_source
+                    .ok_or_else(|| FaError::Storage("formed FA record has no seats".to_owned()))?,
             },
             formation_id: formation.formation_id,
             backup_eligible: true,
@@ -5146,6 +5167,7 @@ mod formed_record_tests {
                 seats: Vec::new(),
                 liquidity: None,
                 past_hosts: Vec::new(),
+                guardian_source: crate::GuardianSource::VerifiedSelection,
             },
             formation_id: FormationId("formation".to_owned()),
             backup_eligible: true,
