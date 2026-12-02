@@ -25,7 +25,7 @@
     # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
     # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
     # MGs.
-    fedimint.url = "github:fedibtc/fedimint/roboman/fedimintd-guardian-library";
+    fedimint.url = "github:fedibtc/fedimint/roboman/guardian-metrics-registry";
     # Stability Pool v2 module crates. MG bundles the server module; FLIP and
     # fa-client use the client.
     stability-pool = {
@@ -1039,12 +1039,12 @@
         fedimintdRelease = "0.13.1-fedi3";
         # The `fedimint` input's ref: the release tag, or until the next tag
         # exists, the reviewed fork branch the release builds from.
-        fedimintSourceRef = "roboman/fedimintd-guardian-library";
+        fedimintSourceRef = "roboman/guardian-metrics-registry";
         fedimintdDkgVersion = "0.12.0+fedi";
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
         fedimintdMetricVersion = "0.13.1";
-        fedimintSourceRev = "778617d1823875dcbcdadb4f18c31f4c986d041d";
+        fedimintSourceRev = "74d59b6b95256199975e937c84fc2b8ca8222b24";
         stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
         fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
