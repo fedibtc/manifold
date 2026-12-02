@@ -9,7 +9,7 @@ use fedi_decentralized_service_manifold_guardian::{
     ListSafeEventJournalsResponse, MAX_SAFE_EVENT_BATCH_BYTES, TelemetryCapability,
 };
 use fedi_iroh_rpc::{
-    RpcClient,
+    RpcClient, RpcError,
     iroh::{Endpoint, EndpointAddr, EndpointId},
 };
 
@@ -19,6 +19,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RPC_REQUEST_BYTES: usize = 8 * 1024;
 const MAX_RPC_OVERHEAD_BYTES: usize = 64 * 1024;
+/// The verb an MG released before it answers as unknown.
+const LIST_SAFE_EVENT_JOURNALS_V2: &str = "list_safe_event_journals_v2";
 
 #[async_trait]
 pub(crate) trait JournalSource: Send + Sync {
@@ -95,16 +97,28 @@ impl JournalSource for IrohJournalSource {
 #[async_trait]
 impl JournalSession for IrohJournalSession {
     async fn list(&mut self) -> Result<ListSafeEventJournalsResponse, PollError> {
-        tokio::time::timeout(
+        let request = ListSafeEventJournalsRequest {
+            capability: self.capability.clone(),
+        };
+        let listed = tokio::time::timeout(
             RPC_TIMEOUT,
             self.client
-                .list_safe_event_journals(ListSafeEventJournalsRequest {
-                    capability: self.capability.clone(),
-                }),
+                .transport()
+                .list_safe_event_journals_v2(request.clone()),
         )
         .await
-        .map_err(|_| PollError::Transient)?
-        .map_err(|_| PollError::Transient)
+        .map_err(|_| PollError::Transient)?;
+        match listed {
+            Ok(listing) => listing.map_err(|_| PollError::Transient),
+            // An MG released before v2 lists every journal it has with v1.
+            Err(RpcError::UnknownMethod(method)) if method == LIST_SAFE_EVENT_JOURNALS_V2 => {
+                tokio::time::timeout(RPC_TIMEOUT, self.client.list_safe_event_journals(request))
+                    .await
+                    .map_err(|_| PollError::Transient)?
+                    .map_err(|_| PollError::Transient)
+            }
+            Err(_) => Err(PollError::Transient),
+        }
     }
 
     async fn fetch(

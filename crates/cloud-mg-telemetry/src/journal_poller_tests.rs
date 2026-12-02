@@ -57,6 +57,8 @@ struct HotTwoSource {
     incarnation: SafeEventJournalIncarnation,
     mg_fetches: Arc<AtomicUsize>,
     seat_fetches: Arc<AtomicUsize>,
+    /// Also list the seats host's journal, and count its fetches here.
+    seats_host_fetches: Option<Arc<AtomicUsize>>,
     budget_expired: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
@@ -64,6 +66,7 @@ struct HotTwoSession {
     incarnation: SafeEventJournalIncarnation,
     mg_fetches: Arc<AtomicUsize>,
     seat_fetches: Arc<AtomicUsize>,
+    seats_host_fetches: Option<Arc<AtomicUsize>>,
     budget_expired: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
@@ -129,6 +132,7 @@ impl JournalSource for HotTwoSource {
             incarnation: self.incarnation.clone(),
             mg_fetches: self.mg_fetches.clone(),
             seat_fetches: self.seat_fetches.clone(),
+            seats_host_fetches: self.seats_host_fetches.clone(),
             budget_expired: self.budget_expired.clone(),
         }))
     }
@@ -137,20 +141,25 @@ impl JournalSource for HotTwoSource {
 #[async_trait]
 impl JournalSession for HotTwoSession {
     async fn list(&mut self) -> Result<ListSafeEventJournalsResponse, PollError> {
-        Ok(ListSafeEventJournalsResponse {
-            journals: vec![
-                SafeEventJournalInfo {
-                    journal: SafeEventJournal::Mg,
-                    incarnation: self.incarnation.clone(),
+        let mut journals = vec![
+            SafeEventJournalInfo {
+                journal: SafeEventJournal::Mg,
+                incarnation: self.incarnation.clone(),
+            },
+            SafeEventJournalInfo {
+                journal: SafeEventJournal::Seat {
+                    seat_id: SeatId::new("22".repeat(32)).unwrap(),
                 },
-                SafeEventJournalInfo {
-                    journal: SafeEventJournal::Seat {
-                        seat_id: SeatId::new("22".repeat(32)).unwrap(),
-                    },
-                    incarnation: self.incarnation.clone(),
-                },
-            ],
-        })
+                incarnation: self.incarnation.clone(),
+            },
+        ];
+        if self.seats_host_fetches.is_some() {
+            journals.push(SafeEventJournalInfo {
+                journal: SafeEventJournal::SeatsHost,
+                incarnation: self.incarnation.clone(),
+            });
+        }
+        Ok(ListSafeEventJournalsResponse { journals })
     }
 
     async fn fetch(
@@ -160,7 +169,10 @@ impl JournalSession for HotTwoSession {
         let counter = match &stream.journal {
             SafeEventJournal::Mg => &self.mg_fetches,
             SafeEventJournal::Seat { .. } => &self.seat_fetches,
-            SafeEventJournal::SeatsHost => unreachable!("this source never lists it"),
+            SafeEventJournal::SeatsHost => self
+                .seats_host_fetches
+                .as_ref()
+                .expect("listed only with a counter"),
         };
         counter.fetch_add(1, Ordering::SeqCst);
         if let Some(expired) = &self.budget_expired {
@@ -1042,6 +1054,7 @@ async fn hot_first_stream_cannot_starve_a_later_backlogged_stream() {
             incarnation: incarnation(),
             mg_fetches: mg_fetches.clone(),
             seat_fetches: seat_fetches.clone(),
+            seats_host_fetches: None,
             budget_expired: None,
         }),
         NonZeroUsize::new(1).unwrap(),
@@ -1051,6 +1064,48 @@ async fn hot_first_stream_cannot_starve_a_later_backlogged_stream() {
     assert!(poller.poll_once(receiver).await.unwrap());
     assert_eq!(mg_fetches.load(Ordering::SeqCst), 20);
     assert_eq!(seat_fetches.load(Ordering::SeqCst), 20);
+}
+
+/// A seats host's journal has no seat; it is its own stream beside the MG's
+/// and each seat's, collected like them.
+#[tokio::test(flavor = "multi_thread")]
+async fn collects_the_seats_host_journal_as_its_own_stream() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store(&directory).await;
+    let archive = JournalArchive::open(directory.path(), 1024 * 1024).unwrap();
+    let mg_fetches = Arc::new(AtomicUsize::new(0));
+    let seat_fetches = Arc::new(AtomicUsize::new(0));
+    let seats_host_fetches = Arc::new(AtomicUsize::new(0));
+    let poller = JournalPoller::with_source(
+        store,
+        archive,
+        Arc::new(HotTwoSource {
+            incarnation: incarnation(),
+            mg_fetches: mg_fetches.clone(),
+            seat_fetches: seat_fetches.clone(),
+            seats_host_fetches: Some(seats_host_fetches.clone()),
+            budget_expired: None,
+        }),
+        NonZeroUsize::new(1).unwrap(),
+        NonZeroU16::new(30).unwrap(),
+    );
+    let (_shutdown, receiver) = tokio::sync::watch::channel(false);
+    assert!(poller.poll_once(receiver).await.unwrap());
+    // The target's fetch budget goes round the three streams in turn.
+    let fetches = [
+        mg_fetches.load(Ordering::SeqCst),
+        seat_fetches.load(Ordering::SeqCst),
+        seats_host_fetches.load(Ordering::SeqCst),
+    ];
+    assert!(
+        fetches.iter().min().unwrap() + 1 >= *fetches.iter().max().unwrap() && fetches[2] > 0,
+        "{fetches:?}"
+    );
+    let streams: Vec<String> = std::fs::read_dir(directory.path().join("logs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(streams.len(), 3, "{streams:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -1144,6 +1199,7 @@ async fn elapsed_retry_rotates_to_the_next_unfetched_stream() {
             incarnation: incarnation(),
             mg_fetches: mg_fetches.clone(),
             seat_fetches: seat_fetches.clone(),
+            seats_host_fetches: None,
             budget_expired: Some(budget_expired.clone()),
         }),
         NonZeroUsize::new(1).unwrap(),
