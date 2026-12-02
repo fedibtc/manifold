@@ -45,3 +45,32 @@ wrote to the image file. The VM is started with
 where `$run/share` holds `params.env` (FS, MODE, WARMUP, IDLE, LOAD,
 BLOCK_EVERY, FEDERATIONS, PEERS, optional BENCH_ENV and NOCOW),
 `run-in-vm.sh`, `mg-seat-bench.py` and a release `fleet-manager`.
+
+## Findings (Dec 2026 runs)
+
+These are the results of the runs from 2 Dec 2026. 12 seats, GB written to the data disk per seat per hour (idle / load):
+
+| fs | today (procs, ckpt) | shared DB, no ckpt (#457) |
+|---|---|---|
+| ext4 | 0.42 / 0.56 | 0.24 / 0.29 |
+| btrfs | 6.1 / 7.5 | 4.6 / 5.5 |
+| zfs | 0.42 / 0.46 | 0.23 / 0.28 |
+
+- The cost is fsyncs. Every RocksDB commit syncs the WAL, and AlephBFT units
+  commit all the time, so today a seat does 20-25 fsyncs/s even when idle.
+  Load adds only 15-35% on top.
+- Bytes per flush stay flat over the whole run on each filesystem:
+  - btrfs: ~80 KB per flush;
+  - ext4 and zfs: ~6 KB per flush.
+- btrfs's rise over the hour follows the fsync rate, not growing
+  fragmentation; autodefrag is off.
+- nocow (`chattr +C` on the data dir) halves btrfs: procs 7.7 -> 3.9 GB/seat/h
+  under load, ~40 KB per flush. The remaining cost is log-tree metadata,
+  written twice because mkfs.btrfs defaults to metadata DUP.
+- A shared DB that keeps per-session checkpoints checkpoints the whole DB once
+  per seat every session. On ext4 that writes more than separate DBs (0.84-0.89
+  under load).
+- Process `write_bytes` is not a proxy for disk writes: disk is 3-3.5x it on
+  zfs, ~1.9x on btrfs, and 1.0-1.2x on ext4.
+- Run-to-run spread: up to 5% on ext4/zfs, up to 21% on btrfs. The
+  no-checkpoint and nocow variants ran once.
