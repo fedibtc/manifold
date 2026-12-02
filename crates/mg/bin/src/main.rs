@@ -89,7 +89,11 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// same binary). A background thread returns freed pages within about a
 /// second, instead of on a later allocation in the same arena. Under a
 /// 30-minute federation workload this lowered `fedimintd` anonymous memory by
-/// about 8% and peak RSS by about 4%. Heap profiling is on but not sampling;
+/// about 8% and peak RSS by about 4%. Two arenas instead of jemalloc's four
+/// per CPU: each arena keeps its own dirty and retained pages, so a seat's
+/// memory grew with the host's core count; on a 96-CPU host two arenas
+/// lowered seat memory by about 12 MiB with no change in CPU or request
+/// latency. Heap profiling is on but not sampling;
 /// the daemon and each seat switch sampling on for themselves
 /// ([`heap_profile`]). `MALLOC_CONF` overrides these per option.
 ///
@@ -100,7 +104,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[used]
 #[unsafe(export_name = "malloc_conf")]
 static MALLOC_CONF: Option<&std::ffi::c_char> = Some(unsafe {
-    &*c"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0,prof:true,prof_active:false"
+    &*c"narenas:2,background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0,prof:true,prof_active:false"
         .as_ptr()
 });
 
@@ -184,6 +188,24 @@ enum AdminHttpAuthArg {
 /// beyond the bound queues until a thread is free.
 const MAX_BLOCKING_THREADS: usize = 16;
 
+/// Upper bound on Tokio's worker threads in every bundled `fedimintd`.
+///
+/// Tokio starts one worker per CPU by default, and every worker keeps its
+/// own allocator caches and stack, so a seat's memory grew with the host's
+/// core count. A seat's work fits in a few workers: on a 96-CPU host, four
+/// workers lowered seat memory by about 17 MiB with no change in CPU or
+/// request latency. The daemon keeps one worker per CPU.
+const SEAT_MAX_WORKER_THREADS: usize = 4;
+
+/// Worker threads for this process's runtime.
+fn worker_threads(bundled_fedimintd: bool, available_cpus: usize) -> usize {
+    if bundled_fedimintd {
+        available_cpus.min(SEAT_MAX_WORKER_THREADS)
+    } else {
+        available_cpus
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     if let Err(error) = huge_pages::disable() {
@@ -194,8 +216,10 @@ fn main() -> anyhow::Result<()> {
     if let Err(error) = file_limit::raise() {
         eprintln!("could not raise open-file limit; continuing with existing limit: {error}");
     }
+    let available_cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .worker_threads(worker_threads(is_bundled_fedimintd(), available_cpus))
         .max_blocking_threads(MAX_BLOCKING_THREADS)
         .build()?
         .block_on(run())

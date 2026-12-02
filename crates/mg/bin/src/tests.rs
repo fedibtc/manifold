@@ -330,3 +330,10 @@ fn a_formation_that_names_fedi_social_gets_it() {
     let client = config.consensus.to_client_config(&modules).unwrap();
     assert_eq!(client.modules[&id].kind, fedi_social);
 }
+
+#[test]
+fn seats_cap_tokio_workers_and_the_daemon_does_not() {
+    assert_eq!(worker_threads(true, 96), 4);
+    assert_eq!(worker_threads(true, 2), 2);
+    assert_eq!(worker_threads(false, 96), 96);
+}
