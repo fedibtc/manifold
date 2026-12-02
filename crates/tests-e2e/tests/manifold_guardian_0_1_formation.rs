@@ -307,6 +307,255 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Seven MGs whose policy runs their seats in one seats host each form a
+/// federation, and a seats host that dies comes back with its seat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manifold_guardian_0_1_forms_with_single_process_seats_under_defe() {
+    if env::var_os(OPT_IN_ENV).is_none() {
+        eprintln!("skipping single-process seat E2E; set {OPT_IN_ENV}=1 to run");
+        return;
+    }
+    tokio::time::timeout(FORMATION_TIMEOUT, run_single_process_formation())
+        .await
+        .expect("single-process seat E2E timed out")
+        .expect("single-process seat E2E failed");
+}
+
+async fn run_single_process_formation() -> anyhow::Result<()> {
+    let manifold_guardian_bin = locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")?;
+    let fa_cli_bin = locate_binary(FA_CLI_BIN_ENV, "fa-cli")?;
+    let fedimint_cli_bin = locate_binary(FEDIMINT_CLI_BIN_ENV, "fedimint-cli")?;
+    let mut defe = AsyncDefeClient::connect_from_env()
+        .await
+        .context("connect to defe from env")?;
+    let bitcoind_lease = defe
+        .request_bitcoind(SharingMode::Exclusive)
+        .await
+        .context("allocate real regtest bitcoind through defe")?;
+    let ResourceDescriptor::Bitcoind(bitcoind) = &bitcoind_lease.descriptor else {
+        anyhow::bail!(
+            "expected bitcoind descriptor from defe, got {:?}",
+            bitcoind_lease.descriptor
+        );
+    };
+    // Exclusive: fa-cli selects every MG advertised on this relay.
+    let nostr_relay_lease = defe
+        .request_nostr_relay(SharingMode::Exclusive)
+        .await
+        .context("allocate local Nostr relay through defe")?;
+    let ResourceDescriptor::NostrRelay(nostr_relay) = &nostr_relay_lease.descriptor else {
+        anyhow::bail!(
+            "expected Nostr relay descriptor from defe, got {:?}",
+            nostr_relay_lease.descriptor
+        );
+    };
+    let setup_payment_keys =
+        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
+    let setup_payment_publisher = setup_payment_keys.public_key().to_string();
+    // Published before the MGs start: an MG reads the runtime once, when its
+    // fleet opens.
+    NostrRelayClient::connect(
+        &nostr_relay.url,
+        setup_payment_keys,
+        Duration::from_secs(10),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("connect setup-payment publisher to relay: {err}"))?
+    .publish_event(
+        EventBuilder::new(
+            Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
+            serde_json::json!({
+                "version": 1,
+                "fman_version": "0.1.0",
+                "federations": [],
+                "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
+                "seat_runtime": "single_process",
+            })
+            .to_string(),
+        )
+        .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("publish setup-payment feature policy: {err}"))?;
+
+    let temp = mg_e2e_temp_dir()?;
+    eprintln!("single-process seat E2E data dir: {}", temp.display());
+    let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
+    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
+    let (daemons, locators) = start_daemons(
+        &manifold_guardian_bin,
+        &temp,
+        bitcoind,
+        1,
+        port_base,
+        Some(&iroh_overrides),
+        GUARDIAN_COUNT,
+        Some(NostrEnv {
+            relay_urls: &nostr_relay.url,
+            holder_relay_url: &nostr_relay.url,
+            setup_payment_publisher: &setup_payment_publisher,
+        }),
+        None,
+    )
+    .await;
+    offer_free_seats(&manifold_guardian_bin, &temp, GUARDIAN_COUNT).await?;
+
+    let invite_code = run_fa_cli(
+        &fa_cli_bin,
+        &nostr_relay.url,
+        &mg_endpoint_addrs(&locators),
+        FaCliInvocation {
+            extra_args: &[],
+            resume_args: None,
+            wallet_secret: None,
+            output: FaCliOutput::Human,
+            seat_price_msats: 0,
+        },
+        Some(&iroh_overrides),
+        GUARDIAN_COUNT,
+        FA_CLI_TIMEOUT,
+    )
+    .await?;
+    assert_formation_has_v2_module_set(&temp, GUARDIAN_COUNT)?;
+
+    let fedimint_cli = FedimintCli {
+        bin: &fedimint_cli_bin,
+        data_dir: temp.join("fedimint-cli-client"),
+        iroh_overrides: &iroh_overrides,
+        esplora_url: None,
+    };
+    fedimint_cli
+        .run(
+            &["join-federation", invite_code.trim()],
+            FEDIMINT_CLI_JOIN_TIMEOUT,
+        )
+        .await?;
+    wait_for_seat_bindings_consensus(&fedimint_cli, GUARDIAN_COUNT).await?;
+
+    // A fresh MG has no retained policy when its fleet opens, so it formed
+    // with a process per seat. Restarted, it reads the retained runtime and
+    // moves its formed seat into a seats host.
+    shutdown_daemons(daemons).await?;
+    let nostr = NostrEnv {
+        relay_urls: &nostr_relay.url,
+        holder_relay_url: &nostr_relay.url,
+        setup_payment_publisher: &setup_payment_publisher,
+    };
+    let mut daemons = Vec::with_capacity(GUARDIAN_COUNT);
+    for index in 0..GUARDIAN_COUNT {
+        let mut daemon = spawn_manifold_guardian(
+            &manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &bitcoind.rpc_url,
+            &bitcoind.rpc_username,
+            &bitcoind.rpc_password,
+            port_base + u16::try_from(index)? * MG_PORT_STRIDE,
+            Some(&iroh_overrides),
+            Some(nostr),
+            None,
+        )?;
+        read_locator(&mut daemon, index).await?;
+        daemons.push(daemon);
+    }
+    // Every MG runs its seat in a seats host, never as its own fedimintd.
+    let mut hosts = Vec::with_capacity(daemons.len());
+    for daemon in &daemons {
+        let pid = daemon.id().context("Manifold Guardian is running")?;
+        let host = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if let Ok(host) = find_direct_child_named(pid, "mg-seats-host") {
+                    return host;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("MG {pid} started no seats host"))?;
+        anyhow::ensure!(
+            find_direct_child_named(pid, "fedimintd").is_err(),
+            "MG {pid} runs a separate fedimintd under single_process"
+        );
+        hosts.push(host);
+    }
+    wait_for_every_guardian_in_session(&fedimint_cli, GUARDIAN_COUNT).await?;
+
+    // A host that dies ends its seat; the seat loop starts a new host, and
+    // the guardian rejoins consensus from its own database.
+    let first = daemons[0].id().context("first MG is running")?;
+    // SAFETY: `hosts[0]` is a live direct child of this test's MG, and
+    // SIGKILL is an ordinary process-directed signal.
+    anyhow::ensure!(
+        unsafe { libc::kill(hosts[0].cast_signed(), libc::SIGKILL) } == 0,
+        "kill seats host {}: {}",
+        hosts[0],
+        std::io::Error::last_os_error()
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Ok(pid) = find_direct_child_named(first, "mg-seats-host")
+                && pid != hosts[0]
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("MG did not start a new seats host"))?;
+    wait_for_every_guardian_in_session(&fedimint_cli, GUARDIAN_COUNT).await?;
+
+    shutdown_daemons(daemons).await?;
+    defe.release(bitcoind_lease.handle_id).await?;
+    std::fs::remove_dir_all(&temp)?;
+    Ok(())
+}
+
+/// Wait until every guardian answers its session count and none trails the
+/// others by more than one session: a restarted guardian has caught up.
+async fn wait_for_every_guardian_in_session(
+    fedimint_cli: &FedimintCli<'_>,
+    guardian_count: usize,
+) -> anyhow::Result<()> {
+    let mut last = String::from("no session counts read");
+    tokio::time::timeout(Duration::from_secs(300), async {
+        loop {
+            let mut counts = Vec::with_capacity(guardian_count);
+            for peer in 0..guardian_count {
+                let peer = peer.to_string();
+                match fedimint_cli
+                    .run_json(
+                        &["dev", "api", "--peer-id", &peer, "session_count"],
+                        FEDIMINT_CLI_META_TIMEOUT,
+                    )
+                    .await
+                {
+                    Ok(value) => counts.push(
+                        value
+                            .as_u64()
+                            .or_else(|| value.get("value").and_then(serde_json::Value::as_u64))
+                            .unwrap_or_default(),
+                    ),
+                    Err(error) => {
+                        last = format!("peer {peer}: {error:#}");
+                        break;
+                    }
+                }
+            }
+            if counts.len() == guardian_count {
+                let max = counts.iter().copied().max().unwrap_or_default();
+                let min = counts.iter().copied().min().unwrap_or_default();
+                if min > 0 && min + 1 >= max {
+                    return;
+                }
+                last = format!("session counts {counts:?}");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("guardians did not all reach the same session: {last}"))
+}
+
 /// Four operators each hand the FA one guardian code, and the FA forms from
 /// those codes alone: no discovery, no selection, no payment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
