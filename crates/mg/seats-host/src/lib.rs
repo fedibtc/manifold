@@ -32,11 +32,10 @@ use fedimint_server::config::driven::{Features, read_frame, write_frame};
 use fedimint_server::config::io::DB_FILE;
 use fedimint_server::core::ServerModuleInitRegistry;
 use fedimint_server::net::api::ApiSecrets;
-use fedimint_server::{
-    ConnectionLimits, ConsensusStop, IrohNextApiSettings, ShutdownRequest,
-};
+use fedimint_server::{ConnectionLimits, ConsensusStop, IrohNextApiSettings, ShutdownRequest};
 use fedimint_server_core::ServerModuleInitRegistryExt as _;
 use fedimint_server_core::bitcoin_rpc::DynServerBitcoinRpc;
+use mg_core::seat_store::SharedStore;
 use mg_core::seats_host::{
     FromHost, HostBitcoin, HostLaunch, SeatDatabase, SeatLaunch, SeatOutcome, ToHost,
 };
@@ -51,6 +50,9 @@ const SEAT_JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// The defaults a separate `fedimintd` runs a seat with: MG sets none of
 /// these.
 const DB_CHECKPOINT_RETENTION: u64 = 1;
+/// A shared-store seat keeps no checkpoints: a RocksDB checkpoint copies the
+/// whole shared store, every seat's partition, each session.
+const SHARED_DB_CHECKPOINT_RETENTION: u64 = 0;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(3600);
 const IROH_API_MAX_CONNECTIONS: usize = 1000;
 const IROH_API_MAX_REQUESTS_PER_CONNECTION: usize = 50;
@@ -60,10 +62,7 @@ const CONTROL_CHUNK: usize = 16 * 1024;
 
 /// Run the seats host until the daemon closes its control socket. Call with
 /// logging set up and the crypto provider installed.
-pub async fn run(
-    modules: ServerModuleInitRegistry,
-    code_version_hash: &str,
-) -> anyhow::Result<()> {
+pub async fn run(modules: ServerModuleInitRegistry, code_version_hash: &str) -> anyhow::Result<()> {
     // Before any seat builds an iroh endpoint, whose timeouts it sets.
     Features::apply_from_env()?;
     let control = fedimint_server::inherited_control_socket()?;
@@ -71,7 +70,18 @@ pub async fn run(
     let launch: HostLaunch = read_frame(&mut read)
         .await
         .context("reading the seats host settings")?;
+    let shared = match &launch.shared_database {
+        Some(path) => Some(SharedStore::new(Database::new(
+            RocksDb::build(path)
+                .open()
+                .await
+                .context("opening the shared seat store")?,
+            ModuleRegistry::default(),
+        ))),
+        None => None,
+    };
     let host = Host {
+        shared,
         bitcoin_rpc: bitcoin_rpc(&launch).await?,
         settings_template: settings(&launch, &modules)?,
         modules,
@@ -130,6 +140,8 @@ pub async fn run(
 
 /// What every seat in the host shares.
 struct Host {
+    /// The shared seat store, when the daemon runs seats from it.
+    shared: Option<SharedStore>,
     modules: ServerModuleInitRegistry,
     bitcoin_rpc: DynServerBitcoinRpc,
     settings_template: ConfigGenSettings,
@@ -205,6 +217,7 @@ impl Host {
             ..self.settings_template.clone()
         };
         let modules = self.modules.clone();
+        let shared = self.shared.clone();
         let bitcoin_rpc = self.bitcoin_rpc.clone();
         let code_version_str = self.code_version_str.clone();
         let code_version_hash = self.code_version_hash.clone();
@@ -216,6 +229,10 @@ impl Host {
                 .context("starting the seat's metrics server")?;
             let auth = ApiAuth::new(launch.api_auth.clone());
             let database = launch.database;
+            let checkpoint_retention = match database {
+                SeatDatabase::PerSeat => DB_CHECKPOINT_RETENTION,
+                SeatDatabase::Shared(_) => SHARED_DB_CHECKPOINT_RETENTION,
+            };
             fedimint_server::run_driven(
                 control,
                 launch.data_dir,
@@ -223,13 +240,13 @@ impl Host {
                 Some(auth),
                 ApiSecrets::default(),
                 settings,
-                Box::new(move |data_dir| Box::pin(open_database(database, data_dir))),
+                Box::new(move |data_dir| Box::pin(open_database(database, shared, data_dir))),
                 code_version_str,
                 modules,
                 task_group,
                 bitcoin_rpc,
                 Box::new(fedimint_server_ui::dashboard::router),
-                DB_CHECKPOINT_RETENTION,
+                checkpoint_retention,
                 ConnectionLimits::new(
                     IROH_API_MAX_CONNECTIONS,
                     IROH_API_MAX_REQUESTS_PER_CONNECTION,
@@ -246,11 +263,20 @@ impl Host {
 }
 
 /// Open a seat's database where its launch says it lives.
-async fn open_database(database: SeatDatabase, data_dir: PathBuf) -> anyhow::Result<Database> {
+async fn open_database(
+    database: SeatDatabase,
+    shared: Option<SharedStore>,
+    data_dir: PathBuf,
+) -> anyhow::Result<Database> {
     match database {
         SeatDatabase::PerSeat => {
             let rocks_db = RocksDb::build(data_dir.join(DB_FILE)).open().await?;
             Ok(Database::new(rocks_db, ModuleRegistry::default()))
+        }
+        SeatDatabase::Shared(storage) => {
+            let shared =
+                shared.context("a shared-store seat in a host without the shared store")?;
+            Ok(storage.open_shared(&shared).await?)
         }
     }
 }
@@ -304,7 +330,10 @@ async fn bitcoin_rpc(launch: &HostLaunch) -> anyhow::Result<DynServerBitcoinRpc>
             password,
             esplora_fallback,
         } => {
-            let esplora = esplora_fallback.as_deref().map(SafeUrl::parse).transpose()?;
+            let esplora = esplora_fallback
+                .as_deref()
+                .map(SafeUrl::parse)
+                .transpose()?;
             fedimintd::server_bitcoin_rpc(
                 Some(fedimintd::BitcoindAuth {
                     url: SafeUrl::parse(url)?,

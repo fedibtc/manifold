@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use fedi_decentralized_domain::SeatRuntime;
 use fedimint_server::config::driven::{read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -35,9 +36,8 @@ use tokio::task::JoinHandle;
 
 use crate::bundled_fedimintd::SESSION_BOUNDARY_EXIT_CODE;
 use crate::fedimintd_features::Features;
-use crate::seat_process::{
-    BitcoinBackend, ObservedSeatExit, SeatProcessConfig, SeatProcessError,
-};
+use crate::seat_process::{BitcoinBackend, ObservedSeatExit, SeatProcessConfig, SeatProcessError};
+use crate::seat_store::{SeatStorage, SeatStore};
 
 /// argv[0] under which the MG binary is the seats host.
 pub const ARGV0: &str = "mg-seats-host";
@@ -57,12 +57,17 @@ pub struct HostLaunch {
     pub bitcoin: HostBitcoin,
     /// Pkarr HTTP relay used alongside Iroh's default n0 DNS discovery.
     pub iroh_dns: String,
+    /// The shared seat store, which the host opens once, under
+    /// `single_process_shared_db`.
+    pub shared_database: Option<PathBuf>,
 }
 
 impl HostLaunch {
     /// The host-wide settings of the daemon's seat configuration.
-    pub fn new(config: &SeatProcessConfig) -> Self {
+    pub fn new(config: &SeatProcessConfig, runtime: SeatRuntime) -> Self {
         Self {
+            shared_database: (runtime == SeatRuntime::SingleProcessSharedDb)
+                .then(|| crate::seat_store::shared_database_path(config)),
             bitcoin_network: config.bitcoin_network,
             bitcoin: match &config.bitcoin_backend {
                 BitcoinBackend::Esplora(url) => HostBitcoin::Esplora {
@@ -115,11 +120,14 @@ pub struct SeatLaunch {
 }
 
 /// Where a seat in the host keeps its database.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SeatDatabase {
     /// The seat's own RocksDB in its data directory, as a separate
     /// `fedimintd` keeps it.
     PerSeat,
+    /// The seat's partition of the shared store
+    /// ([`HostLaunch::shared_database`]).
+    Shared(SeatStorage),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -204,6 +212,16 @@ impl SeatsHost {
         })
     }
 
+    /// The store this host runs seats from, where a seat has a choice
+    /// ([`SeatStorage::store_for_launch`]).
+    pub(crate) fn seat_store(&self) -> SeatStore {
+        if self.launch.shared_database.is_some() {
+            SeatStore::Shared
+        } else {
+            SeatStore::PerSeat
+        }
+    }
+
     /// Run `seat` in the host, starting the host if it is not running.
     /// Returns the daemon's end of the seat's control socket.
     pub(crate) async fn start(
@@ -231,13 +249,13 @@ impl SeatsHost {
 
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (exit_tx, exit_rx) = oneshot::channel();
-        host.seats
-            .lock()
-            .expect("seat routes lock")
-            .insert(seat_no, SeatRoute {
+        host.seats.lock().expect("seat routes lock").insert(
+            seat_no,
+            SeatRoute {
                 control: control_tx,
                 exit: exit_tx,
-            });
+            },
+        );
         host.tasks.push(tokio::spawn(bridge(
             seat_no,
             bridge_end,
@@ -471,4 +489,3 @@ fn spawn_error(source: std::io::Error) -> SeatProcessError {
         source,
     }
 }
-

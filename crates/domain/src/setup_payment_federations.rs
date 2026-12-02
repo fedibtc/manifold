@@ -345,6 +345,10 @@ pub enum SeatRuntime {
     /// Every seat's guardian in one seats-host process, each with its own
     /// database.
     SingleProcess,
+    /// Every seat's guardian in one seats-host process, all on one shared
+    /// database with a partition per seat. Only one process can hold that
+    /// database, so there is no per-process variant of it.
+    SingleProcessSharedDb,
 }
 
 /// Read [`FeaturePolicy::seat_runtime`], taking a runtime this release does
@@ -355,9 +359,9 @@ where
 {
     let value = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
     Ok(value.and_then(|value| {
-        <SeatRuntime as serde::Deserialize>::deserialize(
-            serde::de::value::StrDeserializer::<D::Error>::new(&value),
-        )
+        <SeatRuntime as serde::Deserialize>::deserialize(serde::de::value::StrDeserializer::<
+            D::Error,
+        >::new(&value))
         .ok()
     }))
 }

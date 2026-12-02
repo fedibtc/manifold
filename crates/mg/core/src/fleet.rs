@@ -571,19 +571,27 @@ impl Fleet {
             .iter()
             .map(|record| record.facts.seat_no)
             .collect();
+        // Only the bundled binary can host seats; a test spawner runs them
+        // per process, on per-seat stores.
+        let seat_runtime = if matches!(config.process_spawner, SeatProcessSpawner::Bundled) {
+            seat_runtime
+        } else {
+            fedi_decentralized_domain::SeatRuntime::PerProcess
+        };
         crate::seat_process::prepare_seat_databases(&config.process, &seat_nos, seat_runtime)
             .await?;
         let mut config = config;
-        if seat_runtime == fedi_decentralized_domain::SeatRuntime::SingleProcess
-            && matches!(config.process_spawner, SeatProcessSpawner::Bundled)
-        {
+        if seat_runtime != fedi_decentralized_domain::SeatRuntime::PerProcess {
             config.process_spawner = SeatProcessSpawner::Hosted(crate::seats_host::SeatsHost::new(
                 config.process.clone(),
-                crate::seats_host::HostLaunch::new(&config.process),
+                crate::seats_host::HostLaunch::new(&config.process, seat_runtime),
                 fedimintd_features.subscribe(),
             ));
         }
-        tracing::info!(?seat_runtime, "seats run as configured by the feature policy");
+        tracing::info!(
+            ?seat_runtime,
+            "seats run as configured by the feature policy"
+        );
         let mut map = HashMap::new();
         for seat in seat_records {
             let SeatRecord {

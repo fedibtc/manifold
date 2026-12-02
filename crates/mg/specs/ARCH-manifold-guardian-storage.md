@@ -144,7 +144,12 @@ count and a digest of every pair on both sides. Only then does it flip the
 marker, and only after the flip does it delete the source. A crash during
 the copy leaves the source authoritative; the next start clears the
 destination and copies again. A seat therefore never runs from two stores
-or from a partial copy.
+or from a partial copy. The daemon moves every stopped seat at startup,
+before any seat runs: to the shared store when the feature policy's
+`seat_runtime` is `single_process_shared_db`, and to its per-seat store
+under any other runtime. Only the seats host can serve the shared store,
+because one process holds the shared RocksDB. Once no seat uses the shared
+store, the daemon deletes it.
 
 A seat that has left its per-seat store keeps `data/database` as a regular
 file. RocksDB refuses to open it, so a release from before the shared store

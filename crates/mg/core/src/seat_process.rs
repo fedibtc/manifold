@@ -68,6 +68,7 @@ use tracing::instrument::WithSubscriber;
 use crate::facts::{SeatNo, SeatPorts};
 use crate::fedimintd_features::{FM_FEATURES_ENV, Features};
 use crate::identity::SeatKeys;
+use crate::seat_store::{SeatStorage, SeatStore};
 use crate::seats_host::{HostedSeat, SeatDatabase, SeatLaunch, SeatsHost};
 
 #[cfg(target_os = "linux")]
@@ -165,6 +166,12 @@ pub enum SeatProcessError {
     Spawn {
         path: PathBuf,
         source: std::io::Error,
+    },
+
+    #[error("seat {} store: {source}", seat_no.0)]
+    SeatStore {
+        seat_no: SeatNo,
+        source: crate::seat_store::SeatStoreError,
     },
 
     #[error("locate own binary to spawn the bundled fedimintd: {source}")]
@@ -290,6 +297,15 @@ impl SeatProcess {
                 path: directory,
                 source,
             })?;
+        let storage = SeatStorage::new(config, seat_no);
+        let database = match storage
+            .store_for_launch(host.seat_store())
+            .await
+            .map_err(|source| SeatProcessError::SeatStore { seat_no, source })?
+        {
+            SeatStore::PerSeat => SeatDatabase::PerSeat,
+            SeatStore::Shared => SeatDatabase::Shared(storage),
+        };
         let iroh_bind_ip = iroh_bind_ip();
         let (seat, control) = host
             .start(SeatLaunch {
@@ -301,7 +317,7 @@ impl SeatProcess {
                 bind_metrics: std::net::SocketAddr::new(LOOPBACK, ports.metrics()),
                 api_auth: api_auth.to_owned(),
                 features: features.clone(),
-                database: SeatDatabase::PerSeat,
+                database,
             })
             .await?;
         Ok(Self {
@@ -667,7 +683,9 @@ async fn spawn_contained(
     if std::env::var_os("DEV_DEFE_SOCKET_PATH").is_some() {
         command.env("FM_IN_DEVIMINT", "1");
     }
-    if local_e2e() && let Some(value) = std::env::var_os("FM_IROH_CONNECT_OVERRIDES_PLAIN") {
+    if local_e2e()
+        && let Some(value) = std::env::var_os("FM_IROH_CONNECT_OVERRIDES_PLAIN")
+    {
         command.env("FM_IROH_CONNECT_OVERRIDES_PLAIN", value);
     }
 
@@ -818,13 +836,16 @@ async fn spawn_child(
 /// knows keep each seat's own RocksDB, so nothing moves.
 #[allow(clippy::unused_async)]
 pub async fn prepare_seat_databases(
-    _config: &SeatProcessConfig,
-    _seats: &[SeatNo],
+    config: &SeatProcessConfig,
+    seats: &[SeatNo],
     runtime: SeatRuntime,
 ) -> anyhow::Result<()> {
-    match runtime {
-        SeatRuntime::PerProcess | SeatRuntime::SingleProcess => Ok(()),
-    }
+    let store = match runtime {
+        SeatRuntime::PerProcess | SeatRuntime::SingleProcess => SeatStore::PerSeat,
+        SeatRuntime::SingleProcessSharedDb => SeatStore::Shared,
+    };
+    crate::seat_store::prepare_seats(config, seats, store).await?;
+    Ok(())
 }
 
 /// Spawn the seats host ([`crate::seats_host`]) under the same containment

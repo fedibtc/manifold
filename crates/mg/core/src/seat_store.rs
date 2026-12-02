@@ -129,8 +129,9 @@ const BATCH_ENTRIES: usize = 4096;
 /// Key and value bytes per write transaction while copying.
 const BATCH_BYTES: usize = 4 << 20;
 
-/// One seat's store layout on disk.
-#[derive(Clone, Debug)]
+/// One seat's store layout on disk. Serializable for the seats host, which
+/// opens a shared seat's partition where the daemon says it is.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeatStorage {
     seat_no: SeatNo,
     /// `seats/<n>`, holding the marker.
@@ -303,6 +304,11 @@ pub async fn prepare_seats(
         let shared = SharedStore::new(open_per_seat(&shared_path).await?);
         for &seat_no in seats {
             let seat = SeatStorage::new(process, seat_no);
+            // A seat that never started, or whose directory a transfer
+            // removed, has nothing to move; it gets its store at launch.
+            if kind(&seat.root).await? == PathKind::Absent {
+                continue;
+            }
             seat.migrate(&shared, to).await?;
         }
     }
