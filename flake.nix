@@ -25,7 +25,7 @@
     # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
     # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
     # MGs.
-    fedimint.url = "github:fedibtc/fedimint/v0.13.1-fedi3";
+    fedimint.url = "github:fedibtc/fedimint/roboman/fedimintd-guardian-library";
     # Stability Pool v2 module crates. MG bundles the server module; FLIP and
     # fa-client use the client.
     stability-pool = {
