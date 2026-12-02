@@ -40,7 +40,7 @@ use mg_core::seats_host::{
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{mpsc, oneshot};
-use tracing::{info, warn};
+use tracing::{Instrument as _, info, info_span, warn};
 
 /// How long a seat's tasks may take to finish once it stops, as a separate
 /// `fedimintd` allows its own before exiting.
@@ -142,12 +142,17 @@ struct HostedSeat {
 impl Host {
     fn start(&self, launch: SeatLaunch, to_daemon: mpsc::UnboundedSender<FromHost>) -> HostedSeat {
         let seat_no = launch.seat_no;
+        // The seat's tasks, and the tasks they spawn through its task group,
+        // log under this span, so each line names its seat.
+        let span = info_span!("seat", seat_id = %launch.seat_id);
         let (seat_end, host_end) = tokio::io::duplex(CONTROL_CHUNK * 4);
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
-        tokio::spawn(bridge(seat_no, host_end, control_rx, to_daemon.clone()));
+        tokio::spawn(
+            bridge(seat_no, host_end, control_rx, to_daemon.clone()).instrument(span.clone()),
+        );
 
-        let task_group = TaskGroup::new();
+        let task_group = TaskGroup::new_in_span(span.clone());
         let (done_tx, done_rx) = oneshot::channel();
         let guardian = self.guardian(launch, seat_end, task_group.clone());
         task_group.spawn_cancellable("guardian", async move {
@@ -180,7 +185,7 @@ impl Host {
                 std::process::exit(1);
             }
             let _ = to_daemon.send(FromHost::Exited { seat_no, outcome });
-        });
+        }.instrument(span));
         HostedSeat {
             control: control_tx,
             stop: stop_tx,

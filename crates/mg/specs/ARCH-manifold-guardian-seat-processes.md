@@ -38,8 +38,12 @@ of once per seat: in a local measurement of 12 seats under load, 593 MB PSS
 and 30 threads against 828 MB and 359 threads.
 
 The daemon reads the runtime once, when its fleet opens and before any seat
-starts; a change applies at the next restart. A fresh MG has no retained
-policy at its first start and runs per process until then. Each seat's data
+starts, so a changed `seat_runtime` takes effect at the MG's next restart,
+and a running MG never switches. The MG retains the raw policy events and
+parses them again at start, so a policy an MG retained before upgrading to
+0.1.23 already applies at the upgrade's own restart, which restarts every
+MG. A fresh MG has no retained policy at its first start and runs per
+process until its next restart. Each seat's data
 directory is the same in both runtimes, so switching needs no migration.
 
 The seat loop does not know which runtime it runs. A hosted seat is a
@@ -68,8 +72,14 @@ restart; the respawn policy then restarts them all.
 Process-wide state is shared by the seats in a host: the feature switches
 (MG-wide policy anyway), the Prometheus registry (each seat's metrics port
 serves the whole host's metrics until per-guardian registries exist), one
-safe-event journal under `safe-events/seats-host`, and one stream of child
-output, whose lines are not attributed to a seat.
+safe-event journal under `safe-events/seats-host` (the telemetry
+collector lists it through `list_safe_event_journals_v2`,
+[SPEC-guardian-telemetry-proxy](SPEC-guardian-telemetry-proxy.md)), and one
+stream of child output. Each seat's guardian runs in a task group whose
+tasks log under a `seat` span carrying the seat id, so their lines name the
+seat; lines from tasks a library spawns directly on the runtime do not.
+Safe events never carry span fields, so the host's journal does not
+attribute its events to seats.
 
 ## Child environment
 

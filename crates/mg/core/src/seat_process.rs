@@ -294,6 +294,7 @@ impl SeatProcess {
         let (seat, control) = host
             .start(SeatLaunch {
                 seat_no: seat_no.0,
+                seat_id: seat_id.clone(),
                 data_dir: seat_data_dir(config, seat_no),
                 bind_p2p: std::net::SocketAddr::new(iroh_bind_ip, ports.p2p()),
                 bind_api: std::net::SocketAddr::new(iroh_bind_ip, ports.api()),

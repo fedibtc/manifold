@@ -1044,7 +1044,7 @@
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
         fedimintdMetricVersion = "0.13.1";
-        fedimintSourceRev = "30967ebcf37f246b753db0b6b4e1c9664fe45cc0";
+        fedimintSourceRev = "778617d1823875dcbcdadb4f18c31f4c986d041d";
         stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
         fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 

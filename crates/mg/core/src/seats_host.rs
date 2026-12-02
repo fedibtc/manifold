@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use fedi_decentralized_service_manifold_guardian::SeatId;
 use fedimint_server::config::driven::{read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -101,6 +102,8 @@ pub enum HostBitcoin {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SeatLaunch {
     pub seat_no: u32,
+    /// Names the seat in the host's logs.
+    pub seat_id: SeatId,
     /// The seat's fedimintd data directory.
     pub data_dir: PathBuf,
     pub bind_p2p: SocketAddr,
@@ -499,10 +502,7 @@ pub(crate) enum SeatExit {
 impl SeatExit {
     /// The exit the seat loop judges, in the terms of a child process: a
     /// session-boundary stop carries fedimintd's session-boundary exit code.
-    pub(crate) fn observed(
-        self,
-        seat_id: fedi_decentralized_service_manifold_guardian::SeatId,
-    ) -> ObservedSeatExit {
+    pub(crate) fn observed(self, seat_id: SeatId) -> ObservedSeatExit {
         let status_code = match self {
             Self::Ended(SeatOutcome::SessionBoundary) => Some(SESSION_BOUNDARY_EXIT_CODE),
             Self::Ended(SeatOutcome::Stopped) => Some(0),
