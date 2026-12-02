@@ -178,16 +178,27 @@ impl SeatStorage {
         Run::new(self, shared).migrate(to).await
     }
 
-    /// Mark a new seat, one with neither marker nor per-seat store, as
-    /// shared. It runs from its (empty) shared partition once its config
-    /// exists: see [`Self::open_shared`].
-    pub async fn create_shared(&self) -> Result<(), SeatStoreError> {
-        if self.marker_exists()? || kind(&self.database_path()).await? != PathKind::Absent {
-            return Err(SeatStoreError::Inconsistent(
-                "a new shared seat already has a store",
-            ));
+    /// The store to launch the stopped seat on, under an MG whose seats run
+    /// from `runtime`. Every seat was settled on `runtime` at startup
+    /// ([`prepare_seats`]), except one created since: a seat without a
+    /// per-seat store yet moves to the shared store by its marker alone,
+    /// since there is nothing to copy. Anything else keeps its store until
+    /// the next startup moves it.
+    pub async fn store_for_launch(&self, runtime: SeatStore) -> Result<SeatStore, SeatStoreError> {
+        match self.marker()? {
+            SeatStoreMarker::PerSeat
+                if runtime == SeatStore::Shared
+                    && kind(&self.database_path()).await? == PathKind::Absent =>
+            {
+                self.write_marker(SeatStoreMarker::Shared).await?;
+                Ok(SeatStore::Shared)
+            }
+            SeatStoreMarker::PerSeat => Ok(SeatStore::PerSeat),
+            SeatStoreMarker::Shared => Ok(SeatStore::Shared),
+            SeatStoreMarker::CopyingToShared | SeatStoreMarker::CopyingToPerSeat => Err(
+                SeatStoreError::Inconsistent("seat launched before its store was settled"),
+            ),
         }
-        self.write_marker(SeatStoreMarker::Shared).await
     }
 
     /// The database a shared seat runs from. Fences `data/database` first, so
@@ -243,12 +254,6 @@ impl SeatStorage {
         self.data.join(STAGING_DIR)
     }
 
-    fn marker_exists(&self) -> Result<bool, SeatStoreError> {
-        self.marker_path()
-            .try_exists()
-            .map_err(|source| SeatStoreError::io("inspect marker", self.marker_path(), source))
-    }
-
     /// Write-temp, fsync, rename, fsync the directory: the marker is one
     /// value or the other, never torn, and durable before the step after it.
     async fn write_marker(&self, marker: SeatStoreMarker) -> Result<(), SeatStoreError> {
@@ -259,6 +264,85 @@ impl SeatStorage {
             .await
             .map_err(|source| SeatStoreError::io("install marker", path.clone(), source))?;
         sync_dir(&self.root).await
+    }
+}
+
+/// The MG's shared RocksDB.
+pub fn shared_database_path(process: &SeatProcessConfig) -> PathBuf {
+    process.data_root.join("seats").join("shared").join(DB_FILE)
+}
+
+/// Move every stopped seat in `seats` to `to`, finishing whatever a crash
+/// interrupted, before any seat starts. Opens the shared store only if
+/// something is or was in it, and closes it before returning: the seats
+/// host opens it itself. Once no seat directory names the shared store, the
+/// shared store holds nothing authoritative and is deleted.
+pub async fn prepare_seats(
+    process: &SeatProcessConfig,
+    seats: &[SeatNo],
+    to: SeatStore,
+) -> Result<(), SeatStoreError> {
+    let shared_path = shared_database_path(process);
+    if kind(&shared_path).await? == PathKind::Absent {
+        // Opening would create it empty: a seat whose data it holds would
+        // then move or run from nothing.
+        if marked_seats(process)
+            .await?
+            .iter()
+            .any(|marker| marker.authoritative() == SeatStore::Shared)
+        {
+            return Err(SeatStoreError::Inconsistent(
+                "a seat's data is in a shared store that does not exist",
+            ));
+        }
+        if to == SeatStore::PerSeat {
+            return Ok(());
+        }
+    }
+    {
+        let shared = SharedStore::new(open_per_seat(&shared_path).await?);
+        for &seat_no in seats {
+            let seat = SeatStorage::new(process, seat_no);
+            seat.migrate(&shared, to).await?;
+        }
+    }
+    if to == SeatStore::PerSeat && marked_seats(process).await?.is_empty() {
+        remove_any(&shared_path).await?;
+        remove_any(&rocksdb_lock_path(&shared_path)).await?;
+        tracing::info!("Deleted the shared seat store: no seat uses it");
+    }
+    Ok(())
+}
+
+/// The marker of every seat directory whose marker is anything but
+/// per-seat, whether or not the caller listed the seat.
+async fn marked_seats(process: &SeatProcessConfig) -> Result<Vec<SeatStoreMarker>, SeatStoreError> {
+    let seats_dir = process.data_root.join("seats");
+    let mut entries = match tokio::fs::read_dir(&seats_dir).await {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(SeatStoreError::io("list seats", seats_dir, source)),
+    };
+    let mut marked = Vec::new();
+    loop {
+        let entry = entries
+            .next_entry()
+            .await
+            .map_err(|source| SeatStoreError::io("list seats", seats_dir.clone(), source))?;
+        let Some(entry) = entry else {
+            return Ok(marked);
+        };
+        let Some(seat_no) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        let marker = SeatStorage::new(process, SeatNo(seat_no)).marker()?;
+        if marker != SeatStoreMarker::PerSeat {
+            marked.push(marker);
+        }
     }
 }
 
@@ -316,11 +400,11 @@ impl<'a> Run<'a> {
                 Ok(SeatStore::Shared)
             }
             SeatStoreMarker::CopyingToShared => {
-                self.to_shared().await?;
+                self.move_to_shared().await?;
                 Ok(SeatStore::Shared)
             }
             SeatStoreMarker::CopyingToPerSeat => {
-                self.to_per_seat().await?;
+                self.move_to_per_seat().await?;
                 Ok(SeatStore::PerSeat)
             }
         }
@@ -331,12 +415,12 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         match to {
-            SeatStore::Shared => self.to_shared().await,
-            SeatStore::PerSeat => self.to_per_seat().await,
+            SeatStore::Shared => self.move_to_shared().await,
+            SeatStore::PerSeat => self.move_to_per_seat().await,
         }
     }
 
-    async fn to_shared(&mut self) -> Result<(), SeatStoreError> {
+    async fn move_to_shared(&mut self) -> Result<(), SeatStoreError> {
         let source_kind = kind(&self.seat.database_path()).await?;
         if source_kind == PathKind::File {
             return Err(SeatStoreError::Inconsistent("per-seat store is fenced"));
@@ -363,7 +447,7 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    async fn to_per_seat(&mut self) -> Result<(), SeatStoreError> {
+    async fn move_to_per_seat(&mut self) -> Result<(), SeatStoreError> {
         self.write_marker(SeatStoreMarker::CopyingToPerSeat).await?;
         // The destination is the staging copy and, if a crash came after it
         // was swapped in, `database` itself.

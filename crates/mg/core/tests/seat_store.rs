@@ -386,16 +386,24 @@ async fn seats_in_one_shared_store_see_only_their_own_pairs() {
     assert_eq!(per_seat_pairs(&one).await, one_pairs);
 }
 
-/// A seat created shared has no per-seat store until `fedimintd` opens its
-/// partition, which fences it first.
+/// A seat created under the shared runtime has no per-seat store until
+/// `fedimintd` opens its partition, which fences it first.
 #[tokio::test(flavor = "multi_thread")]
 async fn new_shared_seat_is_fenced_at_first_open_and_moves_back_empty() {
     let root = tempfile::tempdir().unwrap();
     let seat = SeatStorage::new(&process(root.path()), SeatNo(4));
     let (global, shared) = open_shared(root.path()).await;
     std::fs::create_dir_all(&seat.data).unwrap();
-    seat.create_shared().await.unwrap();
-    assert!(seat.create_shared().await.is_err());
+    assert_eq!(
+        seat.store_for_launch(SeatStore::PerSeat).await.unwrap(),
+        SeatStore::PerSeat
+    );
+    assert_eq!(seat.marker().unwrap(), SeatStoreMarker::PerSeat);
+    assert_eq!(
+        seat.store_for_launch(SeatStore::Shared).await.unwrap(),
+        SeatStore::Shared
+    );
+    assert_eq!(seat.marker().unwrap(), SeatStoreMarker::Shared);
 
     // Before any open, it moves back without creating anything.
     seat.migrate(&shared, SeatStore::PerSeat).await.unwrap();
@@ -410,6 +418,86 @@ async fn new_shared_seat_is_fenced_at_first_open_and_moves_back_empty() {
     seat.migrate(&shared, SeatStore::PerSeat).await.unwrap();
     assert_settled_on(&seat, &global, SeatStore::PerSeat, &pairs).await;
     assert!(seat.open_shared(&shared).await.is_err());
+    // A seat with a per-seat store waits for the next startup to move.
+    assert_eq!(
+        seat.store_for_launch(SeatStore::Shared).await.unwrap(),
+        SeatStore::PerSeat
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_seats_moves_every_seat_and_deletes_an_unused_shared_store() {
+    let root = tempfile::tempdir().unwrap();
+    let process = process(root.path());
+    let formed = SeatStorage::new(&process, SeatNo(0));
+    let fresh = SeatStorage::new(&process, SeatNo(1));
+    let pairs = seed(9);
+    seed_per_seat(&formed, &pairs).await;
+    std::fs::create_dir_all(&fresh.data).unwrap();
+    let seats = [SeatNo(0), SeatNo(1)];
+    let shared_path = shared_database_path(&process);
+    assert_eq!(shared_path, root.path().join("seats/shared/database"));
+
+    // Per-process with nothing shared: the shared store is never created.
+    prepare_seats(&process, &seats, SeatStore::PerSeat)
+        .await
+        .unwrap();
+    assert!(!shared_path.exists());
+
+    prepare_seats(&process, &seats, SeatStore::Shared)
+        .await
+        .unwrap();
+    assert_eq!(formed.marker().unwrap(), SeatStoreMarker::Shared);
+    assert_eq!(fresh.marker().unwrap(), SeatStoreMarker::Shared);
+    // The store is closed again: it opens, and holds the formed seat.
+    {
+        let (global, _shared) = open_shared(root.path()).await;
+        assert_settled_on(&formed, &global, SeatStore::Shared, &pairs).await;
+    }
+
+    // A shared seat the caller does not list keeps the store alive.
+    let unlisted = SeatStorage::new(&process, SeatNo(2));
+    std::fs::create_dir_all(&unlisted.data).unwrap();
+    unlisted
+        .write_marker(SeatStoreMarker::Shared)
+        .await
+        .unwrap();
+    prepare_seats(&process, &seats, SeatStore::PerSeat)
+        .await
+        .unwrap();
+    assert_eq!(per_seat_pairs(&formed).await, pairs);
+    assert_eq!(fresh.marker().unwrap(), SeatStoreMarker::PerSeat);
+    assert!(shared_path.exists());
+
+    prepare_seats(
+        &process,
+        &[SeatNo(0), SeatNo(1), SeatNo(2)],
+        SeatStore::PerSeat,
+    )
+    .await
+    .unwrap();
+    assert!(!shared_path.exists());
+    assert_eq!(per_seat_pairs(&formed).await, pairs);
+}
+
+/// A seat whose data is in the shared store, with no shared store on disk:
+/// opening it would create an empty one to run or copy from.
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_seats_refuses_a_missing_shared_store() {
+    let root = tempfile::tempdir().unwrap();
+    let process = process(root.path());
+    let seat = SeatStorage::new(&process, SeatNo(0));
+    std::fs::create_dir_all(&seat.data).unwrap();
+    std::fs::write(seat.database_path(), FENCE_CONTENTS).unwrap();
+    seat.write_marker(SeatStoreMarker::Shared).await.unwrap();
+    for to in [SeatStore::PerSeat, SeatStore::Shared] {
+        assert!(matches!(
+            prepare_seats(&process, &[SeatNo(0)], to).await,
+            Err(SeatStoreError::Inconsistent(_))
+        ));
+    }
+    assert!(!shared_database_path(&process).exists());
+    assert_eq!(seat.marker().unwrap(), SeatStoreMarker::Shared);
 }
 
 #[tokio::test(flavor = "multi_thread")]
