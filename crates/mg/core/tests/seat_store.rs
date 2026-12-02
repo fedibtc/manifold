@@ -480,6 +480,34 @@ async fn prepare_seats_moves_every_seat_and_deletes_an_unused_shared_store() {
     assert_eq!(per_seat_pairs(&formed).await, pairs);
 }
 
+/// A transfer deletes a shared seat's data directory while the seats host
+/// holds the shared store; the next startup deletes its partition.
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_seats_deletes_the_partition_of_a_removed_seat() {
+    let root = tempfile::tempdir().unwrap();
+    let process = process(root.path());
+    let moved = SeatStorage::new(&process, SeatNo(0));
+    let kept = SeatStorage::new(&process, SeatNo(1));
+    seed_per_seat(&moved, &seed(0)).await;
+    seed_per_seat(&kept, &seed(1)).await;
+    let seats = [SeatNo(0), SeatNo(1)];
+    prepare_seats(&process, &seats, SeatStore::Shared)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&moved.data).unwrap();
+
+    prepare_seats(&process, &seats, SeatStore::Shared)
+        .await
+        .unwrap();
+    assert_eq!(moved.marker().unwrap(), SeatStoreMarker::PerSeat);
+    let (global, shared) = open_shared(root.path()).await;
+    assert_eq!(
+        read_pairs(&shared.partition(moved.seat_no)).await,
+        Pairs::new()
+    );
+    assert_settled_on(&kept, &global, SeatStore::Shared, &seed(1)).await;
+}
+
 /// A seat whose data is in the shared store, with no shared store on disk:
 /// opening it would create an empty one to run or copy from.
 #[tokio::test(flavor = "multi_thread")]

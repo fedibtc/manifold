@@ -309,6 +309,15 @@ pub async fn prepare_seats(
             if kind(&seat.root).await? == PathKind::Absent {
                 continue;
             }
+            // A transfer removed this seat's guardian; the daemon could not
+            // delete its partition then, because the seats host held the
+            // shared store.
+            if kind(&seat.data).await? == PathKind::Absent {
+                if seat.marker()? != SeatStoreMarker::PerSeat {
+                    seat.remove(&shared).await?;
+                }
+                continue;
+            }
             seat.migrate(&shared, to).await?;
         }
     }
