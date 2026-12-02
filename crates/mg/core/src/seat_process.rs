@@ -74,6 +74,17 @@ use crate::identity::SeatKeys;
 #[cfg(target_os = "linux")]
 mod die_with_parent;
 
+/// Size of each RocksDB memtable in a seat's `fedimintd`, set through
+/// `FM_ROCKSDB_WRITE_BUFFER_SIZE` (a power of two).
+///
+/// The pinned fedimint-rocksdb defaults to 16 MiB, kept in at most two
+/// memtables, so every seat may hold up to 32 MiB of memtables. A seat's
+/// writes rarely fill that: fedimintd flushes its database at the end of
+/// every session to checkpoint it. Under a sustained API and consensus load
+/// on 8 seats, 4 MiB lowered mean seat memory by about 6 MiB and peak by
+/// about 15 MiB per seat, with no measurable change in CPU or disk writes.
+const SEAT_ROCKSDB_WRITE_BUFFER_SIZE: usize = 4 * 1024 * 1024;
+
 /// Private parent-to-bundled-child path for the safe-event journal.
 pub const SAFE_EVENT_DIR_ENV: &str = "MG_SAFE_EVENT_DIR";
 
@@ -533,6 +544,10 @@ async fn spawn_child(
         .env(FM_FEATURES_ENV, features)
         .env("FM_PASSWORD_API", api_auth)
         .env("FM_PASSWORD_UI", api_auth)
+        .env(
+            "FM_ROCKSDB_WRITE_BUFFER_SIZE",
+            SEAT_ROCKSDB_WRITE_BUFFER_SIZE.to_string(),
+        )
         .arg("--data-dir")
         .arg(&data_dir)
         .arg("--bitcoin-network")

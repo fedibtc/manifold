@@ -153,6 +153,46 @@ async fn bitcoind_child_receives_esplora_fallback_with_core_credentials() {
 }
 
 #[tokio::test]
+async fn child_receives_a_small_rocksdb_write_buffer() {
+    let temp = tempfile::tempdir().unwrap();
+    let env_path = temp.path().join("write-buffer");
+    let fedimintd = fake::write_fake_fedimintd(
+        temp.path(),
+        &format!(
+            "printf '%s' \"$FM_ROCKSDB_WRITE_BUFFER_SIZE\" > '{}'",
+            env_path.display()
+        ),
+    )
+    .await;
+    let config = SeatProcessConfig {
+        data_root: temp.path().to_owned(),
+        fedimintd,
+        bitcoin_network: bitcoin::Network::Regtest,
+        bitcoin_backend: BitcoinBackend::Esplora("http://127.0.0.1:3000".parse().unwrap()),
+        iroh_dns: "https://pkarr.example.test/iroh".parse().unwrap(),
+    };
+
+    let mut child = SeatProcess::start(
+        &config,
+        SeatId::new("00".repeat(32)).unwrap(),
+        SeatNo(0),
+        SeatPorts::from_base(crate::facts::PortBase::new(31_000).unwrap()),
+        "test-seat-password",
+        &Features::default(),
+    )
+    .await
+    .unwrap();
+    child.wait().await.unwrap();
+
+    // fedimint-rocksdb rejects a size that is not a power of two, and an
+    // empty value would leave its 16 MiB default in place.
+    assert_eq!(
+        tokio::fs::read_to_string(env_path).await.unwrap(),
+        "4194304"
+    );
+}
+
+#[tokio::test]
 async fn child_starts_with_the_given_features_in_its_environment() {
     let temp = tempfile::tempdir().unwrap();
     let env_path = temp.path().join("features");
