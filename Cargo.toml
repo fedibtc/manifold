@@ -217,6 +217,7 @@ fedimint-lnv2-client = { version = "0.13.1", default-features = false }
 fedimint-lnv2-common = { version = ">=0.11.2, <0.14", default-features = false }
 fedimint-meta-client = { version = ">=0.11.2, <0.14", default-features = false }
 fedimint-meta-common = { version = "0.13.1", default-features = false }
+fedimint-metrics = { version = "0.13.1", default-features = false }
 fedimint-mint-client = { version = ">=0.12.0, <0.14", default-features = false }
 fedimint-mint-common = { version = ">=0.12.0, <0.14", default-features = false }
 fedimint-mintv2-client = { version = ">=0.12.0, <0.14", default-features = false }
@@ -314,12 +315,14 @@ iroh-relay = { git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-f
 # (fedibtc/iroh `roboman/relay-actor-bounded-waits-1.4.1`). Without it, a relay
 # that goes silent while an idle relay connection closes wedges the relay
 # actor: the endpoint never reaches a relay again until restart.
-# n0-computer/iroh#4476 tracks the upstream bug. `iroh` uses the other crates
+# n0-computer/iroh#4476 tracks the upstream bug. On top, the datagram and QUIC
+# address discovery counters the Fedimint fork exports
+# (fedibtc/iroh `roboman/iroh-traffic-counters-1.4.1`). `iroh` uses the other crates
 # by path, so all four come from this checkout.
-iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh" }
-iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-base" }
-iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-dns" }
-iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-relay" }
+iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "8d74c2edcb1cbd9530d191fead702c9e3844a452", package = "iroh" }
+iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "8d74c2edcb1cbd9530d191fead702c9e3844a452", package = "iroh-base" }
+iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "8d74c2edcb1cbd9530d191fead702c9e3844a452", package = "iroh-dns" }
+iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "8d74c2edcb1cbd9530d191fead702c9e3844a452", package = "iroh-relay" }
 
 # Route the pinned stability-pool modules to the Nix-provided `.nix-deps/stability-pool` source.
 [patch."https://github.com/fedibtc/stability-pool"]
