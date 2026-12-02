@@ -126,6 +126,32 @@ complete signed event per publisher. Its layout is fixed: future incompatible
 layouts must coexist under a new name and preserve each authenticated
 replacement floor across upgrade and rollback before activation.
 
+## Seat database stores
+
+A seat's `fedimintd` database lives in one of two stores. The per-seat store
+is the seat's own RocksDB at `seats/<n>/data/database`. The shared store is a
+partition of the MG's one shared RocksDB, under the fixed-width key prefix
+`0xF0 ‖ seat_no as u32 big-endian`; no seat's prefix is a prefix of
+another's, and seat numbers are never reused. The marker file
+`seats/<n>/store` holds one token, `per-seat`, `copying-to-shared`, `shared`
+or `copying-to-per-seat`, and is the only authority on which store holds the
+seat's data. A seat without a marker is per-seat, as is every seat written by a release
+before the shared store.
+
+Moving a seat (`mg_core::seat_store`) copies every key/value of the
+authoritative store into the cleared destination and compares the entry
+count and a digest of every pair on both sides. Only then does it flip the
+marker, and only after the flip does it delete the source. A crash during
+the copy leaves the source authoritative; the next start clears the
+destination and copies again. A seat therefore never runs from two stores
+or from a partial copy.
+
+A seat that has left its per-seat store keeps `data/database` as a regular
+file. RocksDB refuses to open it, so a release from before the shared store
+fails to start the seat instead of running it from an empty database. This
+downgrade refusal is deliberate: such a release cannot read the shared
+store.
+
 ## Durability policy
 
 `synchronous = FULL`: every commit is
