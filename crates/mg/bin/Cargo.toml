@@ -45,6 +45,13 @@ fedimint-lnv2-common = { workspace = true }
 fedimint-mint-common = { workspace = true }
 fedimint-mintv2-common = { workspace = true }
 fedimint-server = { workspace = true }
+# PROTOTYPE (seat_bench): the multi-seat measurement harness.
+fedimint-logging = { path = "../../../.nix-deps/fedimint/fedimint-logging" }
+fedimint-metrics = { path = "../../../.nix-deps/fedimint/fedimint-metrics" }
+fedimint-rocksdb = { workspace = true }
+fedimint-server-ui = { path = "../../../.nix-deps/fedimint/fedimint-server-ui" }
+iroh-base-035 = { package = "iroh-base", version = "0.35", features = ["key"] }
+serde = { workspace = true }
 fedimint-server-bitcoin-rpc = { workspace = true }
 fedimint-server-core = { workspace = true }
 fedimint-wallet-common = { workspace = true }

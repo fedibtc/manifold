@@ -22,6 +22,7 @@ mod operator_ui;
 mod push_callback;
 #[cfg(target_os = "linux")]
 mod resource_report;
+mod seat_bench;
 mod seat_readiness;
 mod transfer_source;
 
@@ -200,6 +201,10 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn run() -> anyhow::Result<()> {
+    // PROTOTYPE: multi-seat measurement harness (see `seat_bench`).
+    if seat_bench::is_seat_bench() {
+        return seat_bench::run(manifold_modules()).await;
+    }
     // Before this CLI is parsed: fedimintd owns the argv it was spawned with.
     if is_bundled_fedimintd() {
         let safe_event_layer = std::env::var_os(mg_core::seat_process::SAFE_EVENT_DIR_ENV)
