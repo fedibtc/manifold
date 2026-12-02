@@ -44,7 +44,6 @@ pub mod seat;
 pub mod seat_capacity;
 pub mod seat_process;
 pub mod seat_readiness;
-pub mod seat_store;
 pub mod service;
 pub mod transfer_native;
 pub mod transfer_source;
