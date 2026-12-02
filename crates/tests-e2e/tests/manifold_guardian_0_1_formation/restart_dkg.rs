@@ -40,7 +40,7 @@ async fn run_restart() -> anyhow::Result<()> {
         GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &relay.url,
-            holder_relay_url: &relay.url,
+            holder_relay_url: Some(&relay.url),
             setup_payment_publisher: &publisher,
         }),
         None,
