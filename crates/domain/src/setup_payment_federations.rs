@@ -355,9 +355,9 @@ where
 {
     let value = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
     Ok(value.and_then(|value| {
-        <SeatRuntime as serde::Deserialize>::deserialize(
-            serde::de::value::StrDeserializer::<D::Error>::new(&value),
-        )
+        <SeatRuntime as serde::Deserialize>::deserialize(serde::de::value::StrDeserializer::<
+            D::Error,
+        >::new(&value))
         .ok()
     }))
 }

@@ -32,9 +32,7 @@ use fedimint_server::config::driven::{Features, read_frame, write_frame};
 use fedimint_server::config::io::DB_FILE;
 use fedimint_server::core::ServerModuleInitRegistry;
 use fedimint_server::net::api::ApiSecrets;
-use fedimint_server::{
-    ConnectionLimits, ConsensusStop, IrohNextApiSettings, ShutdownRequest,
-};
+use fedimint_server::{ConnectionLimits, ConsensusStop, IrohNextApiSettings, ShutdownRequest};
 use fedimint_server_core::ServerModuleInitRegistryExt as _;
 use fedimint_server_core::bitcoin_rpc::DynServerBitcoinRpc;
 use mg_core::seats_host::{
@@ -60,10 +58,7 @@ const CONTROL_CHUNK: usize = 16 * 1024;
 
 /// Run the seats host until the daemon closes its control socket. Call with
 /// logging set up and the crypto provider installed.
-pub async fn run(
-    modules: ServerModuleInitRegistry,
-    code_version_hash: &str,
-) -> anyhow::Result<()> {
+pub async fn run(modules: ServerModuleInitRegistry, code_version_hash: &str) -> anyhow::Result<()> {
     // Before any seat builds an iroh endpoint, whose timeouts it sets.
     Features::apply_from_env()?;
     let control = fedimint_server::inherited_control_socket()?;
@@ -304,7 +299,10 @@ async fn bitcoin_rpc(launch: &HostLaunch) -> anyhow::Result<DynServerBitcoinRpc>
             password,
             esplora_fallback,
         } => {
-            let esplora = esplora_fallback.as_deref().map(SafeUrl::parse).transpose()?;
+            let esplora = esplora_fallback
+                .as_deref()
+                .map(SafeUrl::parse)
+                .transpose()?;
             fedimintd::server_bitcoin_rpc(
                 Some(fedimintd::BitcoindAuth {
                     url: SafeUrl::parse(url)?,

@@ -311,6 +311,15 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   Optional: absent means off in every environment. MGs whose fedimintd reads
   one message at a time anyway ignore it, as do FAs that admit unknown
   fields;
+- `seat_runtime`, how MGs run their seats' guardians
+  ([ARCH-manifold-guardian-seat-processes](../crates/mg/specs/ARCH-manifold-guardian-seat-processes.md)):
+  `per_process`, each seat's fedimintd as its own process, or
+  `single_process`, every seat in one seats-host process with its own
+  database. An MG reads it once when it starts, before any seat runs, so a
+  change reaches an MG at its next restart. Optional: absent means
+  `per_process`. A value an MG does not know also means `per_process`, so a
+  later runtime never makes an older MG refuse the policy; MGs before the
+  setting and FAs ignore it;
 - `ecash_payouts_disabled`, a boolean that stops MGs from starting new ecash
   payouts ([SPEC-admin-socket](../crates/mg/specs/SPEC-admin-socket.md)).
   Optional: absent, `null` or `false` means ecash payouts are on. A running

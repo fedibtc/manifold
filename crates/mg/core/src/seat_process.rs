@@ -667,7 +667,9 @@ async fn spawn_contained(
     if std::env::var_os("DEV_DEFE_SOCKET_PATH").is_some() {
         command.env("FM_IN_DEVIMINT", "1");
     }
-    if local_e2e() && let Some(value) = std::env::var_os("FM_IROH_CONNECT_OVERRIDES_PLAIN") {
+    if local_e2e()
+        && let Some(value) = std::env::var_os("FM_IROH_CONNECT_OVERRIDES_PLAIN")
+    {
         command.env("FM_IROH_CONNECT_OVERRIDES_PLAIN", value);
     }
 

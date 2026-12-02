@@ -583,7 +583,10 @@ impl Fleet {
                 fedimintd_features.subscribe(),
             ));
         }
-        tracing::info!(?seat_runtime, "seats run as configured by the feature policy");
+        tracing::info!(
+            ?seat_runtime,
+            "seats run as configured by the feature policy"
+        );
         let mut map = HashMap::new();
         for seat in seat_records {
             let SeatRecord {

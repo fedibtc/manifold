@@ -16,6 +16,14 @@ accepting guardian P2P traffic, or contributing to consensus. Merely being an
 unreaped process, opening its database, or briefly overlapping a replacement
 which fails before opening an authority endpoint is not the bad thing.
 
+With `seat_runtime` = `single_process`, a seat's guardian runs inside a
+seats host, a direct child that runs every seat of the daemon
+([ARCH-manifold-guardian-seat-processes](ARCH-manifold-guardian-seat-processes.md)).
+There an **old child** is the seat's guardian inside a host, and a
+**replacement** is the seat's next guardian, in the same host or a new one;
+the claim covers both, including the death, kill or loss of control of a
+host while it runs the seat.
+
 The claim does not require the old PID to be reaped before the successor daemon
 acquires the flock.
 
