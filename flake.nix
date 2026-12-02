@@ -1037,11 +1037,14 @@
         # major/minor/vendor identity, independent of the fork tag revision: this
         # 0.13 line advertises the 0.12 one, so it forms federations with 0.12 MGs.
         fedimintdRelease = "0.13.1-fedi3";
+        # The `fedimint` input's ref: the release tag, or until the next tag
+        # exists, the reviewed fork branch the release builds from.
+        fedimintSourceRef = "roboman/fedimintd-guardian-library";
         fedimintdDkgVersion = "0.12.0+fedi";
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
         fedimintdMetricVersion = "0.13.1";
-        fedimintSourceRev = "420bf77791f8cc3c1069742b41fe90a181af6787";
+        fedimintSourceRev = "30967ebcf37f246b753db0b6b4e1c9664fe45cc0";
         stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
         fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
@@ -1225,8 +1228,8 @@
               || { echo "release drift: $1 does not contain '$2' (release $release)" >&2; exit 1; }
           }
 
-          check ${./flake.nix} "fedibtc/fedimint/$tag"
-          check ${./flake.lock} '"ref": "v${fedimintdRelease}"'
+          check ${./flake.nix} "fedibtc/fedimint/${fedimintSourceRef}"
+          check ${./flake.lock} '"ref": "${fedimintSourceRef}"'
           check ${./flake.lock} '"rev": "${fedimintSourceRev}"'
           check ${./crates/service-manifold-guardian/src/lib.rs} "FEDIMINTD_VERSION_0_1: &str = \"${fedimintdDkgVersion}\""
           check ${./crates/mg/bin/build.rs} "FEDIMINT_SOURCE_REV: &str = \"${fedimintSourceRev}\""
@@ -1277,9 +1280,9 @@
               require_exact revision "${fedimintSourceRev}"
               grep -q -- "\"rev\": \"${fedimintSourceRev}\"" ${./flake.lock}
               grep -q -- "\"rev\": \"${stabilityPoolSourceRev}\"" ${./flake.lock}
-              grep -q -- "fedibtc/fedimint/v${fedimintdRelease}" ${./flake.nix}
+              grep -q -- "fedibtc/fedimint/${fedimintSourceRef}" ${./flake.nix}
               grep -q -- "fedibtc/stability-pool/${stabilityPoolSourceRev}" ${./flake.nix}
-              grep -q -- $'producer\tfedimint\tfedibtc/fedimint\tv${fedimintdRelease}\t${fedimintSourceRev}' "$manifest"
+              grep -q -- $'producer\tfedimint\tfedibtc/fedimint\t${fedimintSourceRef}\t${fedimintSourceRev}' "$manifest"
               grep -q -- $'producer\tstability_pool\tfedibtc/stability-pool\t${stabilityPoolSourceRev}\t${stabilityPoolSourceRev}' "$manifest"
               grep -Fq -- "stability-pool-client = { git = \"https://github.com/fedibtc/stability-pool\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
               grep -Fq -- "stability-pool-server = { git = \"https://github.com/fedibtc/stability-pool\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}

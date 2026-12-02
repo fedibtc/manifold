@@ -558,8 +558,34 @@ impl Fleet {
         let transfer_wake = crate::transfer_worker::TransferWake::default();
         let fedimintd_features =
             crate::fedimintd_features::follow_policy(config.fedimintd_features_policy.clone());
+        let seat_records = db.list_seats().await?;
+        // How seats run is fixed for this daemon's lifetime: read once, with
+        // every seat stopped, before the first one starts.
+        let seat_runtime = config
+            .fedimintd_features_policy
+            .borrow()
+            .as_ref()
+            .map(fedi_decentralized_domain::AdmittedFeaturePolicy::seat_runtime)
+            .unwrap_or_default();
+        let seat_nos: Vec<_> = seat_records
+            .iter()
+            .map(|record| record.facts.seat_no)
+            .collect();
+        crate::seat_process::prepare_seat_databases(&config.process, &seat_nos, seat_runtime)
+            .await?;
+        let mut config = config;
+        if seat_runtime == fedi_decentralized_domain::SeatRuntime::SingleProcess
+            && matches!(config.process_spawner, SeatProcessSpawner::Bundled)
+        {
+            config.process_spawner = SeatProcessSpawner::Hosted(crate::seats_host::SeatsHost::new(
+                config.process.clone(),
+                crate::seats_host::HostLaunch::new(&config.process),
+                fedimintd_features.subscribe(),
+            ));
+        }
+        tracing::info!(?seat_runtime, "seats run as configured by the feature policy");
         let mut map = HashMap::new();
-        for seat in db.list_seats().await? {
+        for seat in seat_records {
             let SeatRecord {
                 facts,
                 decommissioned_at_ms,
