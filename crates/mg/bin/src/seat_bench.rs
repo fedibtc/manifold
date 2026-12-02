@@ -341,6 +341,11 @@ async fn run_multi(
         None => None,
     };
     let code_version = code_version_str();
+    // fedimintd's default is 1; 0 turns the per-session checkpoint off, to
+    // separate its cost (on a shared DB every seat checkpoints the whole DB).
+    let db_checkpoint_retention: u64 = std::env::var("MG_BENCH_DB_CHECKPOINT_RETENTION")
+        .map_or(Ok(1), |value| value.parse())
+        .context("MG_BENCH_DB_CHECKPOINT_RETENTION")?;
     info!(
         seats = seats.len(),
         shared_db = shared.is_some(),
@@ -400,7 +405,7 @@ async fn run_multi(
                 bitcoin_rpc,
                 Box::new(fedimint_server_ui::setup::router),
                 Box::new(fedimint_server_ui::dashboard::router),
-                1,
+                db_checkpoint_retention,
                 Duration::from_secs(3600),
                 None,
                 ConnectionLimits::new(1000, 50),
