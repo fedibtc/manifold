@@ -16,6 +16,8 @@ mod guardian_config;
 mod heap_profile;
 #[cfg(target_os = "linux")]
 mod huge_pages;
+#[cfg(target_os = "linux")]
+mod network_report;
 mod not_enabled_by_default;
 #[cfg(feature = "embedded-operator-ui")]
 mod operator_ui;
@@ -215,6 +217,7 @@ async fn run() -> anyhow::Result<()> {
         #[cfg(target_os = "linux")]
         {
             resource_report::spawn(resource_report::Role::Fedimintd);
+            network_report::spawn(network_report::Role::Fedimintd);
             heap_profile::spawn();
         }
         let never = run_bundled_fedimintd(safe_event_layer).await?;
@@ -524,6 +527,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         )
         .bind()
         .await?;
+    #[cfg(target_os = "linux")]
+    network_report::spawn(network_report::Role::Daemon {
+        endpoint: endpoint.clone(),
+        bitcoin_backend: network_report::BitcoinBackendKind::of(&process.bitcoin_backend),
+    });
     let wallet_origin = db.wallet_origin().await?;
     let transfer_source = Arc::new(transfer_source::IrohTransferSource::new(endpoint.clone()));
     // The Nostr boundary first: the fleet starts its seats with the feature
