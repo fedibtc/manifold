@@ -22,9 +22,13 @@
 //!   to order, and when it or a peer is about to shut down. An idle
 //!   federation then exchanges a small fraction of the data it exchanges at
 //!   the normal pace. `None` keeps the normal pace.
-//! - `iroh_legacy_timeouts`, a kill switch fixed at process start: the
-//!   child's iroh endpoints use fedimint 0.12's QUIC timeouts, 60s idle and
-//!   30s keep-alive, instead of 0.13's 5s and 1s.
+//! - `iroh_legacy_timeouts`, fixed at process start: the child's iroh
+//!   endpoints use fedimint 0.12's QUIC timeouts, 60s idle and 30s
+//!   keep-alive, instead of 0.13's 5s and 1s. On unless the policy turns it
+//!   off: the 1s keep-alive on every API connection costs a seat about
+//!   5.7 MB/h each way, and clients on 0.13 still negotiate their own 5s idle
+//!   timeout, since QUIC takes the smaller one. Without any policy, as in
+//!   tests, it stays off.
 //! - `walletv2_legacy_vote_delay`, a kill switch: the child votes the
 //!   walletv2 block count one block further behind its backend's tip, as
 //!   fedimint 0.12 does.
