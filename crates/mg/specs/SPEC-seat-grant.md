@@ -8,10 +8,11 @@ grants over its admin socket
 `GetQuote` and `CreateSeat`, also for a transfer destination. As a transfer
 source it admits the destination of a seat from a grant without a badge. The
 MG dashboard's Guardian codes page drives those verbs where badgeless setup
-is on, so not in production yet. `fa-client` previews grants and forms a
+is on, so not in production yet. `fa-client` previews grants, forms a
 federation from them
-([ARCH-fa-client](../../fa-client/specs/ARCH-fa-client.md#formation-from-seatgrants));
-the Fedi app does not use it yet.
+([ARCH-fa-client](../../fa-client/specs/ARCH-fa-client.md#formation-from-seatgrants))
+and replaces its guardians with seats from them; the Fedi app does not use it
+yet.
 
 ## Record justification
 

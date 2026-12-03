@@ -45,6 +45,8 @@ use tokio::process::{Child, Command};
 
 #[path = "manifold_guardian_0_1_formation/code_based_formation.rs"]
 mod code_based_formation;
+#[path = "manifold_guardian_0_1_formation/code_based_replacement.rs"]
+mod code_based_replacement;
 #[path = "manifold_guardian_0_1_formation/fedimintd_mixed_release.rs"]
 mod fedimintd_mixed_release;
 #[path = "manifold_guardian_0_1_formation/guardian_transfer.rs"]
@@ -84,6 +86,10 @@ const PAYOUT_CRASH_SEAM_REACHED: &str = "payout-crash-seam-reached";
 /// While this file is in an MG's data dir, federations it leads form with
 /// Fedimint's v1 modules.
 const LEGACY_MODULES_ENABLE: &str = "enable-legacy-modules";
+/// A certificate beside the MG data dirs. When a test writes it, the MGs it
+/// starts trust it for HTTPS, so they reach a loopback telemetry collector
+/// that serves it.
+const TELEMETRY_CA_FILE: &str = "telemetry-ca.pem";
 const GUARDIAN_COUNT: usize = 7;
 /// The smallest federation guardian codes form.
 const CODE_GUARDIAN_COUNT: usize = 4;
@@ -229,18 +235,19 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
     let temp = mg_e2e_temp_dir()?;
     eprintln!("Manifold Guardian E2E data dir: {}", temp.display());
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
-    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
+    // A second seat on each MG takes a code seat beside the sold one.
+    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 2, GUARDIAN_COUNT);
     let (daemons, locators) = start_daemons(
         &manifold_guardian_bin,
         &temp,
         bitcoind,
-        1,
+        2,
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
+            holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         None,
@@ -296,6 +303,18 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
     exercise_guardian_telemetry(&manifold_guardian_bin, &temp, &locators[0])
         .await
         .expect("the exact bundled guardian exposes every reviewed v2 metric");
+    code_based_formation::form_code_federation_beside_sold_seats(
+        &manifold_guardian_bin,
+        &fa_cli_bin,
+        &fedimint_cli_bin,
+        &temp,
+        &locators,
+        &nostr_relay.url,
+        &iroh_overrides,
+        &fedimint_cli,
+    )
+    .await
+    .expect("badged MGs that sold seats also form a federation from guardian codes");
     shutdown_daemons(daemons)
         .await
         .expect("Manifold Guardians shut down cleanly before journal inspection");
@@ -394,7 +413,7 @@ async fn run_single_process_formation() -> anyhow::Result<()> {
         GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
+            holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         None,
@@ -440,7 +459,7 @@ async fn run_single_process_formation() -> anyhow::Result<()> {
     shutdown_daemons(daemons).await?;
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
     let mut daemons = Vec::with_capacity(GUARDIAN_COUNT);
@@ -630,7 +649,7 @@ async fn run_seat_runtime_measurement() -> anyhow::Result<()> {
         local_iroh_overrides_for_grid(port_base, u16::try_from(MEASURE_SEATS)?, MEASURE_MGS);
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
     let (daemons, locators) = start_daemons(
@@ -804,7 +823,11 @@ fn sample_children(parent: u32) -> anyhow::Result<[f64; 7]> {
 }
 
 /// Four operators each hand the FA one guardian code, and the FA forms from
-/// those codes alone: no discovery, no selection, no payment.
+/// those codes alone: no discovery, no selection, no payment. No operator has
+/// a badge (REQ-bring-your-own-guardians *Operators without a badge*), so no
+/// MG advertises, and each registers its telemetry with the unbadged
+/// collector. After formation the FA registers a custom gateway
+/// (REQ-bring-your-own-guardians *Lightning*).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manifold_guardian_0_1_forms_four_guardians_from_codes_under_defe() {
     if env::var_os(OPT_IN_ENV).is_none() {
@@ -833,8 +856,8 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
     let ResourceDescriptor::Bitcoind(bitcoind) = &bitcoind_lease.descriptor else {
         anyhow::bail!("expected bitcoind descriptor from defe");
     };
-    // Onboarding publishes each MG's Holder authorization here; the FA
-    // itself never reads the registry on this path.
+    // The MGs read the setup-payment policy here. Exclusive: the absence of
+    // advertisements is asserted by event kind.
     let nostr_relay_lease = defe
         .request_nostr_relay(SharingMode::Exclusive)
         .await
@@ -842,13 +865,37 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
     let ResourceDescriptor::NostrRelay(nostr_relay) = &nostr_relay_lease.descriptor else {
         anyhow::bail!("expected Nostr relay descriptor");
     };
-    let setup_payment_publisher =
-        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?
-            .public_key()
-            .to_string();
+    let setup_payment_keys =
+        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
+    let setup_payment_publisher = setup_payment_keys.public_key().to_string();
 
     let temp = mg_e2e_temp_dir()?;
     eprintln!("guardian-code formation E2E data dir: {}", temp.display());
+    let collectors = code_based_formation::LocalTelemetryCollectors::start(&temp).await?;
+    NostrRelayClient::connect(
+        &nostr_relay.url,
+        setup_payment_keys,
+        Duration::from_secs(10),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("connect setup-payment publisher to relay: {err}"))?
+    .publish_event(
+        EventBuilder::new(
+            Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
+            serde_json::json!({
+                "version": 1,
+                "fman_version": "0.1.0",
+                "federations": [],
+                "telemetry_registration_url": collectors.badged_url(),
+                "unbadged_telemetry_registration_url": collectors.unbadged_url(),
+            })
+            .to_string(),
+        )
+        .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("publish setup-payment policy: {err}"))?;
+
     let port_base = reserve_mg_port_grid(CODE_GUARDIAN_COUNT)?;
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, CODE_GUARDIAN_COUNT);
     let (daemons, locators) = start_daemons(
@@ -861,87 +908,28 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
         CODE_GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
+            holder_relay_url: None,
             setup_payment_publisher: &setup_payment_publisher,
         }),
         None,
     )
     .await;
 
-    let mut codes = Vec::with_capacity(CODE_GUARDIAN_COUNT);
-    for index in 0..CODE_GUARDIAN_COUNT {
-        let label = format!("e2e code {index}");
-        let issued = manifold_guardian_admin(
-            &manifold_guardian_bin,
-            &temp.join(format!("mg-{index}")),
-            &["guardian-codes", "create", "--label", &label],
-        )
-        .await?;
-        let uri = issued["status"]["uri"]
-            .as_str()
-            .with_context(|| format!("a new guardian code carries its URI: {issued}"))?;
-        codes.push(uri.to_owned());
-    }
-
+    let mgs = (0..CODE_GUARDIAN_COUNT).collect::<Vec<_>>();
+    let codes = issue_guardian_codes(&manifold_guardian_bin, &temp, &mgs).await?;
     let state_dir = temp.join("fa-codes");
-    let mut init = Command::new(&fa_cli_bin);
-    init.arg("--state-dir").arg(&state_dir).arg("init");
-    run_expect_success(init, "fa-cli init", Duration::from_secs(10)).await?;
-    let fa_fee_account_file = write_fa_fee_account_fixture(&state_dir)?;
-    let mut create = Command::new(&fa_cli_bin);
-    create
-        .arg("--state-dir")
-        .arg(&state_dir)
-        .arg("--json")
-        .arg("create-from-codes")
-        .arg("--fa-spv2-account-file")
-        .arg(fa_fee_account_file)
-        .arg("--poll-timeout-secs")
-        .arg("120");
-    for code in &codes {
-        create.arg("--guardian-code").arg(code);
-    }
-    create
-        .env("MG_E2E_LOCAL_IROH", "1")
-        .env(MG_ENDPOINT_ADDRS_ENV, mg_endpoint_addrs(&locators))
-        .env(
-            fedi_decentralized_manifold_environment::DEV_NOSTR_RELAYS_ENV,
-            &nostr_relay.url,
-        )
-        .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", &iroh_overrides);
-    let output = run_expect_success(create, "fa-cli create-from-codes", FA_CLI_TIMEOUT).await?;
-    let output: serde_json::Value = serde_json::from_str(output.trim())?;
-    let invite_code = formed_invite(&output)
-        .map(ToOwned::to_owned)
-        .with_context(|| format!("the FA forms from four guardian codes: {output}"))?;
+    let invite_code = form_from_guardian_codes(
+        &fa_cli_bin,
+        &state_dir,
+        &codes,
+        &locators,
+        &nostr_relay.url,
+        &iroh_overrides,
+    )
+    .await?;
+    assert_guardian_codes_used(&manifold_guardian_bin, &temp, &mgs).await?;
 
-    for index in 0..CODE_GUARDIAN_COUNT {
-        let grants = manifold_guardian_admin(
-            &manifold_guardian_bin,
-            &temp.join(format!("mg-{index}")),
-            &["guardian-codes", "list"],
-        )
-        .await?;
-        anyhow::ensure!(
-            grants["grants"][0]["status"]["state"] == "used",
-            "MG {index} records its code as used by the formation: {grants}"
-        );
-    }
-
-    // A code-based federation also commits Fedi's social backup module
-    // (SPEC-seat-grant *Modules*).
-    assert_formation_module_set(
-        &temp,
-        CODE_GUARDIAN_COUNT,
-        &[
-            "fedi-social",
-            "lnv2",
-            "meta",
-            "mintv2",
-            stability_pool_common::KIND.as_str(),
-            "walletv2",
-        ],
-    )?;
+    assert_code_based_module_set(&temp, &mgs, 0)?;
     let fedimint_cli = FedimintCli {
         bin: &fedimint_cli_bin,
         data_dir: temp.join("fedimint-cli-client"),
@@ -956,9 +944,149 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
         .await
         .context("fedimint-cli joins the federation formed from guardian codes")?;
     wait_for_seat_bindings_consensus(&fedimint_cli, CODE_GUARDIAN_COUNT).await?;
+
+    // Every MG registers with the unbadged collector and none with the badged
+    // one. Registration needs the policy, which an MG reads from the relay
+    // beside its advertisement loop, so by then a badged MG would also have
+    // advertised; none did.
+    let mut service_pubkeys = BTreeSet::new();
+    for index in 0..CODE_GUARDIAN_COUNT {
+        let status = manifold_guardian_admin(
+            &manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &["onboarding"],
+        )
+        .await?;
+        service_pubkeys.insert(
+            status["service_nostr_pubkey"]
+                .as_str()
+                .with_context(|| format!("MG {index} reports its service key: {status}"))?
+                .to_owned(),
+        );
+    }
+    collectors
+        .wait_for_unbadged_targets(&service_pubkeys)
+        .await?;
+    anyhow::ensure!(
+        collectors.badged_connections() == 0,
+        "an MG without a badge dialed the badged collector"
+    );
+    code_based_formation::assert_no_mg_advertisements(&nostr_relay.url).await?;
+
+    // The FA attaches a custom gateway it found itself; every guardian lists
+    // it.
+    register_gateway_with_every_guardian(&state_dir, &locators).await?;
+    assert_every_guardian_lists_gateway(&fedimint_cli, CODE_GUARDIAN_COUNT).await?;
+
     shutdown_daemons(daemons).await?;
+    drop(collectors);
+    defe.release(nostr_relay_lease.handle_id).await?;
     defe.release(bitcoind_lease.handle_id).await?;
     std::fs::remove_dir_all(&temp)?;
+    Ok(())
+}
+
+/// Seat number `seat` of every MG at `mgs` committed the modules of a
+/// code-based federation, Fedi's social backup module among them
+/// (SPEC-seat-grant *Modules*).
+fn assert_code_based_module_set(temp: &Path, mgs: &[usize], seat: usize) -> anyhow::Result<()> {
+    assert_formation_module_set(
+        temp,
+        mgs,
+        seat,
+        &[
+            "fedi-social",
+            "lnv2",
+            "meta",
+            "mintv2",
+            stability_pool_common::KIND.as_str(),
+            "walletv2",
+        ],
+    )
+}
+
+/// Have the MGs at `mgs` each issue one guardian code; returns their URIs.
+async fn issue_guardian_codes(
+    manifold_guardian_bin: &Path,
+    temp: &Path,
+    mgs: &[usize],
+) -> anyhow::Result<Vec<String>> {
+    let mut codes = Vec::with_capacity(mgs.len());
+    for &index in mgs {
+        let label = format!("e2e code {index}");
+        let issued = manifold_guardian_admin(
+            manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &["guardian-codes", "create", "--label", &label],
+        )
+        .await?;
+        let uri = issued["status"]["uri"]
+            .as_str()
+            .with_context(|| format!("a new guardian code carries its URI: {issued}"))?;
+        codes.push(uri.to_owned());
+    }
+    Ok(codes)
+}
+
+/// Form a federation in a new FA state from `codes` alone; returns its invite.
+async fn form_from_guardian_codes(
+    fa_cli_bin: &Path,
+    state_dir: &Path,
+    codes: &[String],
+    locators: &[String],
+    relay_url: &str,
+    iroh_overrides: &str,
+) -> anyhow::Result<String> {
+    let mut init = Command::new(fa_cli_bin);
+    init.arg("--state-dir").arg(state_dir).arg("init");
+    run_expect_success(init, "fa-cli init", Duration::from_secs(10)).await?;
+    let fa_fee_account_file = write_fa_fee_account_fixture(state_dir)?;
+    let mut create = Command::new(fa_cli_bin);
+    create
+        .arg("--state-dir")
+        .arg(state_dir)
+        .arg("--json")
+        .arg("create-from-codes")
+        .arg("--fa-spv2-account-file")
+        .arg(fa_fee_account_file)
+        .arg("--poll-timeout-secs")
+        .arg("120");
+    for code in codes {
+        create.arg("--guardian-code").arg(code);
+    }
+    create
+        .env("MG_E2E_LOCAL_IROH", "1")
+        .env(MG_ENDPOINT_ADDRS_ENV, mg_endpoint_addrs(locators))
+        .env(
+            fedi_decentralized_manifold_environment::DEV_NOSTR_RELAYS_ENV,
+            relay_url,
+        )
+        .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", iroh_overrides);
+    let output = run_expect_success(create, "fa-cli create-from-codes", FA_CLI_TIMEOUT).await?;
+    let output: serde_json::Value = serde_json::from_str(output.trim())?;
+    formed_invite(&output)
+        .map(ToOwned::to_owned)
+        .with_context(|| format!("the FA forms from {} guardian codes: {output}", codes.len()))
+}
+
+/// Each MG at `mgs` lists its one guardian code as used.
+async fn assert_guardian_codes_used(
+    manifold_guardian_bin: &Path,
+    temp: &Path,
+    mgs: &[usize],
+) -> anyhow::Result<()> {
+    for &index in mgs {
+        let grants = manifold_guardian_admin(
+            manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &["guardian-codes", "list"],
+        )
+        .await?;
+        anyhow::ensure!(
+            grants["grants"][0]["status"]["state"] == "used",
+            "MG {index} records its code as used by the formation: {grants}"
+        );
+    }
     Ok(())
 }
 
@@ -1016,7 +1144,7 @@ async fn run_multi_relay_liveness() -> anyhow::Result<()> {
         1,
         Some(NostrEnv {
             relay_urls: &relay_urls,
-            holder_relay_url: &live_relay.url,
+            holder_relay_url: Some(&live_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         None,
@@ -1108,7 +1236,7 @@ async fn run_formed_fleet_restore() -> anyhow::Result<()> {
             .to_string();
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
 
@@ -1338,7 +1466,7 @@ async fn run_diverged_hosts_restore() -> anyhow::Result<()> {
             .to_string();
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
 
@@ -1565,7 +1693,7 @@ async fn run_real_seat_lifecycle() -> anyhow::Result<()> {
         GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
+            holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         None,
@@ -1856,7 +1984,7 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
     let (mut daemons, locators) = start_daemons(
@@ -3371,7 +3499,7 @@ async fn formed_seat_clients(
         .as_array()
         .context("formed FA status carries seats")?;
     anyhow::ensure!(
-        seats.len() == GUARDIAN_COUNT,
+        seats.len() == mg_locators.len(),
         "formed FA retained every seat"
     );
     let mg_locators = mg_locators
@@ -3402,12 +3530,47 @@ async fn formed_seat_clients(
     Ok(clients)
 }
 
+/// The public gateway URL the FA registers with every guardian.
+const TEST_GATEWAY_API: &str = "https://gateway.example/";
+
+/// Each guardian, asked alone, lists [`TEST_GATEWAY_API`] among its LNv2
+/// gateways: a registration lands in every guardian's own list, which the
+/// FA's threshold read (`read_lnv2_gateways`) then aggregates.
+async fn assert_every_guardian_lists_gateway(
+    fedimint_cli: &FedimintCli<'_>,
+    guardian_count: usize,
+) -> anyhow::Result<()> {
+    for peer in 0..guardian_count {
+        let listed = fedimint_cli
+            .run_json(
+                &[
+                    "module",
+                    "lnv2",
+                    "gateways",
+                    "list",
+                    "--peer",
+                    &peer.to_string(),
+                ],
+                Duration::from_secs(30),
+            )
+            .await
+            .with_context(|| format!("guardian {peer} lists its LNv2 gateways"))?;
+        anyhow::ensure!(
+            listed
+                .as_array()
+                .is_some_and(|gateways| gateways.iter().any(|url| url == TEST_GATEWAY_API)),
+            "guardian {peer} lists the registered gateway: {listed}"
+        );
+    }
+    Ok(())
+}
+
 async fn register_gateway_with_every_guardian(
     state_dir: &Path,
     mg_locators: &[String],
 ) -> anyhow::Result<()> {
     let (keypair, fa_id) = test_fa_keypair(state_dir)?;
-    let gateway_api = GatewayApiUrl::try_from("https://gateway.example/")
+    let gateway_api = GatewayApiUrl::try_from(TEST_GATEWAY_API)
         .context("construct canonical public gateway URL")?;
     let endpoint = Endpoint::bind(presets::N0DisableRelay)
         .await
@@ -3902,7 +4065,7 @@ async fn run_fa_crash_recovery() -> anyhow::Result<()> {
         GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
+            holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         Some(callback_server.origin()),
@@ -4618,7 +4781,8 @@ async fn wait_for_callbacks_pending_after_attempt(
 fn assert_formation_has_v2_module_set(temp: &Path, guardian_count: usize) -> anyhow::Result<()> {
     assert_formation_module_set(
         temp,
-        guardian_count,
+        &(0..guardian_count).collect::<Vec<_>>(),
+        0,
         &[
             "lnv2",
             "meta",
@@ -4629,17 +4793,19 @@ fn assert_formation_has_v2_module_set(temp: &Path, guardian_count: usize) -> any
     )
 }
 
-/// Every guardian's first seat committed exactly the `expected` module kinds.
+/// Seat number `seat` of every MG at `mgs` committed exactly the `expected`
+/// module kinds.
 fn assert_formation_module_set(
     temp: &Path,
-    guardian_count: usize,
+    mgs: &[usize],
+    seat: usize,
     expected: &[&str],
 ) -> anyhow::Result<()> {
     let expected = expected.iter().copied().collect::<BTreeSet<_>>();
-    for index in 0..guardian_count {
+    for index in mgs {
         let path = temp
             .join(format!("mg-{index}"))
-            .join("seats/0/data/consensus.json");
+            .join(format!("seats/{seat}/data/consensus.json"));
         let config: serde_json::Value = serde_json::from_slice(
             &std::fs::read(&path).with_context(|| format!("read {}", path.display()))?,
         )
@@ -4755,7 +4921,7 @@ async fn run_paid_formation(payment_mint: MintGeneration) -> anyhow::Result<()> 
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 2, PAID_GUARDIAN_COUNT);
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
     let (mut daemons, locators) = start_daemons(
@@ -4806,7 +4972,8 @@ async fn run_paid_formation(payment_mint: MintGeneration) -> anyhow::Result<()> 
         }
         assert_formation_module_set(
             &temp,
-            PAID_GUARDIAN_COUNT,
+            &(0..PAID_GUARDIAN_COUNT).collect::<Vec<_>>(),
+            0,
             &[
                 "ln",
                 "meta",
@@ -6281,8 +6448,9 @@ struct NostrEnv<'a> {
     /// Complete relay list for `MANIFOLD_DEV_NOSTR_RELAYS`
     /// (whitespace- or comma-separated). The daemon pools over all of them.
     relay_urls: &'a str,
-    /// The one relay the test Holder issuer publishes the authorization to.
-    holder_relay_url: &'a str,
+    /// The one relay the test Holder issuer publishes the authorization to,
+    /// or `None` for an MG its operator sets up without a badge.
+    holder_relay_url: Option<&'a str>,
     setup_payment_publisher: &'a str,
 }
 
@@ -6418,6 +6586,11 @@ fn spawn_routed_manifold_guardian(
             fedi_decentralized_manifold_environment::DEV_PUSH_GATEWAY_ORIGIN_ENV,
             origin,
         );
+    }
+    // Inert unless the test creates the file before it starts the MGs.
+    let telemetry_ca = data_dir.with_file_name(TELEMETRY_CA_FILE);
+    if telemetry_ca.is_file() {
+        command.env("SSL_CERT_FILE", telemetry_ca);
     }
     // Inert unless the test creates the file before a formation.
     command.env(
@@ -6850,9 +7023,10 @@ async fn onboard_new_manifold_guardian(
 }
 
 /// Walk the staged wizard from the daemon's durable cursor to completion:
-/// publish a test Holder authorization when the stage asks for one, then
-/// configure the initial offer. Also the tail of a restore, which re-enters
-/// the wizard at the authorization stage rather than at a formed fleet.
+/// publish a test Holder authorization when the stage asks for one, or skip
+/// it for an MG without a badge, then configure the initial offer. Also the
+/// tail of a restore, which re-enters the wizard at the authorization stage
+/// rather than at a formed fleet.
 async fn complete_onboarding_stages(
     manifold_guardian_bin: &Path,
     data_dir: &Path,
@@ -6868,48 +7042,29 @@ async fn complete_onboarding_stages(
         return Ok(());
     }
     if stage == "holder_authorization" {
-        let subject = onboarding["service_nostr_pubkey"]
-            .as_str()
-            .context("onboarding response has a service Nostr pubkey")?;
-        let authorization_request = serde_json::json!({ "subject_pubkey": subject }).to_string();
-        let issuer = manifold_guardian_bin.with_file_name("manifold-test-issuer");
-        run_expect_success(
-            {
-                let mut command = Command::new(issuer);
-                command.args([
-                    "--environment",
-                    "development",
-                    "--relay",
-                    nostr.holder_relay_url,
-                    "--authorization-request",
-                    &authorization_request,
-                    "--publish-mg-authorization",
-                ]);
-                command
-            },
-            "publish test Holder authorization",
-            Duration::from_secs(30),
-        )
-        .await?;
-        // Each refresh is one relay read, and the relay may not serve the
-        // just-published event to the first one. Ask until the daemon has
-        // observed it, as the operator's setup screen does.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            let refreshed = manifold_guardian_admin(
-                manifold_guardian_bin,
-                data_dir,
-                &["refresh-holder-authorizations"],
-            )
-            .await?;
-            if refreshed["stage"] != "holder_authorization" {
-                break;
+        match nostr.holder_relay_url {
+            Some(holder_relay_url) => {
+                enroll_test_holder_authorization(
+                    manifold_guardian_bin,
+                    data_dir,
+                    &onboarding,
+                    holder_relay_url,
+                )
+                .await?;
             }
-            anyhow::ensure!(
-                tokio::time::Instant::now() < deadline,
-                "the daemon never observed its published Holder authorization: {refreshed}"
-            );
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            // The operator runs this MG without a badge.
+            None => {
+                let skipped = manifold_guardian_admin(
+                    manifold_guardian_bin,
+                    data_dir,
+                    &["onboard", "skip-holder-authorization"],
+                )
+                .await?;
+                anyhow::ensure!(
+                    skipped["stage"] == "initial_offer",
+                    "skipping Holder authorization moves setup to the initial offer: {skipped}"
+                );
+            }
         }
     }
     let max_seats = max_seats.to_string();
@@ -6930,6 +7085,60 @@ async fn complete_onboarding_stages(
         "unlimited",
     ];
     manifold_guardian_admin(manifold_guardian_bin, data_dir, &offer).await?;
+    Ok(())
+}
+
+/// Publish a test Holder authorization for the daemon's service key and wait
+/// until the daemon observes it.
+async fn enroll_test_holder_authorization(
+    manifold_guardian_bin: &Path,
+    data_dir: &Path,
+    onboarding: &serde_json::Value,
+    holder_relay_url: &str,
+) -> anyhow::Result<()> {
+    let subject = onboarding["service_nostr_pubkey"]
+        .as_str()
+        .context("onboarding response has a service Nostr pubkey")?;
+    let authorization_request = serde_json::json!({ "subject_pubkey": subject }).to_string();
+    let issuer = manifold_guardian_bin.with_file_name("manifold-test-issuer");
+    run_expect_success(
+        {
+            let mut command = Command::new(issuer);
+            command.args([
+                "--environment",
+                "development",
+                "--relay",
+                holder_relay_url,
+                "--authorization-request",
+                &authorization_request,
+                "--publish-mg-authorization",
+            ]);
+            command
+        },
+        "publish test Holder authorization",
+        Duration::from_secs(30),
+    )
+    .await?;
+    // Each refresh is one relay read, and the relay may not serve the
+    // just-published event to the first one. Ask until the daemon has
+    // observed it, as the operator's setup screen does.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let refreshed = manifold_guardian_admin(
+            manifold_guardian_bin,
+            data_dir,
+            &["refresh-holder-authorizations"],
+        )
+        .await?;
+        if refreshed["stage"] != "holder_authorization" {
+            break;
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the daemon never observed its published Holder authorization: {refreshed}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     Ok(())
 }
 
