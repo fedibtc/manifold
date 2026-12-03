@@ -789,7 +789,9 @@ Each candidate also carries advice, replace or wait, judged against the
 policy's separate `replacement_advice` thresholds rather than the flag's: a
 revoked holder, an absence of at least the advised duration, or a weekly or
 monthly score below the advised floor advises replacing, naming the
-strongest such evidence; anything else, including disconnection without a
+strongest such evidence. A score counts only once f+1 other reporters
+observed at least a quarter of its window, so fresh scores after formation
+or a guardian transfer advise waiting; anything else, including disconnection without a
 last-seen time, advises waiting. Advice never blocks replacement.
 
 `run_replacement_checks` is a consumer-driven future whose timing belongs to

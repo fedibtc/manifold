@@ -10,7 +10,9 @@ use fedi_decentralized_domain::{
 use fedi_decentralized_nostr_clients::FaNostrClient;
 use fedi_decentralized_peer_badge_verifier::PeerBadgeVerificationError;
 use fedi_decentralized_service_manifold_guardian::ManifoldGuardianService;
-use fedimint_core::peer_availability::merge_peer_availability;
+use fedimint_core::peer_availability::{
+    PEER_AVAILABILITY_WINDOWS_SECS, PeerAvailability, merge_peer_availability,
+};
 use fedimint_core::runtime::timeout;
 use fedimint_core::{NumPeersExt as _, PeerId};
 use futures::future::join_all;
@@ -299,6 +301,41 @@ where
     }
 }
 
+/// Share of a score window, in basis points, that the reporters must have
+/// observed before a low score advises replacing: about 2 days of the week's
+/// window and 8.6 days of the month's. Below it, as just after a guardian
+/// transfer resets the moved peer or soon after formation, a score reflects
+/// minutes or hours and advises waiting. The flag itself is unaffected.
+const MIN_ADVICE_COVERAGE_BPS: u16 = 2_500;
+
+/// How much of window `index` the reporters other than `peer` observed for
+/// it: the [`NumPeers::one_honest`]-th highest coverage, so that `f` lying
+/// reporters cannot raise it above every honest one. Coverage since the
+/// peer's reset replaces the shared coverage. `None` with fewer reports.
+fn observed_coverage(
+    availability: &BTreeMap<PeerId, PeerAvailability>,
+    index: usize,
+    peer: PeerId,
+    one_honest: usize,
+) -> Option<u16> {
+    let mut coverages = availability
+        .iter()
+        .filter(|(reporter, _)| **reporter != peer)
+        .filter_map(|(_, report)| report.windows.get(index))
+        .filter(|window| Some(&window.window_secs) == PEER_AVAILABILITY_WINDOWS_SECS.get(index))
+        .map(|window| {
+            window
+                .peer_coverage_bps
+                .get(&peer)
+                .copied()
+                .unwrap_or(window.coverage_bps)
+        })
+        .filter(|coverage| *coverage <= 10_000)
+        .collect::<Vec<_>>();
+    coverages.sort_unstable_by(|a, b| b.cmp(a));
+    coverages.get(one_honest.checked_sub(1)?).copied()
+}
+
 fn replacement_reasons(
     reports: &GuardianReports,
     policy: &AdmittedFeaturePolicy,
@@ -377,7 +414,10 @@ fn replacement_reasons(
                         basis_points: *score,
                     }
                 };
-                if *score < u16::from(advised) * 100 {
+                if *score < u16::from(advised) * 100
+                    && observed_coverage(&availability, index, *peer, num_peers.one_honest())
+                        .is_some_and(|coverage| coverage >= MIN_ADVICE_COVERAGE_BPS)
+                {
                     replace.push(reason.clone());
                 }
                 if *score < u16::from(minimum) * 100 {

@@ -196,8 +196,8 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   and per field: absent means 604,800 seconds (7 days), 60 and 80. It does not
   change which guardians are flagged, and MGs ignore it. FAs that predate it
   ignore it and give no advice. Consumers older than unknown field admission
-  reject a publication that sets it, so Fedi sets it only after those
-  consumers have upgraded;
+  reject a publication that sets it, so Fedi sets it only in the feature
+  snapshot, which those consumers do not read;
 - `support_nostr_pubkey`, the Fedi support key MG operators chat with
   ([SPEC-mg-support-chat](../crates/mg/specs/SPEC-mg-support-chat.md)),
   as a Nostr public key. Optional: absent means the MG uses the key its

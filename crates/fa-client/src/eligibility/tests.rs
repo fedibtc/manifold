@@ -500,3 +500,62 @@ fn advice_replaces_a_revoked_holder_even_with_good_uptime() {
         .revoked();
     assert_eq!(absent.advice(), replace(ReplacementReason::HolderRevoked));
 }
+
+/// Peer 0 scored `score` by reporters 1 to 3, which observed `coverages`
+/// of both windows for it.
+fn covered(coverages: [u16; 3], score: u16) -> GuardianReports {
+    let mut reports = observed(NOW, score, score);
+    for (reporter, coverage) in (1..=3).zip(coverages) {
+        for window in &mut reports
+            .availability
+            .get_mut(&PeerId::from(reporter))
+            .unwrap()
+            .windows
+        {
+            window.coverage_bps = coverage;
+        }
+    }
+    reports
+}
+
+#[test]
+fn advice_waits_on_scores_from_too_little_observation() {
+    // Just after a transfer resets the moved peer: it is flagged on its
+    // fresh scores, but minutes of data do not advise replacing it.
+    let mut reports = reports();
+    for reporter in [1, 2, 3] {
+        reset_availability(&mut reports, reporter, 10, Some(0));
+    }
+    let (reasons, advice_) = advice(&reports);
+    assert_eq!(
+        reasons,
+        vec![
+            ReplacementReason::LowWeekScore { basis_points: 0 },
+            ReplacementReason::LowMonthScore { basis_points: 0 },
+        ]
+    );
+    assert_eq!(advice_, ReplacementAdvice::Wait);
+
+    // Both sides of the floor.
+    assert_eq!(
+        advice(&covered([2_499; 3], 5_000)).1,
+        ReplacementAdvice::Wait
+    );
+    assert_eq!(
+        advice(&covered([2_500; 3], 5_000)).1,
+        replace(ReplacementReason::LowWeekScore {
+            basis_points: 5_000
+        })
+    );
+    // One reporter claiming full coverage cannot lift the f+1-th.
+    assert_eq!(
+        advice(&covered([10_000, 2_499, 2_499], 5_000)).1,
+        ReplacementAdvice::Wait
+    );
+    assert_eq!(
+        advice(&covered([10_000, 2_500, 100], 5_000)).1,
+        replace(ReplacementReason::LowWeekScore {
+            basis_points: 5_000
+        })
+    );
+}
