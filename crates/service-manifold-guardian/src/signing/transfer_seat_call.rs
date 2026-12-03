@@ -1,4 +1,4 @@
-//! Required destination admission outside the unchanged signed transfer payload.
+//! Destination admission outside the unchanged signed transfer payload.
 
 #[cfg(test)]
 mod tests;
@@ -31,24 +31,33 @@ impl std::fmt::Debug for DestinationAdmissionProof {
     }
 }
 
-/// Transfer-specific outer envelope carrying required destination admission.
+/// Transfer-specific outer envelope carrying destination admission.
 ///
 /// The nested signed request preserves its exact payload bytes and signature.
-/// Missing or null proof is rejected.
+/// A destination with a PeerBadge attaches its proof; one without a badge
+/// sends none, leaving the field out. The source decides whether it needs
+/// one: a seat that came from a SeatGrant admits the destination its FA
+/// names without a proof, and every other seat refuses a call without one
+/// (SPEC-guardian-transfer). Releases before
+/// [`crate::CODE_SEAT_TRANSFER_API_VERSION`] refuse a missing or null proof
+/// at the decoder.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TransferSeatCall {
     /// Original signed request, without parsing or rebuilding its payload.
     request: MgSignedRequest<TransferSeatRequest>,
-    /// Required request-bound badge-subject co-signature.
-    destination_proof: DestinationAdmissionProof,
+    /// Request-bound badge-subject co-signature, when the destination has a
+    /// badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination_proof: Option<DestinationAdmissionProof>,
 }
 
 /// Proof context obtainable only after authenticating the original request.
 pub struct DestinationAdmission {
     /// Digest of the exact authenticated request bytes.
     request_digest: [u8; 32],
-    /// Received subject proof; still requires complete trust verification.
-    proof: DestinationAdmissionProof,
+    /// Received subject proof, if any; still requires complete trust
+    /// verification.
+    proof: Option<DestinationAdmissionProof>,
 }
 
 impl std::fmt::Debug for TransferSeatCall {
@@ -87,10 +96,11 @@ fn proof_digest(
 }
 
 impl TransferSeatCall {
-    /// Attach a subject proof without changing any service-signed bytes.
+    /// Attach a subject proof, or none for a destination without a badge,
+    /// without changing any service-signed bytes.
     pub fn new(
         request: MgSignedRequest<TransferSeatRequest>,
-        destination_proof: DestinationAdmissionProof,
+        destination_proof: Option<DestinationAdmissionProof>,
     ) -> Self {
         Self {
             request,
@@ -115,26 +125,28 @@ impl TransferSeatCall {
 
 impl DestinationAdmission {
     /// Bound size and version, then authenticate the subject's request co-signature.
+    /// A call without a proof fails here.
     ///
     /// This is not credential admission: the caller must also verify issuance,
     /// authorization, source trust policy, and fresh issuer revocation.
     pub fn verify_subject(&self) -> Result<&HolderAuthorizationEnvelope, AuthError> {
-        if self.proof.version != 1 {
+        let proof = self.proof.as_ref().ok_or(AuthError::BadSignature)?;
+        if proof.version != 1 {
             return Err(AuthError::BadSignature);
         }
-        let size = serde_json_canonicalizer::to_vec(&self.proof)
+        let size = serde_json_canonicalizer::to_vec(proof)
             .map_err(|err| AuthError::Serialize(err.to_string()))?
             .len();
         if size > DESTINATION_ADMISSION_MAX_BYTES {
             return Err(AuthError::BadSignature);
         }
-        let envelope = &self.proof.holder_authorization;
+        let envelope = &proof.holder_authorization;
         let subject = envelope.holder_authorization.authorization.subject_pubkey.0;
         let key =
             XOnlyPublicKey::from_slice(&subject.to_bytes()).map_err(|_| AuthError::BadSignature)?;
         SECP256K1
             .verify_schnorr(
-                &self.proof.signature.0,
+                &proof.signature.0,
                 &proof_digest(self.request_digest, envelope)?,
                 &key,
             )

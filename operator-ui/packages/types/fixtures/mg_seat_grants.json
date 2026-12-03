@@ -1,0 +1,30 @@
+{
+  "grants": [
+    {
+      "grant_nonce": "7777777777777777777777777777777777777777777777777777777777777777",
+      "issued_at": 1753300000,
+      "label": null,
+      "status": {
+        "state": "revoked"
+      }
+    },
+    {
+      "grant_nonce": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "issued_at": 1753400000,
+      "label": "Cedar family",
+      "status": {
+        "seat_id": "0707070707070707070707070707070707070707070707070707070707070707",
+        "state": "used"
+      }
+    },
+    {
+      "grant_nonce": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "issued_at": 1753500000,
+      "label": "Book club",
+      "status": {
+        "state": "unused",
+        "uri": "manifold:seat-grant?v=1&env=development&node=a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0&key=4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa&grant=eyJncmFudF9ub25jZSI6IjVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWEiLCJpbnN0YWxsYXRpb24iOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlIiwiaXNzdWVkX2F0IjoxNzUzNTAwMDAwLCJsYWJlbCI6IkJvb2sgY2x1YiJ9&sig=33dd2ff96722771034eb6659b0891ed820eecdccfeb9f74dfa677631682c8c7b5cba389ca3997cddd264472fc44cf624755fe1f3cd4b82f4d0c91858e1e1b02f"
+      }
+    }
+  ]
+}

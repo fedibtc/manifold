@@ -11,7 +11,9 @@ impl Fleet {
     /// holding the key the FA named in the grant receives the guardian,
     /// however it obtained the grant. Without `may_start`, only a seat that
     /// already stopped for a transfer answers. Destination PeerBadge admission
-    /// still applies to every request, including retries after retirement.
+    /// applies to every request, including retries after retirement, unless
+    /// the seat came from a SeatGrant: its operator delegated replacement to
+    /// the FA, so the destination the FA's grant names is admitted as is.
     pub(crate) async fn transfer_seat(
         &self,
         request: TransferSeatRequest,
@@ -46,11 +48,16 @@ impl Fleet {
             .replacement_admissions
             .try_acquire()
             .map_err(|_| SeatVerbError::ReplacementGuardianUnverified)?;
-        self.config
-            .replacement_guardian_verifier
-            .verify(&admission)
-            .await
-            .map_err(|_| SeatVerbError::ReplacementGuardianUnverified)?;
+        // A seat from a SeatGrant was given to whichever FA redeemed it, with
+        // every later replacement, so the FA's grant is the whole admission.
+        // A restore keeps the redemption with the seat.
+        if seat.facts().seat_grant.is_none() {
+            self.config
+                .replacement_guardian_verifier
+                .verify(&admission)
+                .await
+                .map_err(|_| SeatVerbError::ReplacementGuardianUnverified)?;
+        }
         let key = self.identity.derive_service_signing_key();
         let material = seat.transfer_out(signed, key).await;
         // The guardian's stop, which frees its capacity, lands between

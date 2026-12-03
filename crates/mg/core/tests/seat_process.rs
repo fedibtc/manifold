@@ -172,6 +172,7 @@ async fn child_starts_with_the_given_features_in_its_environment() {
         aleph_idle_round_delay_ms: Some(250),
         iroh_legacy_timeouts: true,
         walletv2_legacy_vote_delay: false,
+        p2p_sequential_frame_reads: true,
     };
 
     let mut child = SeatProcess::start(
@@ -196,6 +197,7 @@ async fn child_starts_with_the_given_features_in_its_environment() {
             "aleph_idle_round_delay_ms": 250,
             "iroh_legacy_timeouts": true,
             "walletv2_legacy_vote_delay": false,
+            "p2p_sequential_frame_reads": true,
         })
     );
 }

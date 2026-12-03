@@ -337,22 +337,28 @@ impl ManifoldGuardianNostr {
         self.inner.holder_authorizations.borrow().clone()
     }
 
-    /// Co-sign one transfer attempt with the live enrolled badge subject.
+    /// Co-sign one transfer attempt with the live enrolled badge subject, or
+    /// `None` when this MG has no badge: a source seat that came from a
+    /// SeatGrant admits such a destination, and every other source refuses
+    /// it (SPEC-guardian-transfer).
     ///
-    /// Missing or malformed local material makes the attempt unavailable.
+    /// Malformed local material makes the attempt unavailable.
     pub fn transfer_admission_proof(
         &self,
         request: &fedi_decentralized_service_manifold_guardian::MgSignedRequest<
             fedi_decentralized_service_manifold_guardian::TransferSeatRequest,
         >,
-    ) -> anyhow::Result<fedi_decentralized_service_manifold_guardian::DestinationAdmissionProof>
-    {
+    ) -> anyhow::Result<
+        Option<fedi_decentralized_service_manifold_guardian::DestinationAdmissionProof>,
+    > {
         use fedi_decentralized_service_manifold_guardian::{
             DestinationAdmissionProof, ManagerSignature,
         };
         let envelopes = self.holder_authorizations();
-        let [envelope] = envelopes.as_slice() else {
-            anyhow::bail!("transfer admission material unavailable");
+        let envelope = match envelopes.as_slice() {
+            [] => return Ok(None),
+            [envelope] => envelope,
+            _ => anyhow::bail!("transfer admission material ambiguous"),
         };
         anyhow::ensure!(
             envelope.holder_authorization.authorization.subject_pubkey.0
@@ -376,7 +382,7 @@ impl ManifoldGuardianNostr {
                 <= fedi_decentralized_service_manifold_guardian::DESTINATION_ADMISSION_MAX_BYTES,
             "transfer admission material too large"
         );
-        Ok(proof)
+        Ok(Some(proof))
     }
 
     /// Subscribe to feature policy independently of whether paid setup is available.

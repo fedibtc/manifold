@@ -3,7 +3,7 @@
 ## Status
 
 Paid quoting checks the authenticated common setup-payment membership and quotes a configured gross price; minimum-net-revenue pricing remains unimplemented.
-Quoting from a SeatGrant is not implemented.
+Quoting from a SeatGrant is implemented on the MG; no FA presents one yet.
 
 The guardian transfer verbs `PullSeat`, `TransferSeat`, `ReplaceSeatBinding`,
 and `RemoveSeat` are implemented in normal daemon builds. The effective feature policy's `guardian_transfer_v2` flag controls whether an MG starts new
@@ -51,7 +51,10 @@ covers every current verb, including the guardian transfer whose
 `TransferSeat` carries the destination's admission proof. Releases before
 it changed verb shapes without a version, so an MG from before `GetVersion`
 promises no current shape. A change to a verb's wire shape or a new verb
-takes the next version. The answer is a
+takes the next version. Version 2 added `GetFedimintStats`. Version 3 lets
+`TransferSeat` leave out the admission proof, which a source seat that came
+from a SeatGrant does not need, so an MG without a badge can take such a
+seat ([SPEC-guardian-transfer](./SPEC-guardian-transfer.md)). The answer is a
 constant of the build and reads no state; it describes the build, not
 whether the policy lets the MG start a transfer. A reader ignores fields it
 does not know. An MG from before `GetVersion` answers with the RPC layer's
@@ -385,7 +388,10 @@ including `UnsupportedVersion`, `UnsupportedFederationSize`,
 `PlanNotOffered`, `PaymentFederationNotAccepted` (both at `GetQuote` only),
 and retryable `PaymentFederationUnavailable`,
 `InvalidPayment`, `UnknownSeat`, `WrongState`,
-`SeatUnavailable`, `InvalidDkgInput`, and `FederationIsRunning`.
+`SeatUnavailable`, `InvalidDkgInput`, `FederationIsRunning`, and
+`SeatGrantUnusable` (a used, revoked or other-install SeatGrant, at `GetQuote` and
+`CreateSeat`; [SPEC-seat-grant](./SPEC-seat-grant.md)). An old FA never
+presents a grant, so it never receives the last.
 A refusal of a paid presentation is not an error: it is a signed `CreateSeat`
 refusal carrying the refund transaction, and `OfferChanged` — a quote presented
 under a superseded offer epoch — is the only reason one is issued.

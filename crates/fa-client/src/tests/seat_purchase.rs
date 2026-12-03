@@ -591,9 +591,11 @@ fn a_backup_without_past_hosts_keeps_its_earlier_encoding() {
         seats: Vec::new(),
         liquidity: None,
         past_hosts: Vec::new(),
+        guardian_source: crate::GuardianSource::VerifiedSelection,
     };
     let json = serde_json::to_value(&payload).unwrap();
     assert!(json.get("past_hosts").is_none());
+    assert!(json.get("guardian_source").is_none());
     let mut with_past_host = payload.clone();
     with_past_host.past_hosts = vec![crate::backup::FaBackupPastHost {
         mg_identity: test_mg_id(MOVED),

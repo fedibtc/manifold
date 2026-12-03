@@ -79,3 +79,19 @@ it('should give the list and the detail page one cache key and one polling polic
   expect(detail.queryKey).toEqual(list.queryKey);
   expect(detail.refetchInterval).toBe(list.refetchInterval);
 });
+
+// A removed seat has handed its guardian away and deleted its data: nothing left
+// to watch. A transferred seat still turns into a removed one, so it keeps the
+// settled cadence until it does.
+it('should stop polling a removed seat and keep polling a transferred one', () => {
+  expect(
+    seatStatusRefetchInterval(
+      answered('seat-removed', { state: 'active', health: 'unavailable', phase: 'Removed' })
+    )
+  ).toBe(false);
+  expect(
+    seatStatusRefetchInterval(
+      answered('seat-transferred', { state: 'active', health: 'unavailable', phase: 'Transferred' })
+    )
+  ).toBe(LIST_POLL_MS);
+});

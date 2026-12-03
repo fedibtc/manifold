@@ -13,10 +13,11 @@ import type {
   PayoutJob,
   PayoutJobStatusResponse,
   PayoutScope,
-  Plan
+  Plan,
+  SeatGrantEntry
 } from '@operator-ui/types';
 import { mockEcashToken } from '@/mocks/ecash-token';
-import { mockGuardianLinkOffer } from '@/mocks/scenarios';
+import { mockGuardianLinkOffer, mockSeatGrantUri } from '@/mocks/scenarios';
 import { getState, type MockSeat, RESTORE_COUNTS } from '@/mocks/state';
 import { walletStatus } from '@/mocks/wallet-status';
 import { MOCK_HOLDER_PUBKEY } from '@/mocks/world/keys';
@@ -767,6 +768,49 @@ const skipHolderAuthorization: Verb<'SkipHolderAuthorization'> = () => {
   return state.onboarding;
 };
 
+/** Guardian codes (SPEC-seat-grant). Issuing makes no decision about who
+ *  redeems the code; the list records each one for display and revocation. */
+const listSeatGrants: Verb<'ListSeatGrants'> = () => ({ grants: getState().seatGrants });
+
+// Like the daemon: the label is taken as sent, 1 to 32 Unicode scalars.
+const createSeatGrant: Verb<'CreateSeatGrant'> = ({ label }) => {
+  if (label !== null) {
+    const chars = [...label].length;
+    if (chars === 0 || chars > 32) {
+      throw new Error('a seat grant label is 1 to 32 characters');
+    }
+  }
+  const state = getState();
+  const grant_nonce = Array.from({ length: 64 }, () =>
+    '0123456789abcdef'.charAt(Math.floor(Math.random() * 16))
+  ).join('');
+  const grant: SeatGrantEntry = {
+    grant_nonce,
+    label,
+    issued_at: Math.floor(Date.now() / 1000),
+    status: { state: 'unused', uri: mockSeatGrantUri(grant_nonce) }
+  };
+  state.seatGrants = [...state.seatGrants, grant];
+  return grant;
+};
+
+/** Only an unused code can be revoked, and revoking a revoked one again
+ *  succeeds: a used one already created its seat, which revoking would not
+ *  remove. */
+const revokeSeatGrant: Verb<'RevokeSeatGrant'> = ({ grant_nonce }) => {
+  const state = getState();
+  const grant = state.seatGrants.find((candidate) => candidate.grant_nonce === grant_nonce);
+  if (!grant) throw new Error(`no seat grant ${grant_nonce}`);
+  if (grant.status.state === 'used') {
+    throw new Error('this seat grant is used; its seat stays until you decommission it');
+  }
+  const revoked: SeatGrantEntry = { ...grant, status: { state: 'revoked' } };
+  state.seatGrants = state.seatGrants.map((candidate) =>
+    candidate.grant_nonce === grant_nonce ? revoked : candidate
+  );
+  return revoked;
+};
+
 const onboardingHandlers: VerbTable<OnboardingVerbName> = {
   OnboardAsNew: onboardAsNew,
   OnboardFromBackup: onboardFromBackup
@@ -776,6 +820,9 @@ const fleetHandlers: VerbTable<Exclude<AdminRequestName, OnboardingVerbName>> = 
   ListSeats: listSeats,
   SeatStatus: seatStatus,
   DecommissionSeat: decommissionSeat,
+  ListSeatGrants: listSeatGrants,
+  CreateSeatGrant: createSeatGrant,
+  RevokeSeatGrant: revokeSeatGrant,
   ReenrollTelemetry: reenrollTelemetry,
   GuardianLink: guardianLink,
   CreateGuardianLinkOffer: createGuardianLinkOffer,
@@ -826,6 +873,8 @@ const mutatingVerbNames: readonly AdminRequestName[] = [
   'OnboardFromBackup',
   'RefreshHolderAuthorizations',
   'SkipHolderAuthorization',
+  'CreateSeatGrant',
+  'RevokeSeatGrant',
   'ConfigureInitialOffer',
   'SetCapacity',
   'SetDataBudget',

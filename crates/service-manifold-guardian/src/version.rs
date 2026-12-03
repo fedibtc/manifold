@@ -24,6 +24,14 @@ pub const GUARDIAN_TRANSFER_V2_API_VERSION: MgApiVersion = MgApiVersion(1);
 /// annotates the verb with this version once it serves the figures.
 pub const FEDIMINT_STATS_API_VERSION: MgApiVersion = MgApiVersion(2);
 
+/// The API version from which guardian transfer moves a seat that came from
+/// a SeatGrant (SPEC-guardian-transfer, SPEC-seat-grant): as the source, the
+/// MG admits the destination the FA names without a PeerBadge check, and as
+/// the destination, an MG without a badge sends `TransferSeat` without an
+/// admission proof ([`crate::TransferSeatCall`]). Earlier sources require a
+/// proof and a badge for every seat.
+pub const CODE_SEAT_TRANSFER_API_VERSION: MgApiVersion = MgApiVersion(3);
+
 /// The API version this build serves: the latest version a method names.
 pub const MG_API_VERSION: MgApiVersion =
     latest(crate::ManifoldGuardianServiceClient::METHOD_API_VERSIONS);

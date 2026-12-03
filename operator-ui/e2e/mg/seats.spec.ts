@@ -39,3 +39,18 @@ test('should mark an unavailable seat health in the table', async ({ page }) => 
 
   await expect(page.getByRole('cell', { name: 'Unavailable', exact: true })).toBeVisible();
 });
+
+test('should show transferred seats as moved, not unavailable', async ({ page }) => {
+  await resetScenario(page, 'seats-transferred');
+
+  await page.goto('/seats');
+  await signIn(page);
+
+  await expect(page.getByRole('cell', { name: 'Healthy', exact: true })).toHaveCount(2);
+  await expect(
+    page.getByRole('cell', { name: 'Moved to another host', exact: true })
+  ).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Moved, data removed', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Transfer in progress', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Unavailable', exact: true })).toHaveCount(0);
+});

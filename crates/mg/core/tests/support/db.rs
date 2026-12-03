@@ -44,14 +44,23 @@ pub(crate) fn transfer_call(
     let signature = subject.sign_schnorr(&nostr_sdk::secp256k1::Message::from_digest(digest));
     TransferSeatCall::new(
         signed,
-        DestinationAdmissionProof {
+        Some(DestinationAdmissionProof {
             version: 1,
             holder_authorization: envelope,
             signature: ManagerSignature(
                 secp256k1::schnorr::Signature::from_slice(signature.as_ref()).unwrap(),
             ),
-        },
+        }),
     )
+}
+
+/// Build the call of a destination without a badge, which carries no proof.
+pub(crate) fn proofless_transfer_call(
+    request: &fedi_decentralized_service_manifold_guardian::TransferSeatRequest,
+    destination: &secp256k1::Keypair,
+) -> fedi_decentralized_service_manifold_guardian::TransferSeatCall {
+    use fedi_decentralized_service_manifold_guardian::{MgSignedRequest, TransferSeatCall};
+    TransferSeatCall::new(MgSignedRequest::create(request, destination).unwrap(), None)
 }
 
 /// Seed the bare seat row needed by tests that exercise post-admission work.
@@ -84,6 +93,23 @@ pub(crate) async fn insert_test_seat(db: &Db, new_seat: NewSeat) -> SeatFacts {
             .await
             .unwrap();
     }
+    if let Some(grant) = &new_seat.seat_grant {
+        sqlx::query(
+            "INSERT INTO seat_grant_redemptions (grant_nonce, quote_id, label) VALUES (?, ?, ?)",
+        )
+        .bind(grant.redemption.grant_nonce.as_bytes().as_slice())
+        .bind(new_seat.seat_id.as_bytes().as_slice())
+        .bind(
+            grant
+                .redemption
+                .label
+                .as_ref()
+                .map(|label| label.as_str().to_owned()),
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
     tx.commit().await.unwrap();
 
     SeatFacts {
@@ -93,6 +119,7 @@ pub(crate) async fn insert_test_seat(db: &Db, new_seat: NewSeat) -> SeatFacts {
         plan: new_seat.plan,
         federation_size: new_seat.federation_size,
         created_at_ms,
+        seat_grant: new_seat.seat_grant.map(|grant| grant.redemption),
     }
 }
 

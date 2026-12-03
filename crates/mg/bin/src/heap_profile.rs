@@ -1,22 +1,28 @@
-//! Hourly heap-profile summary of the MG daemon, so a heap that grows on an
-//! operator host shows which code holds the memory.
+//! Hourly heap-profile summary of the MG daemon and of each bundled
+//! `fedimintd` seat, so a heap that grows on an operator host shows which
+//! code holds the memory.
 //!
 //! The binary is built with jemalloc profiling, and [`MALLOC_CONF`] turns it
-//! on but leaves sampling off, so the seats, which run the same binary, pay
-//! nothing. The daemon switches sampling on at startup. jemalloc then records
-//! the stack of about one allocation per 512 KiB allocated (its default
-//! `lg_prof_sample`). Every hour the daemon dumps the live samples, keeps the
-//! frames of the code that asked for the memory, and reports the sites that
-//! hold the most estimated live bytes.
+//! on but leaves sampling off until a process asks for it: the daemon and
+//! each seat switch sampling on at startup. jemalloc then records the stack
+//! of about one allocation per 512 KiB allocated (its default
+//! `lg_prof_sample`). Every hour the process dumps the live samples, keeps
+//! the frames of the code that asked for the memory, and reports the sites
+//! that hold the most estimated live bytes.
+//!
+//! Each process writes its report to its own safe-event journal, so a seat's
+//! report is attributed to that seat by its journal, as its resource samples
+//! are ([`crate::resource_report`]).
 //!
 //! A site is a list of function names from the binary's symbol table. Frame
-//! addresses and the dump file stay local.
+//! addresses and the dump stay in memory.
 //!
 //! [`MALLOC_CONF`]: crate::MALLOC_CONF
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_void};
-use std::path::{Path, PathBuf};
+use std::io::Read as _;
+use std::os::fd::{AsRawFd as _, FromRawFd as _};
 use std::time::Duration;
 
 /// Past startup allocation, so the first report shows steady-state holders.
@@ -30,9 +36,8 @@ const SITE_FRAMES: usize = 6;
 const MAX_FRAME_CHARS: usize = 160;
 
 /// Turn on heap sampling in this process and report the profile every hour
-/// until the runtime shuts down. The dump is written to `dump_path` and
-/// removed after it is read.
-pub(crate) fn spawn(dump_path: PathBuf) {
+/// until the runtime shuts down.
+pub(crate) fn spawn() {
     if let Err(errno) = set_sampling(true) {
         tracing::warn!(safe_to_share = true, errno, "heap profiling is unavailable");
         return;
@@ -41,8 +46,7 @@ pub(crate) fn spawn(dump_path: PathBuf) {
         tokio::time::sleep(FIRST_REPORT_DELAY).await;
         let mut previous = HashMap::new();
         loop {
-            let path = dump_path.clone();
-            match tokio::task::spawn_blocking(move || read_profile(&path)).await {
+            match tokio::task::spawn_blocking(read_profile).await {
                 Ok(Ok(profile)) => {
                     report(&profile, &previous);
                     previous = profile.sites;
@@ -79,8 +83,8 @@ type Site = Vec<String>;
 #[derive(Debug, Default)]
 struct Profile {
     sites: HashMap<Site, Live>,
-    /// What this report itself holds, mostly the symbolizer's copy of the
-    /// symbol table. It is reported apart, so it does not take a site slot.
+    /// What the profiler itself still holds from the previous report. It is
+    /// reported apart, so it does not take a site slot.
     profiler: Live,
 }
 
@@ -148,14 +152,27 @@ impl DumpFailure {
     }
 }
 
-/// Dump the live samples to `path`, then read and symbolize them.
-fn read_profile(path: &Path) -> Result<Profile, DumpFailure> {
-    let dumped = dump(path);
-    let text = dumped
-        .map_err(|_| DumpFailure::Dump)
-        .and_then(|()| std::fs::read_to_string(path).map_err(|_| DumpFailure::Read));
-    let _ = std::fs::remove_file(path);
-    let stacks = parse_dump(&text?).ok_or(DumpFailure::Parse)?;
+/// Dump the live samples into an anonymous in-memory file, then read and
+/// symbolize them. Nothing touches the disk, and a seat needs no path of its
+/// own.
+fn read_profile() -> Result<Profile, DumpFailure> {
+    // SAFETY: the name is a valid C string; the returned descriptor is owned
+    // by `file` below.
+    let fd = unsafe { libc::memfd_create(c"heap-profile".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(DumpFailure::Dump);
+    }
+    // SAFETY: `fd` was just created and nothing else owns it.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    // jemalloc opens the dump by name; this name reopens the same file.
+    let path = format!("/proc/self/fd/{}", file.as_raw_fd());
+    dump(&path).map_err(|_| DumpFailure::Dump)?;
+    // `file`'s own offset is still at the start.
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|_| DumpFailure::Read)?;
+    drop(file);
+    let stacks = parse_dump(&text).ok_or(DumpFailure::Parse)?;
     let mut names = HashMap::new();
     let mut profile = Profile::default();
     for stack in stacks {
@@ -179,6 +196,9 @@ fn read_profile(path: &Path) -> Result<Profile, DumpFailure> {
                 .add(stack.live);
         }
     }
+    // The symbolizer caches the parsed symbol table for the life of the
+    // process, which in every seat would cost more than an hourly re-parse.
+    backtrace::clear_symbol_cache();
     Ok(profile)
 }
 
@@ -406,9 +426,8 @@ fn set_sampling(active: bool) -> Result<(), i32> {
     if result == 0 { Ok(()) } else { Err(result) }
 }
 
-fn dump(path: &Path) -> Result<(), i32> {
-    use std::os::unix::ffi::OsStrExt as _;
-    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| libc::EINVAL)?;
+fn dump(path: &str) -> Result<(), i32> {
+    let path = CString::new(path).map_err(|_| libc::EINVAL)?;
     let mut path_ptr = path.as_ptr();
     // SAFETY: `prof.dump` takes a `const char *` file name, and `path`
     // outlives the call.
@@ -569,10 +588,7 @@ mod tests {
         set_sampling(true).expect("this binary links jemalloc with profiling");
         let mut held = Vec::with_capacity(64);
         hold_blocks_for_heap_profile_test(std::hint::black_box(&mut held));
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.heap");
-        let profile = read_profile(&path).unwrap();
-        assert!(!path.exists(), "the dump is removed after it is read");
+        let profile = read_profile().unwrap();
         let (site, live) = profile
             .sites
             .iter()

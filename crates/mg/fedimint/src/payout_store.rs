@@ -25,24 +25,23 @@ pub(crate) async fn create(
     scope: &PayoutScope,
     method: &PayoutMethod,
 ) -> anyhow::Result<PayoutJob> {
-    let (kind, federation_id, seat_id, invite_code) = match scope {
-        PayoutScope::PaymentFederation { federation_id } => {
-            ("payment_federation", federation_id.0.clone(), None, None)
-        }
+    let kind = scope.kind();
+    let (federation_id, seat_id, invite_code) = match scope {
+        PayoutScope::PaymentFederation { federation_id } => (federation_id.0.clone(), None, None),
         PayoutScope::GuardianFee {
             federation_id,
             seat_id,
             invite_code,
         } => (
-            "guardian_fee",
             federation_id.0.clone(),
             Some(seat_id.to_string()),
             Some(invite_code.to_string()),
         ),
     };
-    let (method_kind, destination) = match method {
-        PayoutMethod::Lightning { destination } => ("lightning", Some(destination.as_str())),
-        PayoutMethod::Ecash => ("ecash", None),
+    let method_kind = method.kind();
+    let destination = match method {
+        PayoutMethod::Lightning { destination } => Some(destination.as_str()),
+        PayoutMethod::Ecash => None,
     };
     sqlx::query("INSERT INTO payout_jobs (request_id, scope_kind, federation_id, seat_id, invite_code, method, destination, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING")
         .bind(request_id.as_str()).bind(kind).bind(federation_id).bind(seat_id).bind(invite_code).bind(method_kind).bind(destination).bind(now_ms()).execute(db.pool()).await?;

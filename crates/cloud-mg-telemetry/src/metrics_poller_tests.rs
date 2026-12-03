@@ -3,9 +3,9 @@
 use fedi_decentralized_service_manifold_guardian::{
     FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GuardianMetricsResponse,
     GuardianTelemetryApi, GuardianTelemetryApiServer, GuardianTelemetrySeat,
-    ListGuardianTelemetrySeatsRequest, ListGuardianTelemetrySeatsResponse,
-    ListSafeEventJournalsRequest, ListSafeEventJournalsResponse, ScrapeGuardianMetricsRequest,
-    SeatId, TelemetryResult,
+    GuardianTelemetrySeatState, InviteCode, ListGuardianTelemetrySeatsRequest,
+    ListGuardianTelemetrySeatsResponse, ListSafeEventJournalsRequest,
+    ListSafeEventJournalsResponse, ScrapeGuardianMetricsRequest, SeatId, TelemetryResult,
 };
 use fedi_iroh_rpc::{
     IrohProtocol,
@@ -18,16 +18,15 @@ const VALID_INVITE: &str = "fed11qgqpu8rhwden5te0vejkg6tdd9h8gepwd4cxcumxv4jzuen
 
 #[test]
 fn federation_attribution_requires_a_parseable_invite() {
-    assert!(seat_federation(None).is_none());
     assert!(
-        seat_federation(Some(
-            &fedi_decentralized_service_manifold_guardian::InviteCode("not-an-invite".to_owned())
+        seat_federation(&fedi_decentralized_service_manifold_guardian::InviteCode(
+            "not-an-invite".to_owned()
         ))
         .is_none()
     );
-    let (federation_id, invite_code) = seat_federation(Some(
+    let (federation_id, invite_code) = seat_federation(
         &fedi_decentralized_service_manifold_guardian::InviteCode(VALID_INVITE.to_owned()),
-    ))
+    )
     .unwrap();
     let invite_code = invite_code.unwrap();
     assert_eq!(federation_id.len(), 64);
@@ -58,9 +57,9 @@ fn invite_without_canonical_form() -> (String, String) {
 #[test]
 fn an_invite_without_a_canonical_form_keeps_its_federation() {
     let (encoded, expected_federation) = invite_without_canonical_form();
-    let (federation_id, invite_code) = seat_federation(Some(
+    let (federation_id, invite_code) = seat_federation(
         &fedi_decentralized_service_manifold_guardian::InviteCode(encoded),
-    ))
+    )
     .unwrap();
     assert_eq!(federation_id, expected_federation);
     assert!(invite_code.is_none());
@@ -75,10 +74,32 @@ fn secure_state_path(directory: &tempfile::TempDir) -> std::path::PathBuf {
 #[derive(Clone)]
 enum BadSeatFailure {
     Delayed,
-    MissingInvite,
+    /// Listed in a state other than running, so it must not be scraped.
+    NotRunning(GuardianTelemetrySeatState),
     InvalidInvite,
     HttpFailure,
     RejectedMetrics,
+}
+
+impl BadSeatFailure {
+    /// The `state` label the failing seat must be exported with.
+    fn expected_state_label(&self) -> &'static str {
+        match self {
+            Self::NotRunning(GuardianTelemetrySeatState::Forming) => "forming",
+            Self::NotRunning(GuardianTelemetrySeatState::TransferringIn) => "transferring_in",
+            Self::NotRunning(GuardianTelemetrySeatState::DataLoss { .. }) => "data_loss",
+            Self::NotRunning(GuardianTelemetrySeatState::Transferred) => "transferred",
+            Self::NotRunning(GuardianTelemetrySeatState::Removed) => "removed",
+            Self::NotRunning(GuardianTelemetrySeatState::Decommissioned) => "decommissioned",
+            Self::NotRunning(GuardianTelemetrySeatState::Unknown) => "unknown",
+            Self::NotRunning(GuardianTelemetrySeatState::Running { .. }) => {
+                unreachable!("a running seat is not a non-running failure")
+            }
+            Self::Delayed | Self::InvalidInvite | Self::HttpFailure | Self::RejectedMetrics => {
+                "running"
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -93,6 +114,8 @@ struct TestService {
     bad_failure: BadSeatFailure,
     /// Whether the failed seat precedes the healthy seat in the listing.
     bad_first: bool,
+    /// Seats the collector asked to scrape, in order.
+    scraped: std::sync::Arc<std::sync::Mutex<Vec<SeatId>>>,
 }
 
 impl GuardianTelemetryApi for TestService {
@@ -101,23 +124,22 @@ impl GuardianTelemetryApi for TestService {
         request: ListGuardianTelemetrySeatsRequest,
     ) -> TelemetryResult<ListGuardianTelemetrySeatsResponse> {
         assert_eq!(request.capability.as_bytes(), &[7; 32]);
-        let bad_invite = match self.bad_failure {
-            BadSeatFailure::MissingInvite => None,
-            BadSeatFailure::InvalidInvite => Some("not-an-invite"),
-            _ => Some(VALID_INVITE),
+        let running = |invite: &str| GuardianTelemetrySeatState::Running {
+            invite_code: InviteCode(invite.to_owned()),
+        };
+        let bad_state = match &self.bad_failure {
+            BadSeatFailure::NotRunning(state) => state.clone(),
+            BadSeatFailure::InvalidInvite => running("not-an-invite"),
+            _ => running(VALID_INVITE),
         };
         let mut seats = vec![
             GuardianTelemetrySeat {
                 seat_id: self.good_seat.clone(),
-                invite_code: Some(fedi_decentralized_service_manifold_guardian::InviteCode(
-                    self.good_invite.clone(),
-                )),
+                state: running(&self.good_invite),
             },
             GuardianTelemetrySeat {
                 seat_id: self.bad_seat.clone(),
-                invite_code: bad_invite.map(|invite| {
-                    fedi_decentralized_service_manifold_guardian::InviteCode(invite.to_owned())
-                }),
+                state: bad_state,
             },
         ];
         if self.bad_first {
@@ -131,6 +153,7 @@ impl GuardianTelemetryApi for TestService {
         request: ScrapeGuardianMetricsRequest,
     ) -> TelemetryResult<GuardianMetricsResponse> {
         assert_eq!(request.capability.as_bytes(), &[7; 32]);
+        self.scraped.lock().unwrap().push(request.seat_id.clone());
         let good = request.seat_id == self.good_seat;
         if !good && matches!(self.bad_failure, BadSeatFailure::Delayed) {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -198,13 +221,42 @@ async fn failed_seat_does_not_suppress_a_later_healthy_snapshot() {
     // Invite and policy failures have their own admission events, so only an
     // unusable scrape response is a collection failure.
     for (failure, stage) in [
-        (BadSeatFailure::MissingInvite, None),
         (BadSeatFailure::InvalidInvite, None),
         (BadSeatFailure::HttpFailure, Some("scrape")),
         (BadSeatFailure::RejectedMetrics, None),
     ] {
         assert_healthy_seat_survives(VALID_INVITE, failure, true, Duration::from_secs(5), stage)
             .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seat_that_is_not_running_is_listed_but_never_scraped() {
+    // A seat whose guardian moved away in a transfer keeps its formed invite,
+    // and an MG released before seat states lists a seat it cannot serve
+    // without one, which reads as unknown. None of them is scraped or keeps
+    // the poll from completing.
+    for state in [
+        GuardianTelemetrySeatState::Transferred,
+        GuardianTelemetrySeatState::Removed,
+        GuardianTelemetrySeatState::DataLoss {
+            invite_code: InviteCode(VALID_INVITE.to_owned()),
+        },
+        GuardianTelemetrySeatState::Forming,
+        GuardianTelemetrySeatState::TransferringIn,
+        GuardianTelemetrySeatState::Decommissioned,
+        GuardianTelemetrySeatState::Unknown,
+    ] {
+        for bad_first in [true, false] {
+            assert_healthy_seat_survives(
+                VALID_INVITE,
+                BadSeatFailure::NotRunning(state.clone()),
+                bad_first,
+                Duration::from_secs(5),
+                None,
+            )
+            .await;
+        }
     }
 }
 
@@ -224,6 +276,7 @@ async fn assert_healthy_seat_survives(
         .bind()
         .await
         .unwrap();
+    let scraped = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let router = Router::builder(server_endpoint)
         .accept(
             GUARDIAN_TELEMETRY_ALPN,
@@ -231,8 +284,9 @@ async fn assert_healthy_seat_survives(
                 good_seat: good_seat.clone(),
                 good_invite: good_invite.to_owned(),
                 bad_seat: bad_seat.clone(),
-                bad_failure,
+                bad_failure: bad_failure.clone(),
                 bad_first,
+                scraped: scraped.clone(),
             })),
         )
         .spawn();
@@ -294,16 +348,29 @@ async fn assert_healthy_seat_survives(
     );
     poller.connect_address = Some(router.endpoint().addr());
     let started = tokio::time::Instant::now();
+    // A seat that is not running has nothing to collect, so only a running
+    // seat's failure leaves the poll incomplete.
+    let not_running = matches!(bad_failure, BadSeatFailure::NotRunning(_));
     let commit = poller.collect_target(&target, started + budget).await;
     assert!(started.elapsed() < budget + Duration::from_secs(1));
     assert_collection_failures(&poller, failed_stage);
-    assert!(!commit.complete);
+    assert_eq!(commit.complete, not_running);
+    let scraped = scraped.lock().unwrap().clone();
+    assert!(scraped.contains(&good_seat));
+    // An unparseable invite fails before the scrape.
+    let bad_scraped = !not_running && !matches!(bad_failure, BadSeatFailure::InvalidInvite);
+    assert_eq!(scraped.contains(&bad_seat), bad_scraped, "{scraped:?}");
     assert_eq!(commit.snapshots.len(), 1);
     assert_eq!(commit.snapshots[0].guardian_seat_id, good_seat.to_string());
     assert!(!commit.snapshots[0].samples.is_empty());
     assert_eq!(
-        commit.listed_seats.as_ref().unwrap(),
-        &BTreeSet::from([good_seat.to_string(), bad_seat.to_string()])
+        commit
+            .listed_seats
+            .as_ref()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        [&good_seat.to_string(), &bad_seat.to_string()]
     );
     let expected_federation = fedimint_core::invite_code::InviteCode::from_str(good_invite)
         .unwrap()
@@ -318,10 +385,42 @@ async fn assert_healthy_seat_survives(
             .listed_seats
             .as_ref()
             .unwrap()
-            .contains(&commit.snapshots[0].guardian_seat_id)
+            .contains_key(&commit.snapshots[0].guardian_seat_id)
     );
     store.commit_metrics(&target, commit, 101).await.unwrap();
     let policy = MetricsPolicy;
+    // Each listed seat is exported with the state its MG stated, and only
+    // the scraped running seat is fresh.
+    let now_ms = unix_millis().unwrap() + 1_000;
+    let view = store
+        .metric_exposition(&policy, 101, now_ms, 3_600)
+        .await
+        .unwrap();
+    let exposition = crate::metrics_snapshot::render_metrics(
+        view.snapshots.snapshots,
+        view.targets,
+        view.snapshots.rejected,
+        now_ms,
+        3_600_000,
+        false,
+        &poller.observability(),
+        crate::metrics_snapshot::MgVerification::Badged,
+    )
+    .unwrap();
+    let seat_fresh = |seat: &SeatId, state: &str, fresh: u8| {
+        format!(
+            "cloud_fman_telemetry_seat_fresh{{fman_id=\"{signer}\",fman_name=\"calm-tern\",guardian_seat_id=\"{seat}\",state=\"{state}\"}} {fresh} {now_ms}\n"
+        )
+    };
+    for line in [
+        seat_fresh(&good_seat, "running", 1),
+        seat_fresh(&bad_seat, bad_failure.expected_state_label(), 0),
+    ] {
+        assert!(
+            exposition.contains(&line),
+            "{line} missing from\n{exposition}"
+        );
+    }
     assert_eq!(
         store
             .metric_snapshots(&policy, 101, i64::MAX)

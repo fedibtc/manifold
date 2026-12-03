@@ -21,8 +21,8 @@ use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_peer_badge_verifier::PeerBadgeVerifierProvenance;
 use fedi_decentralized_service_manifold_guardian::{
     DkgCompletionCallback, FaId, FederationId, FormationSeatBinding, GetQuoteResponse,
-    GuardianCode, GuardianFeeAccount, InviteCode, Locator, QuoteId, SeatId, SignedResponse,
-    Timestamp,
+    GuardianCode, GuardianFeeAccount, InviteCode, Locator, QuoteId, SeatGrant, SeatId,
+    SignedResponse, Timestamp,
 };
 use nostr_sdk::{Event, PublicKey};
 use stability_pool_common::Account;
@@ -45,6 +45,10 @@ const FORMATION_TX_MAX_ATTEMPTS: usize = 10;
 enum QuoteClearDisposition {
     RefreshSameGuardian,
     TerminalReplacement,
+    /// The MG refused the free presentation of a guardian code's quote with
+    /// `OfferChanged`: the row returns to fresh, to be quoted again with the
+    /// same grant ([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)).
+    RefusedSeatGrant,
 }
 
 #[repr(u8)]
@@ -402,30 +406,101 @@ mod selected_creation_mode {
     }
 }
 
-/// Schema 11 seat rows tag the admission `peer_badge`, the one admission
-/// kind left after pinned formation was removed.
-mod peer_badge_admission {
-    use super::MgAdmission;
+/// Seat rows tag the admission with its source: `peer_badge` for a selected
+/// seat (the only tag before code-based formation), `seat_grant` for a seat
+/// redeemed from an operator's guardian code.
+mod admission_source {
+    use super::{AdmissionSource, AdmissionState, MgAdmission, StoredVerifierProvenance};
+    use fedi_decentralized_service_manifold_guardian::{SeatGrant, SignedResponse, Timestamp};
+    use nostr_sdk::PublicKey;
 
     #[derive(serde::Deserialize, serde::Serialize)]
     #[serde(rename_all = "snake_case")]
-    enum Tagged<T> {
-        PeerBadge(T),
+    enum Tagged {
+        PeerBadge(PeerBadgeRow),
+        SeatGrant(SeatGrantRow),
+    }
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct PeerBadgeRow {
+        #[serde(rename = "fman_id")]
+        mg_id: PublicKey,
+        /// Older saved seats did not record the verified badge holder.
+        #[serde(default)]
+        holder: Option<PublicKey>,
+        verifier_provenance: StoredVerifierProvenance,
+        valid_until: Timestamp,
+        state: AdmissionState,
+    }
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct SeatGrantRow {
+        #[serde(rename = "fman_id")]
+        mg_id: PublicKey,
+        grant: SignedResponse<SeatGrant>,
+        state: AdmissionState,
     }
 
     pub(super) fn serialize<S: serde::Serializer>(
         admission: &MgAdmission,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&Tagged::PeerBadge(admission), serializer)
+        let tagged = match &admission.source {
+            AdmissionSource::PeerBadge {
+                holder,
+                verifier_provenance,
+                valid_until,
+            } => Tagged::PeerBadge(PeerBadgeRow {
+                mg_id: admission.mg_id,
+                holder: *holder,
+                verifier_provenance: *verifier_provenance,
+                valid_until: *valid_until,
+                state: admission.state.clone(),
+            }),
+            AdmissionSource::SeatGrant { grant } => Tagged::SeatGrant(SeatGrantRow {
+                mg_id: admission.mg_id,
+                grant: grant.clone(),
+                state: admission.state.clone(),
+            }),
+        };
+        serde::Serialize::serialize(&tagged, serializer)
     }
 
     pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<MgAdmission, D::Error> {
-        let Tagged::PeerBadge(admission) = serde::Deserialize::deserialize(deserializer)?;
-        Ok(admission)
+        Ok(match serde::Deserialize::deserialize(deserializer)? {
+            Tagged::PeerBadge(row) => MgAdmission {
+                mg_id: row.mg_id,
+                source: AdmissionSource::PeerBadge {
+                    holder: row.holder,
+                    verifier_provenance: row.verifier_provenance,
+                    valid_until: row.valid_until,
+                },
+                state: row.state,
+            },
+            Tagged::SeatGrant(row) => MgAdmission {
+                mg_id: row.mg_id,
+                source: AdmissionSource::SeatGrant { grant: row.grant },
+                state: row.state,
+            },
+        })
     }
+}
+
+/// The stored JSON of one seat's admission.
+#[cfg(test)]
+pub(crate) fn admission_row_for_test(admission: &MgAdmission) -> serde_json::Value {
+    admission_source::serialize(admission, serde_json::value::Serializer)
+        .expect("admission rows serialize")
+}
+
+/// Decode one seat's stored admission JSON.
+#[cfg(test)]
+pub(crate) fn admission_from_row_for_test(
+    row: serde_json::Value,
+) -> Result<MgAdmission, serde_json::Error> {
+    admission_source::deserialize(row)
 }
 
 /// Distinguishes a missing legacy JSON field from explicit current-schema
@@ -517,21 +592,36 @@ impl From<PeerBadgeVerifierProvenance> for StoredVerifierProvenance {
 
 /// Durable admission proof for the operator currently assigned to one row.
 ///
-/// `fman_id` is the badge-vouched Nostr author.  The locator's service key is
-/// deliberately not identity: it is rotatable commitment/dialing material.
+/// `mg_id` is the MG's Nostr identity: badge-vouched for a selected seat,
+/// and for a seat from a guardian code the identity the MG signed its trust
+/// material with, which its peer attestation must name again after DKG. The
+/// locator's service key is deliberately not identity: it is rotatable
+/// commitment/dialing material.
 /// A fresh replacement writes a fresh unconsumed proof for only its row; the
 /// output-boundary transaction consumes every currently live proof before any
 /// corresponding wallet future is polled.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MgAdmission {
-    #[serde(rename = "fman_id")]
     mg_id: PublicKey,
-    /// Older saved seats did not record the verified badge holder.
-    #[serde(default)]
-    holder: Option<PublicKey>,
-    verifier_provenance: StoredVerifierProvenance,
-    valid_until: Timestamp,
+    source: AdmissionSource,
     pub(crate) state: AdmissionState,
+}
+
+/// Where one seat's authority comes from. A formation never mixes the two
+/// ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum AdmissionSource {
+    /// A seat from a verified selection, usable only within its approval.
+    PeerBadge {
+        /// Older saved seats did not record the verified badge holder.
+        holder: Option<PublicKey>,
+        verifier_provenance: StoredVerifierProvenance,
+        valid_until: Timestamp,
+    },
+    /// A seat the operator gave away with a guardian code
+    /// ([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)). The grant has
+    /// no expiry and no verifier: every quote for this row presents it.
+    SeatGrant { grant: SignedResponse<SeatGrant> },
 }
 
 /// Exact irreversible effect authorized by one fresh selected-seat admission.
@@ -569,9 +659,19 @@ impl MgAdmission {
     ) -> Self {
         Self {
             mg_id,
-            holder: Some(holder),
-            verifier_provenance,
-            valid_until,
+            source: AdmissionSource::PeerBadge {
+                holder: Some(holder),
+                verifier_provenance,
+                valid_until,
+            },
+            state: AdmissionState::Fresh,
+        }
+    }
+
+    pub(crate) fn fresh_seat_grant(mg_id: PublicKey, grant: SignedResponse<SeatGrant>) -> Self {
+        Self {
+            mg_id,
+            source: AdmissionSource::SeatGrant { grant },
             state: AdmissionState::Fresh,
         }
     }
@@ -581,7 +681,26 @@ impl MgAdmission {
     }
 
     pub(crate) fn holder(&self) -> Option<PublicKey> {
-        self.holder
+        match &self.source {
+            AdmissionSource::PeerBadge { holder, .. } => *holder,
+            AdmissionSource::SeatGrant { .. } => None,
+        }
+    }
+
+    pub(crate) fn guardian_source(&self) -> crate::GuardianSource {
+        match &self.source {
+            AdmissionSource::PeerBadge { .. } => crate::GuardianSource::VerifiedSelection,
+            AdmissionSource::SeatGrant { .. } => crate::GuardianSource::SeatGrants,
+        }
+    }
+
+    /// The signed grant every quote for this row presents, for a seat from a
+    /// guardian code.
+    pub(crate) fn seat_grant(&self) -> Option<&SignedResponse<SeatGrant>> {
+        match &self.source {
+            AdmissionSource::PeerBadge { .. } => None,
+            AdmissionSource::SeatGrant { grant } => Some(grant),
+        }
     }
 
     pub(crate) fn requires_effect_authorization(&self) -> bool {
@@ -692,7 +811,7 @@ json_database_value!(StoredFormation);
 struct StoredSeat {
     index: u16,
     locator: Locator,
-    #[serde(with = "peer_badge_admission")]
+    #[serde(with = "admission_source")]
     admission: MgAdmission,
     signed_quote: Option<SignedResponse<GetQuoteResponse>>,
     seat_id: Option<SeatId>,
@@ -816,6 +935,9 @@ pub(crate) struct FormationMetaTarget {
 pub(crate) struct InitialSeat {
     pub(crate) progress: SeatProgress,
     pub(crate) admission: MgAdmission,
+    /// The free quote a guardian code's preview already obtained, saved with
+    /// the row so formation presents it without quoting again.
+    pub(crate) signed_quote: Option<SignedResponse<GetQuoteResponse>>,
 }
 
 impl InitialSeat {
@@ -834,7 +956,21 @@ impl InitialSeat {
                 freshness: FormationFreshness::Fresh,
             },
             admission,
+            signed_quote: None,
         }
+    }
+
+    /// A guardian-code row with the free quote that previewed its code.
+    pub(crate) fn quoted(
+        index: usize,
+        locator: Locator,
+        admission: MgAdmission,
+        signed_quote: SignedResponse<GetQuoteResponse>,
+    ) -> Self {
+        let mut seat = Self::new(index, locator, admission);
+        seat.progress.phase = SeatPhase::QuoteReady;
+        seat.signed_quote = Some(signed_quote);
+        seat
     }
 }
 
@@ -1207,6 +1343,7 @@ impl FaStore {
         let federation_invite = formed.payload.federation_invite;
         let seats = formed.payload.seats;
         let past_hosts = formed.payload.past_hosts;
+        let guardian_source = formed.payload.guardian_source;
         let mut entries = dbtx.find_by_prefix(&LiquidityOperationKeyPrefix).await;
         let mut liquidity = None;
         while let Some((_key, operation)) = entries.next().await {
@@ -1226,6 +1363,7 @@ impl FaStore {
             seats,
             liquidity,
             past_hosts,
+            guardian_source,
         };
         let semantic_hash = crate::backup::semantic_hash(&payload)?;
         let prior = dbtx.get_value(&BackupGenerationKey).await;
@@ -2238,6 +2376,12 @@ impl FaStore {
         let snapshot = FormationSnapshot {
             formation_id: stored.formation_id,
             intent: stored.intent,
+            // Load already refused a formation that mixes sources.
+            guardian_source: recoveries
+                .first()
+                .map_or(crate::GuardianSource::VerifiedSelection, |seat| {
+                    seat.admission.guardian_source()
+                }),
             phase,
             seats: recoveries
                 .iter()
@@ -2402,6 +2546,7 @@ impl FaStore {
             let InitialSeat {
                 progress,
                 admission,
+                signed_quote,
             } = seat;
             dbtx.insert_entry(
                 &SeatKey {
@@ -2412,7 +2557,7 @@ impl FaStore {
                     index: progress.index,
                     locator: progress.locator,
                     admission,
-                    signed_quote: None,
+                    signed_quote,
                     seat_id: None,
                     guardian_fee_account: None,
                     guardian_code: None,
@@ -3471,6 +3616,22 @@ impl FaStore {
         .await
     }
 
+    /// Return guardian-code rows whose free presentation the MG refused with
+    /// `OfferChanged` to fresh, in one transaction, so they are quoted again
+    /// with the same grant.
+    pub(crate) async fn clear_refused_seat_grant_quotes(
+        &self,
+        formation_id: &FormationId,
+        refused_quotes: &[(u16, SignedResponse<GetQuoteResponse>)],
+    ) -> FaResult<()> {
+        self.clear_quotes_with_disposition(
+            formation_id,
+            refused_quotes,
+            QuoteClearDisposition::RefusedSeatGrant,
+        )
+        .await
+    }
+
     /// Mark one exact terminally refused/rejected quote for FA-owned selected
     /// guardian replacement.
     ///
@@ -3620,6 +3781,29 @@ impl FaStore {
                                     seat.replacement_previous_mg_id = Some(seat.admission.mg_id());
                                     seat.replacement_approved = false;
                                     Some(previous_quote_id)
+                                }
+                                QuoteClearDisposition::RefusedSeatGrant => {
+                                    let quote_id = expected_quote
+                                        .verify(&seat.locator.service_pubkey)
+                                        .map(|quote| quote.quote_id())
+                                        .map_err(|error| {
+                                            FaError::Storage(format!(
+                                                "invalid refused quote for FA seat row {index}: {error}"
+                                            ))
+                                        })?;
+                                    if seat.admission.seat_grant().is_none()
+                                        || seat.admission.authorized_effect()
+                                            != Some((quote_id, AdmissionEffect::FreePresentation))
+                                    {
+                                        return Err(FaError::Storage(format!(
+                                            "FA seat row {index} has no refused guardian-code presentation to quote again"
+                                        )));
+                                    }
+                                    // The signed refusal proves the MG created
+                                    // no seat for that quote, so the grant
+                                    // alone carries authority for the next.
+                                    seat.admission.state = AdmissionState::Fresh;
+                                    seat.replacement_for
                                 }
                             };
                             seat.signed_quote = None;
@@ -4442,13 +4626,22 @@ fn validate_fresh_admission(
     if !admission.requires_effect_authorization() {
         return Ok(());
     }
-    if admission.verifier_provenance != expected_provenance {
+    let AdmissionSource::PeerBadge {
+        verifier_provenance,
+        valid_until,
+        ..
+    } = &admission.source
+    else {
+        // A guardian code has no expiry and no verifier to drift from.
+        return Ok(());
+    };
+    if *verifier_provenance != expected_provenance {
         return Err(FaError::SelectionReauthorizationRequired {
             reason: crate::SelectionReauthorizationReason::VerifierEnvironmentChanged,
             failure: None,
         });
     }
-    if admission.valid_until <= now {
+    if *valid_until <= now {
         return Err(FaError::SelectionReauthorizationRequired {
             reason: crate::SelectionReauthorizationReason::PreviewExpired,
             failure: None,
@@ -4470,7 +4663,38 @@ fn validate_formation_progress(formation: &StoredFormation, seats: &[StoredSeat]
     let mut mg_ids = BTreeSet::new();
     let mut holders = BTreeSet::new();
     let mut service_pubkeys = BTreeMap::new();
+    // Every seat of a code-based federation comes from a guardian code, and
+    // such a federation pays for nothing.
+    let from_guardian_codes = seats
+        .first()
+        .is_some_and(|seat| seat.admission.seat_grant().is_some());
+    if from_guardian_codes && formation.payment_federation_id.is_some() {
+        return Err(FaError::Storage(
+            "persisted code-based FA formation names a payment federation".to_owned(),
+        ));
+    }
     for seat in seats {
+        if seat.admission.seat_grant().is_some() != from_guardian_codes {
+            return Err(FaError::Storage(
+                "persisted FA formation mixes guardian-code and selected seats".to_owned(),
+            ));
+        }
+        if let Some(signed_quote) = &seat.signed_quote {
+            let quote = signed_quote
+                .verify(&seat.locator.service_pubkey)
+                .map_err(|error| {
+                    FaError::Storage(format!(
+                        "invalid persisted quote for FA seat row {}: {error}",
+                        seat.index
+                    ))
+                })?;
+            if quote.terms.request.seat_grant.as_ref() != seat.admission.seat_grant() {
+                return Err(FaError::Storage(format!(
+                    "persisted quote for FA seat row {} does not carry the seat's own guardian code",
+                    seat.index
+                )));
+            }
+        }
         if let Some(holder) = seat.admission.holder()
             && !holders.insert(holder)
         {
@@ -4822,6 +5046,7 @@ fn formed_recovery(formed: FormedFederationRecord, fa_id: FaId) -> FaResult<FaRe
         freshness: FormationFreshness::Unsynced,
         backup_eligible: formed.backup_eligible,
         origin: formed.origin,
+        guardian_source: formed.payload.guardian_source,
     }))
 }
 
@@ -4839,6 +5064,7 @@ async fn record_formed_federation(
         .ok_or_else(|| FaError::Storage("persisted FA formation has no owner".to_owned()))?;
     let mut seats = Vec::with_capacity(usize::from(formation.seat_count));
     let mut seat_holders = Vec::new();
+    let mut guardian_source = None;
     for index in 0..formation.seat_count {
         let key = SeatKey {
             formation_id: formation.formation_id.0.clone(),
@@ -4855,6 +5081,8 @@ async fn record_formed_federation(
         if let Some(holder) = seat.admission.holder() {
             seat_holders.push((seat_id.clone(), holder));
         }
+        // Load already refused a formation that mixes sources.
+        guardian_source.get_or_insert(seat.admission.guardian_source());
         seats.push(crate::backup::FaBackupSeat {
             mg_identity: seat.admission.mg_id(),
             seat_id,
@@ -4887,6 +5115,8 @@ async fn record_formed_federation(
                 seats,
                 liquidity: None,
                 past_hosts: Vec::new(),
+                guardian_source: guardian_source
+                    .ok_or_else(|| FaError::Storage("formed FA record has no seats".to_owned()))?,
             },
             formation_id: formation.formation_id,
             backup_eligible: true,
@@ -4937,6 +5167,7 @@ mod formed_record_tests {
                 seats: Vec::new(),
                 liquidity: None,
                 past_hosts: Vec::new(),
+                guardian_source: crate::GuardianSource::VerifiedSelection,
             },
             formation_id: FormationId("formation".to_owned()),
             backup_eligible: true,

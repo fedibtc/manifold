@@ -280,6 +280,44 @@ fn v2_module_metrics_have_exact_reviewed_shapes() {
 }
 
 #[test]
+fn module_audit_histograms_admit_every_kind_an_mg_forms_with() {
+    let family = "consensus_item_processing_module_audit_duration_seconds";
+    let audit = |kind: &str| {
+        let body = duration_histogram(
+            family,
+            &format!("module_id=\"65535\",module_kind=\"{kind}\","),
+        );
+        policy()
+            .admit_until(body.as_bytes(), identity(), None)
+            .expect("the scrape parses")
+    };
+    // Fedi-verified federations commit the first five; code-based ones add
+    // fedi-social.
+    for kind in [
+        "lnv2",
+        "meta",
+        "mintv2",
+        "walletv2",
+        "multi_sig_stability_pool",
+        "fedi-social",
+    ] {
+        let admitted = audit(kind);
+        assert!(!admitted.discarded_invalid_admitted, "{kind}");
+        assert!(
+            admitted
+                .samples
+                .iter()
+                .any(|sample| sample.contains(&format!("module_kind=\"{kind}\""))),
+            "{kind} should be admitted"
+        );
+    }
+    // A kind no MG formation commits stays refused.
+    for kind in ["fedi_social", "ln", "dummy"] {
+        assert!(audit(kind).discarded_invalid_admitted, "{kind}");
+    }
+}
+
+#[test]
 fn peer_transport_metrics_have_exact_reviewed_shapes() {
     // As fedimintd's Prometheus encoder writes them: sorted labels, a
     // fractional RTT, and HELP/TYPE comments.
@@ -355,6 +393,78 @@ fn peer_transport_metrics_have_exact_reviewed_shapes() {
             .samples
             .iter()
             .any(|sample| sample.starts_with("fm_peer_transport_rtt_seconds"))
+    );
+}
+
+#[test]
+fn iroh_endpoint_byte_metrics_have_exact_reviewed_shapes() {
+    // As the fork's collector writes them through fedimintd's encoder.
+    let endpoints = "# HELP fm_iroh_endpoint_bytes_total UDP payload bytes of the guardian's Iroh endpoint, by path and direction\n\
+         # TYPE fm_iroh_endpoint_bytes_total counter\n\
+         fm_iroh_endpoint_bytes_total{direction=\"incoming\",endpoint=\"p2p\",path=\"relay\"} 700\n\
+         fm_iroh_endpoint_bytes_total{direction=\"outgoing\",endpoint=\"api\",path=\"ipv4\"} 5\n\
+         fm_iroh_endpoint_bytes_total{direction=\"outgoing\",endpoint=\"api_v0\",path=\"ipv6\"} 0\n";
+    let body = format!("{}{endpoints}", release_marker());
+    let admitted = policy()
+        .admit_until(body.as_bytes(), identity(), None)
+        .expect("iroh endpoint byte metrics have their registered shape");
+    assert!(!admitted.discarded_invalid_admitted && !admitted.discarded_unknown);
+    for (labels, value) in [
+        ("endpoint=\"p2p\"", "700"),
+        ("endpoint=\"api\"", "5"),
+        ("endpoint=\"api_v0\"", "0"),
+    ] {
+        assert!(
+            admitted.samples.iter().any(|sample| {
+                sample.starts_with("fm_iroh_endpoint_bytes_total{")
+                    && sample.contains(labels)
+                    && sample.ends_with(&format!("}} {value}"))
+            }),
+            "{labels} {value}: {:?}",
+            admitted.samples
+        );
+    }
+
+    // `path` takes the consensus-session values in that other family only,
+    // and an unknown endpoint is refused; either drops this family alone.
+    for bad in [
+        "fm_iroh_endpoint_bytes_total{direction=\"incoming\",endpoint=\"p2p\",path=\"own_signatures\"} 1\n",
+        "fm_iroh_endpoint_bytes_total{direction=\"incoming\",endpoint=\"gateway\",path=\"relay\"} 1\n",
+        "fm_iroh_endpoint_bytes_total{direction=\"incoming\",path=\"relay\"} 1\n",
+    ] {
+        let body = format!(
+            "{}{endpoints}{bad}fm_consensus_sessions_completed_total{{path=\"own_signatures\"}} 3\n",
+            release_marker()
+        );
+        let admitted = policy()
+            .admit_until(body.as_bytes(), identity(), None)
+            .unwrap();
+        assert!(admitted.discarded_invalid_admitted, "{bad}");
+        assert!(
+            !admitted
+                .samples
+                .iter()
+                .any(|sample| sample.starts_with("fm_iroh_endpoint_bytes_total")),
+            "{bad}"
+        );
+        assert!(
+            admitted
+                .samples
+                .iter()
+                .any(|sample| sample.starts_with("fm_consensus_sessions_completed_total")),
+            "{bad}"
+        );
+    }
+    // The consensus family does not take the endpoint paths.
+    let body = format!(
+        "{}fm_consensus_sessions_completed_total{{path=\"relay\"}} 3\n",
+        release_marker()
+    );
+    assert!(
+        policy()
+            .admit_until(body.as_bytes(), identity(), None)
+            .unwrap()
+            .discarded_invalid_admitted
     );
 }
 
@@ -902,7 +1012,7 @@ fn captured_policy() -> MetricsPolicy {
 
 /// Families carrying the given disposition in the reviewed source inventory.
 fn inventoried(disposition: &str) -> std::collections::BTreeSet<&'static str> {
-    include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi1.tsv")
+    include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi3.tsv")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');

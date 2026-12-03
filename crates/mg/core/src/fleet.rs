@@ -9,7 +9,10 @@
 //! [`Fleet::open`].
 
 mod payout;
+mod seat_grant;
 mod transfer;
+
+pub use seat_grant::{IssuedSeatGrant, IssuedSeatGrantStatus};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,7 +41,7 @@ use crate::wallet::{ClaimOutcome, EcashClaimWorker, EcashWallet, Msats, Verified
 use crate::backup::BackupSink;
 use crate::backup_worker::BackupWorker;
 use crate::db::{
-    Db, NewPayment, NewSeat, Offer, QuoteSettings, SeatAdmissionResult, SeatRecord,
+    Db, NewPayment, NewSeat, NewSeatGrant, Offer, QuoteSettings, SeatAdmissionResult, SeatRecord,
     SeatsConfigUpdate,
 };
 use crate::facts::{PortBase, SeatPorts};
@@ -110,6 +113,28 @@ pub struct VerifiedCreateSeat {
     /// correlation along with the payment itself, so the fleet never
     /// re-derives paid-ness from the price.
     pub payment: VerifiedPayment,
+    /// The grant the quote redeems, its signature verified by the boundary
+    /// from the quote's own terms. Admission decides whether its nonce is
+    /// still unused.
+    pub seat_grant: Option<fedi_decentralized_service_manifold_guardian::SeatGrant>,
+}
+
+/// Why [`Fleet::create_seat`] answered with an error rather than a signed
+/// acceptance or refusal.
+#[derive(Debug, thiserror::Error)]
+pub enum CreateSeatError {
+    /// The quote redeems a grant whose nonce another seat already used, or
+    /// that the operator revoked.
+    #[error("seat grant already used or revoked")]
+    SeatGrantUnusable,
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+impl From<crate::db::DbError> for CreateSeatError {
+    fn from(error: crate::db::DbError) -> Self {
+        Self::Internal(error.into())
+    }
 }
 
 /// The already-verified payment accompanying a creation: free, or an
@@ -666,9 +691,12 @@ impl Fleet {
         self.telemetry_registration_changed.notified().await;
     }
 
-    /// Snapshot all known seats and their invite when formation has produced
-    /// one. Seat identity is resource discovery, not an authorization scope.
-    pub fn telemetry_seats(&self) -> Vec<GuardianTelemetrySeat> {
+    /// Snapshot all known seats, decommissioned ones included, each with the
+    /// lifecycle state its status report derives. Seat identity is resource
+    /// discovery, not an authorization scope. A seat whose data directory
+    /// cannot be inspected makes the listing unavailable rather than misstate
+    /// that seat.
+    pub fn telemetry_seats(&self) -> Result<Vec<GuardianTelemetrySeat>, TelemetryAccessError> {
         let seats = self
             .seats
             .read()
@@ -678,13 +706,16 @@ impl Fleet {
             .collect::<Vec<_>>();
         let mut advertised = Vec::with_capacity(seats.len());
         for seat in seats {
+            let report = seat
+                .current_report()
+                .map_err(|_| TelemetryAccessError::Unavailable)?;
             advertised.push(GuardianTelemetrySeat {
                 seat_id: seat.facts().seat_id.clone(),
-                invite_code: seat.cached_invite_code(),
+                state: report.telemetry_state(),
             });
         }
         advertised.sort_by(|left, right| left.seat_id.cmp(&right.seat_id));
-        advertised
+        Ok(advertised)
     }
 
     /// Validate the common MG telemetry bearer without inspecting a seat or
@@ -1045,7 +1076,7 @@ impl Fleet {
             RefusalReason,
             Option<&RefundTransaction>,
         ) -> anyhow::Result<SignedResponse<CreateSeatResponse>>,
-    ) -> anyhow::Result<SignedResponse<CreateSeatResponse>> {
+    ) -> Result<SignedResponse<CreateSeatResponse>, CreateSeatError> {
         let seat_id = SeatId::from(input.quote_id);
         // Signing can fail and must do so before the durable acceptance. SQLite
         // then decides replay, epoch validity, capacity, allocation, payment
@@ -1064,6 +1095,13 @@ impl Fleet {
                     plan,
                     federation_size,
                     payment,
+                    seat_grant: input.seat_grant.map(|grant| NewSeatGrant {
+                        installation: grant.installation,
+                        redemption: crate::facts::SeatGrantRedemption {
+                            grant_nonce: grant.grant_nonce,
+                            label: grant.label,
+                        },
+                    }),
                 },
                 input.quote_terms.offer_epoch,
                 self.config.first_port_base,
@@ -1073,7 +1111,10 @@ impl Fleet {
         let (durable, inserted) = match result {
             SeatAdmissionResult::OfferChanged => {
                 let refund = input.payment.into_refund().map(|(_, refund)| refund);
-                return sign_refusal(RefusalReason::OfferChanged, refund.as_ref());
+                return Ok(sign_refusal(RefusalReason::OfferChanged, refund.as_ref())?);
+            }
+            SeatAdmissionResult::SeatGrantUnusable => {
+                return Err(CreateSeatError::SeatGrantUnusable);
             }
             SeatAdmissionResult::Inserted(facts) => (
                 SeatDurableState {

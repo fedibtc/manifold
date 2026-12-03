@@ -14,7 +14,8 @@ const rows: SeatRow[] = [
       payment_claim: { state: 'success', at_ms: 0 },
       completion_callback: { state: 'not_configured' },
       decommissioned: false,
-      backup: null
+      backup: null,
+      seat_grant: null
     },
     report: {
       state: 'active',
@@ -33,8 +34,24 @@ const rows: SeatRow[] = [
       payment_claim: { state: 'success', at_ms: 0 },
       completion_callback: { state: 'not_configured' },
       decommissioned: true,
-      backup: null
+      backup: null,
+      seat_grant: null
     },
+    reportLoading: false
+  },
+  {
+    seat: {
+      seat_id: 'seat-03',
+      fi_id: 'fa-03',
+      plan: { InfiniteBestEffort: { price_msats: 25_000_000 } },
+      created_at_ms: 1_753_000_000_000,
+      payment_claim: { state: 'success', at_ms: 0 },
+      completion_callback: { state: 'not_configured' },
+      decommissioned: false,
+      backup: null,
+      seat_grant: null
+    },
+    report: { state: 'active', health: 'unavailable', phase: 'Transferred' },
     reportLoading: false
   }
 ];
@@ -67,5 +84,13 @@ describe('SeatTable', () => {
     renderTable();
 
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('should show a transferred seat as moved rather than unavailable', () => {
+    renderTable();
+
+    expect(screen.getByText('Transferred')).toBeTruthy();
+    expect(screen.getByText('Moved to another host')).toBeTruthy();
+    expect(screen.queryByText('Unavailable')).toBeNull();
   });
 });

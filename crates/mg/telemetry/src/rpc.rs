@@ -183,9 +183,13 @@ impl GuardianTelemetryApi for GuardianTelemetryRpc {
         request: ListGuardianTelemetrySeatsRequest,
     ) -> TelemetryResult<ListGuardianTelemetrySeatsResponse> {
         authorize_telemetry(&self.fleet, &request.capability)?;
-        Ok(ListGuardianTelemetrySeatsResponse {
-            seats: self.fleet.telemetry_seats(),
-        })
+        let seats = self.fleet.telemetry_seats().map_err(|_| {
+            ServiceError::with_code(
+                ServiceErrorCode::Unavailable,
+                "guardian telemetry temporarily unavailable",
+            )
+        })?;
+        Ok(ListGuardianTelemetrySeatsResponse { seats })
     }
 
     async fn scrape_guardian_metrics(

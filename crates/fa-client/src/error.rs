@@ -103,6 +103,100 @@ impl std::fmt::Display for SelectionReauthorizationReason {
     }
 }
 
+/// Why one guardian code cannot give a seat, grouped by what the FA can do
+/// about it ([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)).
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, thiserror::Error,
+)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SeatGrantError {
+    /// The guardian did not answer. Try again later.
+    #[error("the guardian could not be reached")]
+    Unreachable,
+    /// The code itself cannot be used. Ask the operator for a new one.
+    #[error("the guardian code cannot be used: {reason}")]
+    NewCodeRequired {
+        /// What is wrong with the code, for display only: the FA's action is
+        /// the same for every reason.
+        reason: NewCodeReason,
+    },
+    /// The guardian has no free seat. Its operator must make room first.
+    #[error("the guardian has no free seat")]
+    NoFreeSeats,
+    /// Another code in the list is for the same guardian. Remove one; a
+    /// guardian holds one seat of a federation.
+    #[error("guardian code {index} is for the same guardian")]
+    AlreadyAdded {
+        /// Position of the first code for this guardian.
+        index: u16,
+    },
+    /// The guardian's software cannot serve this formation, or it runs
+    /// another Fedimint release line than the other guardians. Its operator
+    /// must update it.
+    #[error("the guardian's software cannot serve this federation")]
+    GuardianIncompatible,
+}
+
+/// Why a guardian code needs replacing by a new one from its operator.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewCodeReason {
+    /// The code was already used, revoked, or issued before the guardian was
+    /// restored. The MG does not say which, by design.
+    Unusable,
+    /// The text is not a guardian code, or its signature does not match the
+    /// guardian it names.
+    Invalid,
+    /// The code is for another Manifold environment than this app's.
+    WrongEnvironment,
+}
+
+impl std::fmt::Display for NewCodeReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Unusable => "already used or revoked",
+            Self::Invalid => "not a valid guardian code",
+            Self::WrongEnvironment => "for another environment",
+        })
+    }
+}
+
+impl SeatGrantError {
+    /// Classify an MG failure while previewing a code or redeeming its seat.
+    pub(crate) fn from_mg_failure(failure: &MgFailure) -> Self {
+        match &failure.cause {
+            MgCause::SeatGrantUnusable => Self::NewCodeRequired {
+                reason: NewCodeReason::Unusable,
+            },
+            // A quote refused as unauthorized names the grant: this MG did
+            // not sign it, so the code's key and node name different MGs.
+            MgCause::Unauthorized if failure.operation == MgOperation::GetQuote => {
+                Self::NewCodeRequired {
+                    reason: NewCodeReason::Invalid,
+                }
+            }
+            MgCause::CapacityExhausted => Self::NoFreeSeats,
+            // An MG from before grants, one on another release line, or one
+            // that answers outside the protocol.
+            MgCause::UnsupportedVersion
+            | MgCause::UnsupportedFederationSize
+            | MgCause::UnsupportedVerb
+            | MgCause::PlanNotOffered
+            | MgCause::InvalidPayment
+            | MgCause::InvalidResponse => Self::GuardianIncompatible,
+            _ => Self::Unreachable,
+        }
+    }
+}
+
+/// One guardian code that cannot give a seat, by its position in the list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct SeatGrantFailure {
+    /// Position of the code in the list the FA supplied.
+    pub index: u16,
+    pub error: SeatGrantError,
+}
+
 /// What a Manifold Guardian does in a guardian transfer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GuardianTransferRole {
@@ -175,6 +269,8 @@ pub enum FaErrorCode {
     /// An operation, including formation or selection preview, missed its
     /// caller-visible deadline.
     Timeout,
+    /// One or more guardian codes cannot give a seat.
+    SeatGrants,
 }
 
 /// Whether an unchanged formation should resume without a user command.
@@ -323,6 +419,10 @@ pub enum MgCause {
     SeatTransferGrantMismatch,
     #[error("federation_already_hosted")]
     FederationAlreadyHosted,
+    /// The guardian code was already used or revoked; the FA asks its
+    /// operator for a new one (SPEC-seat-grant).
+    #[error("seat_grant_unusable")]
+    SeatGrantUnusable,
     #[error("unsupported_verb")]
     UnsupportedVerb,
     #[error("other")]
@@ -364,6 +464,7 @@ impl From<fedi_decentralized_service_manifold_guardian::ManifoldGuardianError> f
             E::InvalidGatewayApiUrl => Self::InvalidGatewayApiUrl,
             E::SeatTransferGrantMismatch => Self::SeatTransferGrantMismatch,
             E::FederationAlreadyHosted => Self::FederationAlreadyHosted,
+            E::SeatGrantUnusable => Self::SeatGrantUnusable,
             E::WrongState { status } => Self::WrongState(status),
             E::InvalidDkgInput(_) => Self::InvalidDkgInput,
             E::UnsupportedVerb { .. } => Self::UnsupportedVerb,
@@ -580,6 +681,11 @@ pub enum FaError {
     /// Formation polling reached its deadline.
     #[error("formation timed out while {0}")]
     Timeout(String),
+    /// Guardian codes that cannot give a seat, each with what the FA can do
+    /// about it. Before a code-based formation is saved, every failing code
+    /// is listed and nothing was saved; during one, the failing seat's code.
+    #[error("guardian codes cannot be used: {failures:?}")]
+    SeatGrants { failures: Vec<SeatGrantFailure> },
 }
 
 impl FaError {
@@ -592,9 +698,20 @@ impl FaError {
                 MgCause::InvalidResponse
                 | MgCause::FormationMetaAlreadyPublished
                 | MgCause::OfferChanged
+                | MgCause::SeatGrantUnusable
                 | MgCause::TerminalStatus(_) => FailureDisposition::Terminal,
                 _ => FailureDisposition::Retryable,
             },
+            Self::SeatGrants { failures } => {
+                if failures
+                    .iter()
+                    .all(|failure| failure.error == SeatGrantError::Unreachable)
+                {
+                    FailureDisposition::Retryable
+                } else {
+                    FailureDisposition::Terminal
+                }
+            }
             Self::Storage(_)
             | Self::Busy
             | Self::Registry(_)
@@ -678,6 +795,7 @@ impl FaError {
             Self::MaintenanceConsensusInvalid { .. } => FaErrorCode::MaintenanceConsensusInvalid,
             Self::MaintenanceConvergence { .. } => FaErrorCode::MaintenanceConvergence,
             Self::Timeout(_) => FaErrorCode::Timeout,
+            Self::SeatGrants { .. } => FaErrorCode::SeatGrants,
         }
     }
 }

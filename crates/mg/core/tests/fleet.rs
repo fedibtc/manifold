@@ -1,9 +1,9 @@
 use fedi_decentralized_service_manifold_guardian::{
     DkgCompletionCallback, FEDERATION_METADATA_OBJECT_MAX_BYTES, FEDERATION_NAME_META_FIELD_KEY,
     FederationName, FederationSize, FormationSeatBinding, GetQuoteRequest, GuardianCode,
-    GuardianFeeAccount, GuardianFeeRecipient, InviteCode, ManagerSignature, MetaConsensusBase,
-    MetaFieldKey, MetaFieldValue, MonthlyDataBudget, OfferEpoch, SeatCapacityEvent, SeatHealth,
-    ServiceStatus,
+    GuardianFeeAccount, GuardianFeeRecipient, GuardianTelemetrySeatState, InviteCode,
+    ManagerSignature, MetaConsensusBase, MetaFieldKey, MetaFieldValue, MonthlyDataBudget,
+    OfferEpoch, SeatCapacityEvent, SeatHealth, ServiceStatus,
 };
 use fedimint_server::config::driven::{ChildMessage, ChildState, PROTOCOL_VERSION};
 use stability_pool_client::common::Account;
@@ -24,6 +24,7 @@ use crate::seat_readiness::{
     ReadinessOutcome, ReadinessReport, UPTIME_SLOT_SECS, UptimeComparison, UptimePermille,
     UptimeScores, UptimeWaitSecs,
 };
+use crate::transfer_state::TransferStatus;
 use crate::wallet::NoWallet;
 use crate::wallet::testutil::GatedRefundWallet;
 
@@ -33,6 +34,17 @@ mod transfer_binding;
 mod transfer_import;
 #[path = "transfer_source.rs"]
 mod transfer_source;
+
+/// The state the telemetry listing states for one seat.
+fn telemetry_state(fleet: &Fleet, seat_id: &SeatId) -> GuardianTelemetrySeatState {
+    fleet
+        .telemetry_seats()
+        .unwrap()
+        .into_iter()
+        .find(|seat| seat.seat_id == *seat_id)
+        .expect("every known seat is listed")
+        .state
+}
 
 fn owned_seat(fleet: &Fleet, fa_id: &FaId, seat_id: &SeatId) -> Result<Arc<Seat>, SeatVerbError> {
     let seat = fleet
@@ -72,15 +84,21 @@ async fn restored_retirement_fences_override_missing_directory_and_never_spawn()
         drop(fleet);
         let reopened = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
         let seat = owned_seat(&reopened, &fa_id, &seat_id).unwrap();
-        let status = if phase == OutgoingTransfer::Removed {
-            ServiceStatus::Removed
+        let (status, listed) = if phase == OutgoingTransfer::Removed {
+            (TransferStatus::Removed, GuardianTelemetrySeatState::Removed)
         } else {
-            ServiceStatus::Transferred
+            (
+                TransferStatus::Transferred,
+                GuardianTelemetrySeatState::Transferred,
+            )
         };
         assert!(matches!(
             seat.report().await.unwrap(),
             SeatReport::Active { phase: SeatPhase::Transfer { status: found }, .. } if found == status
         ));
+        // The seat keeps its formed invite, but its guardian is stopped for
+        // good: telemetry must not list it as a seat to scrape.
+        assert_eq!(telemetry_state(&reopened, &seat_id), listed);
         assert!(matches!(
             seat.start_dkg(&[], None).await,
             Err(SeatVerbError::WrongState { .. })
@@ -251,6 +269,7 @@ fn input(
         } else {
             VerifiedPayment::Free
         },
+        seat_grant: None,
     }
 }
 
@@ -1036,6 +1055,10 @@ async fn imported_startup_and_replay_use_original_keys_and_refuse_missing_materi
             ..
         }
     ));
+    assert!(matches!(
+        telemetry_state(&reopened, &seat_id),
+        GuardianTelemetrySeatState::DataLoss { .. }
+    ));
     reopened.shutdown().await;
     drop(reopened);
     crate::backup::write_restored_seat_dir(&data, &package.archive, &package.archive.digest())
@@ -1079,7 +1102,7 @@ async fn imported_startup_and_replay_use_original_keys_and_refuse_missing_materi
             .unwrap(),
         SeatReport::Active {
             phase: SeatPhase::Transfer {
-                status: ServiceStatus::Removed
+                status: TransferStatus::Removed
             },
             ..
         }
@@ -3978,10 +4001,14 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
     fleet.authorize_telemetry(&rotated).unwrap();
 
     // Created seats have unavailable children. Discovery reads only the
-    // shared cache, so it still lists both immediately with no invite.
-    let seats = fleet.telemetry_seats();
+    // shared cache, so it still lists both immediately as forming.
+    let seats = fleet.telemetry_seats().unwrap();
     assert_eq!(seats.len(), 2);
-    assert!(seats.iter().all(|seat| seat.invite_code.is_none()));
+    assert!(
+        seats
+            .iter()
+            .all(|seat| seat.state == GuardianTelemetrySeatState::Forming)
+    );
     assert_eq!(
         seats
             .iter()
@@ -3994,6 +4021,7 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
         }
     );
 
+    let first_listed = first.clone();
     let mut expected = vec![
         SafeEventJournal::Mg,
         SafeEventJournal::Seat { seat_id: first },
@@ -4005,6 +4033,14 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
         fleet.safe_event_journal_dir(&SafeEventJournal::Mg),
         Some(config.process.data_root.join("safe-events/fman"))
     );
+
+    // A decommissioned seat stays listed, stating that it ended.
+    assert!(fleet.decommission_seat(&first_listed).await.unwrap());
+    assert_eq!(
+        telemetry_state(&fleet, &first_listed),
+        GuardianTelemetrySeatState::Decommissioned
+    );
+    assert_eq!(fleet.telemetry_seats().unwrap().len(), 2);
 
     fleet.shutdown().await;
 }
@@ -6109,6 +6145,26 @@ async fn seats_take_start_time_switches_at_respawn() {
     assert_eq!(fake.state().features[1], vote_delay);
     assert_eq!(spawner.spawn_count(), spawns);
 
+    // So does the sequential p2p reads kill switch.
+    let sequential_reads = Features {
+        walletv2_legacy_vote_delay: true,
+        p2p_sequential_frame_reads: true,
+        ..Features::default()
+    };
+    policy.send_replace(Some(feature_policy(serde_json::json!({
+        "walletv2_legacy_vote_delay": true,
+        "p2p_sequential_frame_reads": true,
+    }))));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.state().features.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the kill switch reaches the running child");
+    assert_eq!(fake.state().features[2], sequential_reads);
+    assert_eq!(spawner.spawn_count(), spawns);
+
     // The replacement child starts with the changed start-time switch.
     fake.exit(1);
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -6118,7 +6174,7 @@ async fn seats_take_start_time_switches_at_respawn() {
     })
     .await
     .expect("the exited child is replaced");
-    assert_eq!(spawner.start_features().last(), Some(&vote_delay));
+    assert_eq!(spawner.start_features().last(), Some(&sequential_reads));
     fleet.shutdown().await;
 }
 #[path = "fleet/payout.rs"]

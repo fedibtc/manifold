@@ -88,11 +88,22 @@ export type CompletionCallbackStatus =
       reason: CompletionCallbackReason;
     };
 
+// The transfer phases are ServiceStatus variants (service-manifold-guardian's
+// status.rs) that admin.rs passes through serde unchanged, so they keep their
+// Rust variant names rather than the snake_case of the phases above. The daemon
+// reports every one of them as `unavailable`.
+//   AwaitingTransfer — this host is pulling the guardian in from another host.
+//   Transferred — the guardian moved to another host; this seat is stopped for
+//     good and still holds its data.
+//   Removed — a transferred seat whose guardian data and backup were deleted.
+export type SeatTransferPhase = 'AwaitingTransfer' | 'Transferred' | 'Removed';
+
 export type SeatPhase =
   | { phase: 'created' }
   | { phase: 'dkg_in_progress' }
   | { phase: 'data_loss'; invite_code: InviteCode }
-  | { phase: 'running'; invite_code: InviteCode };
+  | { phase: 'running'; invite_code: InviteCode }
+  | { phase: SeatTransferPhase };
 
 export type SeatReport =
   | { state: 'decommissioned'; at_ms: number }
@@ -109,6 +120,16 @@ export interface SeatSummary {
   // Last relay-confirmed publication of the seat's recovery document; null
   // means the relay holds nothing current for this seat.
   backup: SeatBackupStatus | null;
+  // The guardian code (SeatGrant) the seat was redeemed from: a seat the
+  // operator gave away, free whatever the public price. Null for a seat taken
+  // through the public offer.
+  seat_grant: SeatGrantRef | null;
+}
+
+// admin.rs::summary_json — the grant a seat came from.
+export interface SeatGrantRef {
+  grant_nonce: string;
+  label: string | null;
 }
 
 export interface SeatBackupStatus {
@@ -450,6 +471,27 @@ export interface DecommissionSeatResponse {
 export interface ReenrollTelemetryResponse {
   telemetry_reenrollment: 'scheduled';
 }
+// admin.rs::seat_grant_json — one guardian code this MG issued
+// (SPEC-seat-grant). The list grants nothing: authority comes from the
+// signature, refusal from the used and revoked nonces. Only an unused code
+// carries its shareable `manifold:seat-grant` URI.
+export type SeatGrantStatus =
+  | { state: 'unused'; uri: string }
+  | { state: 'used'; seat_id: SeatId }
+  | { state: 'revoked' };
+export interface SeatGrantEntry {
+  grant_nonce: string;
+  label: string | null;
+  // Unix seconds.
+  issued_at: number;
+  status: SeatGrantStatus;
+}
+// Oldest first; empty after a restore, which does not back up unused codes.
+export interface ListSeatGrantsResponse {
+  grants: SeatGrantEntry[];
+}
+export type CreateSeatGrantResponse = SeatGrantEntry;
+export type RevokeSeatGrantResponse = SeatGrantEntry;
 export type RefreshHolderAuthorizationsResponse = OnboardingResponse;
 // The onboarding projection after the skip, at the `initial_offer` stage.
 export type SkipHolderAuthorizationResponse = OnboardingResponse;
@@ -599,6 +641,9 @@ export interface AdminResponseByName {
   ListSeats: ListSeatsResponse;
   SeatStatus: SeatStatusResponse;
   DecommissionSeat: DecommissionSeatResponse;
+  ListSeatGrants: ListSeatGrantsResponse;
+  CreateSeatGrant: CreateSeatGrantResponse;
+  RevokeSeatGrant: RevokeSeatGrantResponse;
   ReenrollTelemetry: ReenrollTelemetryResponse;
   GuardianLink: GuardianLinkResponse;
   CreateGuardianLinkOffer: GuardianLinkResponse;

@@ -82,8 +82,9 @@ pub use maintenance::{
 pub use mg_name::MgName;
 pub use monthly_data_budget::{InvalidMonthlyDataBudget, MonthlyDataBudget};
 pub use seat_grant::{
-    InvalidSeatGrantCode, InvalidSeatGrantLabel, SEAT_GRANT_LABEL_MAX_CHARS, SeatGrant,
-    SeatGrantCode, SeatGrantLabel, SeatGrantNonce,
+    InvalidSeatGrantCode, InvalidSeatGrantInstallation, InvalidSeatGrantLabel,
+    InvalidSeatGrantNonce, SEAT_GRANT_FEDERATION_SIZES, SEAT_GRANT_LABEL_MAX_CHARS, SeatGrant,
+    SeatGrantCode, SeatGrantInstallation, SeatGrantLabel, SeatGrantNonce,
 };
 pub use service::{
     FmResult, ManifoldGuardianService, ManifoldGuardianServiceClient,
@@ -114,7 +115,7 @@ pub use telemetry::{
     FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GUARDIAN_TELEMETRY_ALPN,
     GuardianMetricsResponse, GuardianTelemetryApi, GuardianTelemetryApiClient,
     GuardianTelemetryApiServer, GuardianTelemetryRegistrationRequest,
-    GuardianTelemetryRegistrationResponse, GuardianTelemetrySeat,
+    GuardianTelemetryRegistrationResponse, GuardianTelemetrySeat, GuardianTelemetrySeatState,
     InvalidSafeEventJournalIncarnation, ListGuardianTelemetrySeatsRequest,
     ListGuardianTelemetrySeatsResponse, ListSafeEventJournalsRequest,
     ListSafeEventJournalsResponse, MAX_GUARDIAN_METRICS_BODY_BYTES,
@@ -138,6 +139,6 @@ pub use types::{
     WELCOME_MESSAGE_META_FIELD_KEY, WindowedFigure,
 };
 pub use version::{
-    FEDIMINT_STATS_API_VERSION, GUARDIAN_TRANSFER_V2_API_VERSION, GetVersionRequest,
-    GetVersionResponse, MG_API_VERSION, MgApiVersion,
+    CODE_SEAT_TRANSFER_API_VERSION, FEDIMINT_STATS_API_VERSION, GUARDIAN_TRANSFER_V2_API_VERSION,
+    GetVersionRequest, GetVersionResponse, MG_API_VERSION, MgApiVersion,
 };

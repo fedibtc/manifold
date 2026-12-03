@@ -32,13 +32,17 @@ SPv2 initializer, and Fedi's `fedi-social` module. `fedi-social` is available
 but outside fedimintd's default module set, so a federation commits it only
 when its leader's setup code names it. The formation leader makes the policy decision by sending
 `mintv2`, `walletv2`, `lnv2`, `meta`, and SPv2 in
-the leader-carried module set encoded in its setup code, so every newly formed federation
-commits exactly those five modules. Mintv2 is also the generation advertised
+the leader-carried module set encoded in its setup code, so every newly formed
+Fedi-verified federation commits exactly those five modules. A seat redeemed
+from a SeatGrant sends `fedi-social` as well, so a code-based federation
+commits those five and `fedi-social`
+([SPEC-seat-grant](./SPEC-seat-grant.md#modules)). Mintv2 is also the generation advertised
 and accepted by the key-locked seat-payment protocol
 ([SPEC-locked-payment](./SPEC-locked-payment.md)). The composition-root test
 pins the SPv2 configuration, and the live seven-guardian formation gate checks every committed
 `consensus.json` for the exact set rather than merely checking initializer
-availability. (un
+availability; the code-based formation gate checks the code-based set the
+same way. (un
 implementation-driven spec change surfaced by the paid E2E — awaiting
 owner read-through.)
 

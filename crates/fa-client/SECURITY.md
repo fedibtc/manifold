@@ -244,8 +244,13 @@ probing reveals the FA's transport address and formation interest to every
 probed candidate before any approval — the same exposure quote time already
 creates for selected candidates, widened to reached candidates; consumers
 for whom pre-approval linkability matters should supply an ephemeral probe
-transport, as `fa-cli` does. Every product-path seat must pass the complete verification; there
-is no pinned/BYO exception. The sealed five-minute preview approval is the only input
+transport, as `fa-cli` does. Every selected seat must pass the complete verification; there
+is no pinned exception. The only seats without badge verification are those of
+a code-based federation, which never mixes with selected seats: each comes
+from a SeatGrant signed by the MG's service key, its Nostr identity comes from
+that MG's age-checked trust material, and the seat's DKG peer attestation must
+name that same identity. Sharing a code delegates the seat to whichever FA
+holds it ([REQ-bring-your-own-guardians](../../specs/REQ-bring-your-own-guardians.md)). The sealed five-minute preview approval is the only input
 to selected creation. Its usable window begins after the verified walk and it
 binds the complete request plus canonical verifier/environment provenance. The
 stable provenance is persisted separately on every selected or replacement

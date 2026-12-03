@@ -102,6 +102,9 @@ enum Command {
     Init,
     /// Validate intent and start formation when capabilities are connected.
     Create(Box<CreateArgs>),
+    /// Start a free formation from guardian codes (`manifold:seat-grant`
+    /// URIs), one seat per code, without discovery or payment.
+    CreateFromCodes(Box<CreateFromCodesArgs>),
     /// Resume the active durable formation.
     Resume {
         #[command(flatten)]
@@ -793,6 +796,31 @@ struct CreateArgs {
     funding_token_file: Option<PathBuf>,
 }
 
+#[derive(Debug, ClapArgs)]
+struct CreateFromCodesArgs {
+    /// JSON file containing the FA's SPv2 BtcDepositor account for the new federation.
+    #[arg(long, value_name = "PATH")]
+    fa_spv2_account_file: PathBuf,
+    /// Guardian code from an operator; repeat once per guardian (4..=20).
+    #[arg(long = "guardian-code", value_name = "CODE", required = true)]
+    guardian_codes: Vec<String>,
+    /// Federation display name.
+    #[arg(long)]
+    federation_name: Option<String>,
+    /// Inclusive lower three-number Fedimint release bound.
+    #[arg(long, requires = "fedimintd_version_maximum_exclusive")]
+    fedimintd_version_minimum: Option<String>,
+    /// Exclusive upper three-number Fedimint release bound.
+    #[arg(long, requires = "fedimintd_version_minimum")]
+    fedimintd_version_maximum_exclusive: Option<String>,
+    /// Driver probe interval, 1..=2,147,483 seconds.
+    #[arg(long, default_value_t = 2)]
+    poll_interval_secs: u64,
+    /// Per-invocation driver deadline, 1..=2,147,483 seconds.
+    #[arg(long, default_value_t = 600)]
+    poll_timeout_secs: u64,
+}
+
 struct CreatePreflight {
     intent: FormationIntent,
     options: FormationRunOptions,
@@ -1295,6 +1323,48 @@ async fn run_inner(
                 observer.borrow_and_update();
             }
             output.snapshot(&observer.borrow(), format)?;
+            endpoint.close().await;
+            result?;
+        }
+        Command::CreateFromCodes(create) => {
+            let fedimintd_versions = parse_fedimintd_range(
+                create.fedimintd_version_minimum.as_deref(),
+                create.fedimintd_version_maximum_exclusive.as_deref(),
+            )?;
+            let options = FormationRunOptions::new(fa_client::FormationRunOptionsConfig {
+                poll_interval: Duration::from_secs(create.poll_interval_secs),
+                run_timeout: Duration::from_secs(create.poll_timeout_secs),
+                ..Default::default()
+            })?;
+            let fa_fee_account_provider =
+                CliFaFeeAccountProvider::from_file(Some(&create.fa_spv2_account_file))?;
+            let identity = CliIdentity::load_or_create(&args.state_dir, false)?;
+            let endpoint = bind_iroh_endpoint().await?;
+            let registry = connect_environment_registry(args.manifold_environment).await?;
+            let client = open_client_with_fee_account_provider(
+                clients,
+                &args.state_dir,
+                identity,
+                CliPayments::unavailable(),
+                &setup_payment,
+                Some(registry),
+                CliMgConnector::new(endpoint.clone()),
+                peer_badge_verifier
+                    .clone()
+                    .expect("commands other than discover construct a PeerBadge verifier"),
+                profile.clone(),
+                fa_fee_account_provider,
+            )
+            .await?;
+            let result = client
+                .create_from_seat_grants(
+                    create.federation_name.map(FederationName),
+                    fedimintd_versions,
+                    &create.guardian_codes,
+                    options,
+                )
+                .await;
+            output.snapshot(&client.status(), format)?;
             endpoint.close().await;
             result?;
         }
@@ -2322,6 +2392,7 @@ impl WalletRootSecret {
                 ..
             }) => args.wallet_secret_file.as_ref(),
             Command::Init
+            | Command::CreateFromCodes(_)
             | Command::Status
             | Command::Discover(_)
             | Command::Preview(_)

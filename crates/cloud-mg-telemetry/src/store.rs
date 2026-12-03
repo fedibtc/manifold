@@ -17,13 +17,16 @@ use crate::{
     journal_target::{CollectionTarget, CommitOutcome, WorkTarget},
     journal_types::{JournalStreamId, ReceptionDay, ValidatedJournalBatch},
     metrics_policy::{MetricsIdentity, MetricsPolicy},
-    metrics_snapshot::{MetricsSnapshot, MetricsTargetHealth},
-    metrics_types::{MetricsCommit, MetricsCommitOutcome},
+    metrics_snapshot::{ListedSeat, MetricsSnapshot, MetricsTargetHealth},
+    metrics_types::{ListedSeatState, MetricsCommit, MetricsCommitOutcome},
     mg_reports::{MgReport, Stated},
 };
 
-const MAX_METRIC_STATE_BYTES: i64 = 64 * 1024 * 1024;
-const MAX_METRIC_STATE_SAMPLES: i64 = 200_000;
+// A seat's latest snapshot takes about 300 KiB and 900 samples, so these hold
+// about 430 seats. Seats past the bound keep aging snapshots and their MG never
+// reads as fully polled, so raise them before the fleet reaches it.
+const MAX_METRIC_STATE_BYTES: i64 = 128 * 1024 * 1024;
+const MAX_METRIC_STATE_SAMPLES: i64 = 400_000;
 const MAX_METRIC_SNAPSHOT_ROWS: i64 = MAX_TARGETS * 64;
 
 /// One federation whose invite an authenticated MG asserted for a current seat.
@@ -1051,12 +1054,14 @@ impl Store {
                 .bind(target.target_id())
                 .execute(&mut *transaction)
                 .await?;
-            for seat in listed_seats {
+            for (seat, state) in listed_seats {
                 sqlx::query(
-                    "INSERT INTO metric_listed_seats(target_id,guardian_seat_id) VALUES (?,?)",
+                    "INSERT INTO metric_listed_seats(target_id,guardian_seat_id,state)
+                     VALUES (?,?,?)",
                 )
                 .bind(target.target_id())
                 .bind(seat)
+                .bind(state.as_str())
                 .execute(&mut *transaction)
                 .await?;
             }
@@ -1067,7 +1072,7 @@ impl Store {
             .fetch_all(&mut *transaction)
             .await?;
             for seat in existing {
-                if !listed_seats.contains(&seat) {
+                if !listed_seats.contains_key(&seat) {
                     sqlx::query(
                         "DELETE FROM metric_snapshots
                          WHERE target_id = ? AND guardian_seat_id = ?",
@@ -2126,9 +2131,9 @@ async fn store_mg_report<T: MgReport>(
 async fn active_listed_seats(
     connection: &mut sqlx::SqliteConnection,
     now: i64,
-) -> Result<BTreeMap<String, Vec<String>>, StoreError> {
+) -> Result<BTreeMap<String, Vec<ListedSeat>>, StoreError> {
     let rows = sqlx::query(
-        "SELECT t.fman_pubkey,l.guardian_seat_id
+        "SELECT t.fman_pubkey,l.guardian_seat_id,l.state
          FROM metric_listed_seats l JOIN targets t ON t.target_id=l.target_id
          WHERE t.status='active' AND t.lease_until > ?
          ORDER BY t.fman_pubkey,l.guardian_seat_id",
@@ -2136,15 +2141,22 @@ async fn active_listed_seats(
     .bind(now)
     .fetch_all(&mut *connection)
     .await?;
-    let mut seats: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut seats: BTreeMap<String, Vec<ListedSeat>> = BTreeMap::new();
     for row in rows {
-        let (Ok(mg_id), Ok(seat)) = (
+        let (Ok(mg_id), Ok(guardian_seat_id), Some(state)) = (
             row.try_get::<String, _>("fman_pubkey"),
             row.try_get::<String, _>("guardian_seat_id"),
+            row.try_get::<String, _>("state")
+                .ok()
+                .as_deref()
+                .and_then(ListedSeatState::from_stored),
         ) else {
             continue;
         };
-        seats.entry(mg_id).or_default().push(seat);
+        seats.entry(mg_id).or_default().push(ListedSeat {
+            guardian_seat_id,
+            state,
+        });
     }
     Ok(seats)
 }
@@ -2354,8 +2366,17 @@ mod tests {
         metrics_policy::{MetricsIdentity, MetricsPolicy},
         metrics_types::SeatObservation,
     };
-    use std::collections::BTreeSet;
     use tempfile::TempDir;
+
+    /// A listing of running seats.
+    fn running(seats: &[&str]) -> Option<BTreeMap<String, ListedSeatState>> {
+        Some(
+            seats
+                .iter()
+                .map(|seat| ((*seat).to_owned(), ListedSeatState::Running))
+                .collect(),
+        )
+    }
 
     fn data_dir(dir: &TempDir) -> PathBuf {
         dir.path().join("collector")
@@ -3110,7 +3131,7 @@ mod tests {
                 .commit_metrics(
                     &stale_work,
                     MetricsCommit {
-                        listed_seats: Some(["aa".to_owned()].into()),
+                        listed_seats: running(&["aa"]),
                         snapshots: vec![SeatObservation {
                             guardian_seat_id: "aa".into(),
                             federation_id:
@@ -3198,7 +3219,7 @@ mod tests {
             .commit_metrics(
                 &current,
                 MetricsCommit {
-                    listed_seats: Some(["aa".to_owned(), "bb".to_owned()].into()),
+                    listed_seats: running(&["aa", "bb"]),
                     snapshots: vec![SeatObservation {
                         guardian_seat_id: "bb".into(),
                         federation_id:
@@ -3227,7 +3248,7 @@ mod tests {
             .commit_metrics(
                 &current,
                 MetricsCommit {
-                    listed_seats: Some(["bb".to_owned()].into()),
+                    listed_seats: running(&["bb"]),
                     snapshots: Vec::new(),
                     complete: true,
                 },
@@ -3302,7 +3323,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let commit = |federation_id: &str, observed_at_ms| MetricsCommit {
-            listed_seats: Some(["aa".to_owned()].into()),
+            listed_seats: running(&["aa"]),
             snapshots: vec![SeatObservation {
                 guardian_seat_id: "aa".to_owned(),
                 federation_id: federation_id.to_owned(),
@@ -3396,7 +3417,7 @@ mod tests {
             .commit_metrics(
                 &work,
                 MetricsCommit {
-                    listed_seats: Some(["s1", "s2", "s3", "s4"].map(str::to_owned).into()),
+                    listed_seats: running(&["s1", "s2", "s3", "s4"]),
                     snapshots: vec![
                         seat("s1", &first, "invite-first-old", 100_000),
                         seat("s2", &first, "invite-first-new", 101_000),
@@ -3453,7 +3474,7 @@ mod tests {
             .commit_metrics(
                 &work,
                 MetricsCommit {
-                    listed_seats: Some(["s1".to_owned(), "s3".to_owned()].into()),
+                    listed_seats: running(&["s1", "s3"]),
                     snapshots: Vec::new(),
                     complete: true,
                 },
@@ -3679,8 +3700,92 @@ mod tests {
 
     fn seat_fresh_line(seat: &str, fresh: u8) -> String {
         format!(
-            "cloud_fman_telemetry_seat_fresh{{fman_id=\"11\",fman_name=\"calm-tern\",guardian_seat_id=\"{seat}\"}} {fresh} 101000\n"
+            "cloud_fman_telemetry_seat_fresh{{fman_id=\"11\",fman_name=\"calm-tern\",guardian_seat_id=\"{seat}\",state=\"running\"}} {fresh} 101000\n"
         )
+    }
+
+    #[tokio::test]
+    async fn listed_seats_keep_their_stated_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store(&directory).await;
+        store
+            .reserve_auth(&auth("metrics", 100), 100)
+            .await
+            .unwrap();
+        store
+            .admit(&auth("metrics", 100), target(1), 100)
+            .await
+            .unwrap();
+        store
+            .configure_metrics_policy(&metrics_policy().fingerprint())
+            .await
+            .unwrap();
+        let scheduled = store
+            .active_collection_targets(100)
+            .await
+            .unwrap()
+            .remove(0);
+        let work = store
+            .begin_metric_work(&scheduled, 100, 1_800)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .commit_metrics(
+                &work,
+                MetricsCommit {
+                    listed_seats: Some(BTreeMap::from([
+                        ("aa".to_owned(), ListedSeatState::Running),
+                        ("bb".to_owned(), ListedSeatState::Transferred),
+                        ("cc".to_owned(), ListedSeatState::TransferringIn),
+                    ])),
+                    snapshots: Vec::new(),
+                    complete: true,
+                },
+                100,
+            )
+            .await
+            .unwrap();
+        insert_snapshot(&store, "aa", 100_000, &stored_samples("aa", 1)).await;
+        // A row listed before the collector recorded states reads as unknown.
+        sqlx::query(
+            "INSERT INTO metric_listed_seats(target_id,guardian_seat_id)
+             SELECT target_id,'dd' FROM targets",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        // The stored value set is closed.
+        assert!(
+            sqlx::query(
+                "UPDATE metric_listed_seats SET state='paused' WHERE guardian_seat_id='cc'"
+            )
+            .execute(&store.pool)
+            .await
+            .is_err()
+        );
+
+        let output = rendered_exposition(&store, 101, 60).await;
+        let line = |seat: &str, state: &str, fresh: u8| {
+            format!(
+                "cloud_fman_telemetry_seat_fresh{{fman_id=\"11\",fman_name=\"calm-tern\",guardian_seat_id=\"{seat}\",state=\"{state}\"}} {fresh} 101000\n"
+            )
+        };
+        for expected in [
+            line("aa", "running", 1),
+            line("bb", "transferred", 0),
+            line("cc", "transferring_in", 0),
+            line("dd", "unknown", 0),
+        ] {
+            assert!(
+                output.contains(&expected),
+                "{expected} missing from {output}"
+            );
+        }
+        assert_eq!(
+            output.matches("cloud_fman_telemetry_seat_fresh{").count(),
+            4
+        );
     }
 
     #[tokio::test]
@@ -3710,7 +3815,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let listing = |seats: &[&str]| MetricsCommit {
-            listed_seats: Some(seats.iter().map(|seat| (*seat).to_owned()).collect()),
+            listed_seats: running(seats),
             snapshots: Vec::new(),
             complete: false,
         };
@@ -3829,7 +3934,10 @@ mod tests {
         // Fill the byte cap to within 10,000 bytes with few samples, so the
         // byte cap and not the sample cap is the binding limit.
         let row = samples(1_000, 4_000);
-        let rows = MAX_METRIC_STATE_BYTES / 4_100_000;
+        // Whole rows up to the cap leave less than one row, which is within
+        // the 4 MiB row bound, for the filler.
+        let row_bytes = i64::try_from(serde_json::to_vec(&row).unwrap().len()).unwrap();
+        let rows = MAX_METRIC_STATE_BYTES / row_bytes;
         for index in 0..rows {
             insert_snapshot(&store, &format!("seat-{index:02}"), 90_000, &row).await;
         }
@@ -3920,11 +4028,11 @@ mod tests {
             .unwrap();
         // Fill the store to 10,000 samples below the cap, plus seat "aa" with 2.
         let full_seats = MAX_METRIC_STATE_SAMPLES / 10_000 - 1;
-        let mut listed: BTreeSet<String> = ["aa".to_owned(), "new".to_owned()].into();
+        let mut listed = running(&["aa", "new"]).unwrap();
         for index in 0..full_seats {
             let seat = format!("seat-{index:02}");
             insert_snapshot(&store, &seat, 90_000, &stored_peer_samples(&seat)).await;
-            listed.insert(seat);
+            listed.insert(seat, ListedSeatState::Running);
         }
         insert_snapshot(&store, "aa", 90_000, &stored_samples("aa", 1)).await;
         let headroom = 10_000 - 2;
@@ -4025,7 +4133,7 @@ mod tests {
                 .commit_metrics(
                     &work,
                     MetricsCommit {
-                        listed_seats: Some(["aa".to_owned()].into()),
+                        listed_seats: running(&["aa"]),
                         snapshots: vec![SeatObservation {
                             guardian_seat_id: "aa".into(),
                             federation_id:

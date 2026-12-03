@@ -35,8 +35,8 @@ use fedi_decentralized_domain::{
 };
 use fedi_decentralized_service_manifold_guardian::{
     FEDERATION_METADATA_OBJECT_MAX_BYTES, FaId, FederationName, FedimintStats,
-    FormationSeatBinding, GuardianCode, InviteCode, MetaConsensusBase, MetaFieldKey,
-    MetaFieldValue, Plan, SeatHealth, SeatId, ServiceStatus,
+    FormationSeatBinding, GuardianCode, GuardianTelemetrySeatState, InviteCode, MetaConsensusBase,
+    MetaFieldKey, MetaFieldValue, Plan, SeatHealth, SeatId, ServiceStatus,
 };
 use fedimint_core::base32::{self, FEDIMINT_PREFIX};
 use fedimint_core::config::ClientConfig;
@@ -66,7 +66,7 @@ use crate::seat_process::{
     SeatProcessError, SeatProcessSpawner, effective_iroh_api_key, effective_iroh_p2p_key,
     seat_data_dir,
 };
-use crate::transfer_state::TransferPhase;
+use crate::transfer_state::{TransferPhase, TransferStatus};
 
 /// Content digest of one candidate whole-object metadata target.
 ///
@@ -189,6 +189,9 @@ pub struct SeatSummary {
     /// nothing current for this seat — the absence an operator needs to see,
     /// not infer.
     pub backup: Option<SeatBackupStatus>,
+    /// The SeatGrant the seat was redeemed from, for a seat the operator
+    /// gave away rather than sold.
+    pub seat_grant: Option<crate::facts::SeatGrantRedemption>,
 }
 
 /// What the semi-trusted relay demonstrably serves for one seat
@@ -226,11 +229,43 @@ pub enum SeatReport {
     },
 }
 
+impl SeatReport {
+    /// The lifecycle state the telemetry seat listing states for this seat.
+    /// Projected from the report, so telemetry and `GetStatus` cannot
+    /// disagree about a seat.
+    #[must_use]
+    pub fn telemetry_state(self) -> GuardianTelemetrySeatState {
+        match self {
+            Self::Decommissioned { .. } => GuardianTelemetrySeatState::Decommissioned,
+            Self::Active { phase, .. } => match phase {
+                SeatPhase::Created | SeatPhase::DkgInProgress => {
+                    GuardianTelemetrySeatState::Forming
+                }
+                SeatPhase::Transfer {
+                    status: TransferStatus::AwaitingTransfer,
+                } => GuardianTelemetrySeatState::TransferringIn,
+                SeatPhase::Transfer {
+                    status: TransferStatus::Transferred,
+                } => GuardianTelemetrySeatState::Transferred,
+                SeatPhase::Transfer {
+                    status: TransferStatus::Removed,
+                } => GuardianTelemetrySeatState::Removed,
+                SeatPhase::DataLoss { invite_code } => {
+                    GuardianTelemetrySeatState::DataLoss { invite_code }
+                }
+                SeatPhase::Running { invite_code } => {
+                    GuardianTelemetrySeatState::Running { invite_code }
+                }
+            },
+        }
+    }
+}
+
 /// A created seat's ceremony phase derived from runtime and durable evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SeatPhase {
     /// Durable transfer work or retirement, preceding formed/directory status.
-    Transfer { status: ServiceStatus },
+    Transfer { status: TransferStatus },
     /// fedimintd holds no local params yet.
     Created,
     /// DKG was started and fedimintd is inside its API gap.
@@ -800,6 +835,13 @@ impl Seat {
     }
 
     pub(crate) async fn report(&self) -> Result<SeatReport, SeatVerbError> {
+        self.current_report()
+    }
+
+    /// The report from the shared runtime mirror and one data-directory
+    /// check. It never probes the child or waits behind a lifecycle command,
+    /// so telemetry discovery can read it synchronously.
+    pub(crate) fn current_report(&self) -> Result<SeatReport, SeatVerbError> {
         let final_data_exists = self.data_dir.try_exists().map_err(|error| {
             SeatVerbError::internal(anyhow!("inspect final seat data dir: {error}"))
         })?;
@@ -822,6 +864,7 @@ impl Seat {
             decommissioned: self.is_decommissioned(),
             completion_callback,
             backup,
+            seat_grant: self.facts.seat_grant.clone(),
         }
     }
 
@@ -857,13 +900,6 @@ impl Seat {
     pub(crate) async fn invite_code(&self) -> Result<InviteCode, SeatVerbError> {
         self.verb_request(|reply| SeatCommand::InviteCode { reply })
             .await
-    }
-
-    /// Invite already present in the shared runtime mirror. Telemetry
-    /// discovery must never turn listing into a child probe or wait behind a
-    /// lifecycle command.
-    pub(crate) fn cached_invite_code(&self) -> Option<InviteCode> {
-        self.state.borrow().formed_invite.clone()
     }
 
     /// `GetPeerAttestation`'s unsigned material: what this seat can prove
@@ -953,13 +989,13 @@ impl Seat {
 }
 
 impl SeatRuntimeFacts {
-    fn transfer_status(&self) -> Option<ServiceStatus> {
-        self.transfer_phase.and_then(TransferPhase::service_status)
+    fn transfer_status(&self) -> Option<TransferStatus> {
+        self.transfer_phase.and_then(TransferPhase::transfer_status)
     }
 
     fn unformed_status(&self) -> ServiceStatus {
         if let Some(status) = self.transfer_status() {
-            return status;
+            return status.service_status();
         }
         match self.process_slot {
             ProcessSlotPhase::DkgAcknowledged => ServiceStatus::DkgInProcess,
@@ -978,7 +1014,9 @@ impl SeatRuntimeFacts {
 
     fn reject_transfer_work(&self) -> Result<(), SeatVerbError> {
         if let Some(status) = self.transfer_status() {
-            return Err(SeatVerbError::WrongState { status });
+            return Err(SeatVerbError::WrongState {
+                status: status.service_status(),
+            });
         }
         Ok(())
     }
@@ -987,7 +1025,7 @@ impl SeatRuntimeFacts {
         if self.decommissioned_at_ms.is_some() {
             ServiceStatus::Decommissioned
         } else if let Some(status) = self.transfer_status() {
-            status
+            status.service_status()
         } else if self.formed_invite.is_some() {
             if final_data_exists {
                 ServiceStatus::Running
@@ -1162,6 +1200,7 @@ impl SeatLoop {
                 seat_id = %self.facts.seat_id,
                 aleph_idle_round_delay_ms = features.aleph_idle_round_delay_ms,
                 walletv2_legacy_vote_delay = features.walletv2_legacy_vote_delay,
+                p2p_sequential_frame_reads = features.p2p_sequential_frame_reads,
                 "seat fedimintd features set"
             ),
             Err(error) => tracing::warn!(
@@ -2596,13 +2635,7 @@ impl SeatLoop {
             Some(name) => (
                 Some(name.0.clone()),
                 Some(u32::from(self.facts.federation_size.0)),
-                Some(
-                    formation_module_kinds()
-                        .iter()
-                        .copied()
-                        .map(ModuleKind::clone_from_str)
-                        .collect::<BTreeSet<_>>(),
-                ),
+                Some(formation_module_kinds(&self.facts)),
             ),
             None => (None, None, None),
         };
@@ -2638,15 +2671,17 @@ impl SeatLoop {
     }
 }
 
-/// The module kinds a federation this MG leads is formed with: the Manifold
-/// v2 set. The local formation harness can instead form one with Fedimint's
-/// v1 mint, Lightning, and wallet modules, as a payment federation the MG
-/// joins may have, while the file `MG_E2E_LEGACY_MODULES` names exists.
-fn formation_module_kinds() -> &'static [&'static str] {
+/// The module kinds a federation this seat leads is formed with: the Manifold
+/// v2 set, plus Fedi's `fedi-social` module when the seat was redeemed from a
+/// SeatGrant ([SPEC-seat-grant](../../specs/SPEC-seat-grant.md#modules)).
+/// The local formation harness can instead form one with Fedimint's v1 mint,
+/// Lightning, and wallet modules, as a payment federation the MG joins may
+/// have, while the file `MG_E2E_LEGACY_MODULES` names exists.
+fn formation_module_kinds(facts: &SeatFacts) -> BTreeSet<ModuleKind> {
     let legacy = std::env::var_os("MG_E2E_LOCAL_IROH").is_some()
         && std::env::var_os("MG_E2E_LEGACY_MODULES")
             .is_some_and(|marker| std::path::Path::new(&marker).is_file());
-    if legacy {
+    let base: &[&str] = if legacy {
         &["ln", "meta", "mint", "multi_sig_stability_pool", "wallet"]
     } else {
         &[
@@ -2656,7 +2691,12 @@ fn formation_module_kinds() -> &'static [&'static str] {
             "multi_sig_stability_pool",
             "walletv2",
         ]
-    }
+    };
+    base.iter()
+        .copied()
+        .chain(facts.seat_grant.is_some().then_some("fedi-social"))
+        .map(ModuleKind::clone_from_str)
+        .collect()
 }
 
 /// Return each authenticated guardian account from the verified directory.

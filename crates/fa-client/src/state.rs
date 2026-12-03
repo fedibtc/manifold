@@ -2,13 +2,16 @@
 
 use fedi_decentralized_service_manifold_guardian::{
     FederationId, FederationName, FederationSize, FedimintdDkgVersion, FedimintdVersion,
-    FedimintdVersionCore, GuardianCode, InviteCode, Locator, MgName, Plan, QuoteId, SeatId,
+    FedimintdVersionCore, GuardianCode, InviteCode, Locator, MgName, Plan, QuoteId,
+    SEAT_GRANT_FEDERATION_SIZES, SeatId,
 };
 use nostr_sdk::PublicKey;
 
 use crate::{FaError, FaResult};
 
-/// Smallest product-supported federation size.
+/// Smallest federation size on the Fedi-verified path. A federation formed
+/// from guardian codes may have as few as 4 guardians
+/// ([`SEAT_GRANT_FEDERATION_SIZES`]).
 pub const MIN_FEDERATION_SIZE: u16 = 7;
 /// Largest product-supported federation size.
 pub const MAX_FEDERATION_SIZE: u16 = 20;
@@ -215,14 +218,48 @@ impl FormationIntent {
         plan: PlanPreference,
         fedimintd_versions: FedimintdVersionRange,
     ) -> FaResult<Self> {
+        Self::with_size_range(
+            federation_name,
+            federation_size,
+            MIN_FEDERATION_SIZE..=MAX_FEDERATION_SIZE,
+            plan,
+            fedimintd_versions,
+        )
+    }
+
+    /// The intent of a federation formed from one guardian code per seat:
+    /// free, and 4 through 20 guardians
+    /// ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+    pub(crate) fn for_seat_grants(
+        federation_name: Option<FederationName>,
+        federation_size: FederationSize,
+        fedimintd_versions: FedimintdVersionRange,
+    ) -> FaResult<Self> {
+        Self::with_size_range(
+            federation_name,
+            federation_size,
+            SEAT_GRANT_FEDERATION_SIZES,
+            PlanPreference::InfiniteBestEffort,
+            fedimintd_versions,
+        )
+    }
+
+    fn with_size_range(
+        federation_name: Option<FederationName>,
+        federation_size: FederationSize,
+        sizes: std::ops::RangeInclusive<u16>,
+        plan: PlanPreference,
+        fedimintd_versions: FedimintdVersionRange,
+    ) -> FaResult<Self> {
         fedimintd_versions.validate()?;
         if let Some(name) = &federation_name {
             validate_federation_name(name)?;
         }
-        if !(MIN_FEDERATION_SIZE..MAX_FEDERATION_SIZE_EXCLUSIVE).contains(&federation_size.0) {
+        if !sizes.contains(&federation_size.0) {
             return Err(FaError::InvalidIntent(format!(
-                "federation size must be between {MIN_FEDERATION_SIZE} and \
-                 {MAX_FEDERATION_SIZE}, inclusive"
+                "federation size must be between {} and {}, inclusive",
+                sizes.start(),
+                sizes.end()
             )));
         }
         Ok(Self {
@@ -675,6 +712,26 @@ impl SeatProgress {
     }
 }
 
+/// Where a federation's guardians came from. A federation never mixes the
+/// two ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianSource {
+    /// Every seat came from a verified selection. Also every federation from
+    /// before guardian codes, so it is the default of a stored payload that
+    /// does not name its source.
+    #[default]
+    VerifiedSelection,
+    /// Every seat came from an operator's guardian code (a SeatGrant).
+    SeatGrants,
+}
+
+impl GuardianSource {
+    pub(crate) fn is_verified_selection(&self) -> bool {
+        *self == Self::VerifiedSelection
+    }
+}
+
 /// Latest aggregate formation snapshot.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct FormationSnapshot {
@@ -682,6 +739,8 @@ pub struct FormationSnapshot {
     pub formation_id: FormationId,
     /// Resolved durable intent.
     pub intent: ResolvedFormationIntent,
+    /// Where the seats came from, as the seat rows record it.
+    pub guardian_source: GuardianSource,
     /// Current aggregate phase.
     pub phase: FormationPhase,
     /// Per-MG progress.
@@ -744,6 +803,9 @@ pub struct FormedFederationSnapshot {
     pub backup_eligible: bool,
     /// Whether this device formed the federation or restored it.
     pub origin: FormedOrigin,
+    /// Where the guardians came from, recorded when the federation formed
+    /// and carried in its backup.
+    pub guardian_source: GuardianSource,
 }
 
 /// Where this device got a formed federation.

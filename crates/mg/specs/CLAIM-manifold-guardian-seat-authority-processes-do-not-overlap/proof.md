@@ -43,8 +43,10 @@ production call chain is `Seat::start` -> `SeatSupervisor::spawn` ->
 and insertion of a new seat call `Seat::start`; `RestartDKG` replaces the
 supervisor; and `supervise` performs crash respawns. The bundled argv dispatch
 enters `fedimintd::run` but is invoked as a child only by `spawn_child` under
-A-host. No source reachable from the bundled fedimintd and its default modules
-creates an OS process, so it has no descendant outside this direct lifetime coupling.
+A-host. No source reachable from the bundled fedimintd and the modules it
+registers (the upstream modules, SPv2, and `fedi-social`, which code-based
+federations enable) creates an OS process, so it has no descendant outside this
+direct lifetime coupling.
 
 **L2 (code + axiom) — every successful Linux child closes the
 fork-before-prctl escape.** Immediately before `exec`, in the child, `pre_exec`

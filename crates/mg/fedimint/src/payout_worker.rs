@@ -124,9 +124,9 @@ impl EcashPayoutWorker for PayoutWorker {
         &self,
         request_id: &PayoutRequestId,
     ) -> anyhow::Result<PayoutJobWire> {
-        Ok(crate::payout_store::confirm(&self.db, request_id)
-            .await?
-            .to_wire())
+        let job = crate::payout_store::confirm(&self.db, request_id).await?;
+        log_payout(&job, "confirm", "ok");
+        Ok(job.to_wire())
     }
     async fn cancel_ecash_payout(
         &self,
@@ -152,7 +152,11 @@ impl EcashPayoutWorker for PayoutWorker {
         &self,
         request_id: &PayoutRequestId,
     ) -> anyhow::Result<PayoutJobStatusWire> {
-        Ok(self.status(request_id, true).await?.to_wire_with_token())
+        let status = self.status(request_id, true).await?;
+        if let PayoutNativeStatus::Lightning(Some(operation)) = &status.native {
+            log_payout(&status.job, "settle", outgoing_outcome(operation.state()));
+        }
+        Ok(status.to_wire_with_token())
     }
     async fn payment_drain_status(&self, federation_id: &FederationId) -> WalletDrainStatusWire {
         let status = match (self.wallet.as_ref(), federation_id.0.parse()) {
@@ -649,6 +653,124 @@ mod tests {
         assert_eq!(native.starts.load(Ordering::SeqCst), 1);
         assert_eq!(native.statuses.load(Ordering::SeqCst), 1);
         assert_eq!(native.awaits.load(Ordering::SeqCst), 1);
+    }
+
+    /// The payout steps logged while `run` runs, as their field names and
+    /// values in order.
+    /// Each logged event's field names and values, in order.
+    type LoggedSteps = Vec<Vec<(String, String)>>;
+
+    async fn logged_payout_steps<F: std::future::Future<Output = ()>>(run: F) -> LoggedSteps {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<std::sync::Mutex<LoggedSteps>>);
+        struct Fields(Vec<(String, String)>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push((field.name().to_owned(), format!("{value:?}")));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.push((field.name().to_owned(), value.to_owned()));
+            }
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let mut fields = Fields(Vec::new());
+                event.record(&mut fields);
+                if fields.0.iter().any(|(_, v)| v == "MG payout step") {
+                    self.0.lock().unwrap().push(fields.0);
+                }
+            }
+        }
+
+        let capture = Capture::default();
+        // With a single registered dispatcher, tracing-core computes a new
+        // callsite's interest from the registering thread's default only, so
+        // another test thread that logs a payout step first would cache it as
+        // never interesting. A second registered dispatcher makes it ask all.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+        let guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
+        tracing::callsite::rebuild_interest_cache();
+        run.await;
+        drop(guard);
+        std::mem::take(&mut *capture.0.lock().unwrap())
+    }
+
+    fn step(method: &str, step: &str, outcome: &str) -> Vec<(String, String)> {
+        [
+            ("message", "MG payout step"),
+            ("safe_to_share", "true"),
+            ("method", method),
+            ("scope", "payment_federation"),
+            ("step", step),
+            ("outcome", outcome),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+    }
+
+    /// Telemetry sees each payout step once, with its method and outcome and
+    /// nothing else: no amount, destination or token, and nothing for reads.
+    #[tokio::test]
+    async fn payout_steps_are_logged_with_method_and_outcome_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open(temp.path()).await.unwrap();
+        set_destination(&db, "operator@example.com").await;
+        let native = Arc::new(FakeNative {
+            refuse_next_start: AtomicBool::new(true),
+            ..Default::default()
+        });
+        let worker = worker(db, native);
+        let lightning_id = PayoutRequestId::parse("logged-lightning").unwrap();
+        let (ecash_id, scope) = ecash_request("logged-ecash");
+
+        let steps = logged_payout_steps(async {
+            assert!(
+                worker
+                    .start_job(&lightning_id, scope.clone(), PayoutRail::Lightning)
+                    .await
+                    .is_err()
+            );
+            worker
+                .start_job(&lightning_id, scope.clone(), PayoutRail::Lightning)
+                .await
+                .unwrap();
+            // Reads and a repeated start log nothing.
+            worker
+                .start_job(&lightning_id, scope.clone(), PayoutRail::Lightning)
+                .await
+                .unwrap();
+            worker.payout_status(&lightning_id).await.unwrap();
+            worker.list_payouts().await.unwrap();
+            worker.await_payout(&lightning_id).await.unwrap();
+
+            worker
+                .start_job(&ecash_id, scope.clone(), PayoutRail::Ecash)
+                .await
+                .unwrap();
+            worker.confirm_ecash_payout(&ecash_id).await.unwrap();
+            worker.cancel_ecash_payout(&ecash_id).await.unwrap();
+        })
+        .await;
+
+        assert_eq!(
+            steps,
+            vec![
+                step("lightning", "start", "failed"),
+                step("lightning", "start", "ok"),
+                step("lightning", "settle", "succeeded"),
+                step("ecash", "start", "ok"),
+                step("ecash", "confirm", "ok"),
+                step("ecash", "reclaim", "reclaimed"),
+            ]
+        );
     }
 
     fn ecash_request(name: &str) -> (PayoutRequestId, PayoutScope) {
@@ -1195,7 +1317,12 @@ impl PayoutWorker {
         if job.operation.is_some() {
             return Ok(job);
         }
-        let payout = self.native.start(&job).await?;
+        let payout = self
+            .native
+            .start(&job)
+            .await
+            .inspect_err(|_| log_payout(&job, "start", "failed"))?;
+        log_payout(&job, "start", "ok");
         pause_after_payout_start_for_e2e().await?;
         crate::payout_store::commit(&self.db, request_id, &payout).await
     }
@@ -1273,8 +1400,15 @@ impl PayoutWorker {
     async fn cancel(&self, request_id: &PayoutRequestId) -> anyhow::Result<PayoutJobStatus> {
         let (job, id) = self.issued_ecash_job(request_id).await?;
         validate_scope(&job.scope)?;
-        self.native.reclaim(&job, id).await?;
-        self.status(request_id, true).await
+        self.native
+            .reclaim(&job, id)
+            .await
+            .inspect_err(|_| log_payout(&job, "reclaim", "failed"))?;
+        let status = self.status(request_id, true).await?;
+        if let PayoutNativeStatus::Ecash(Some(state)) = &status.native {
+            log_payout(&job, "reclaim", ecash_outcome(state));
+        }
+        Ok(status)
     }
 
     /// One listed job, or `None` when its wallet cannot be read now. One
@@ -1327,6 +1461,39 @@ impl PayoutWorker {
 
 /// Reject a restored guardian row whose redundant public federation identity
 /// does not agree with its retained invite before it can select a wallet.
+/// Logs one step of a payout for telemetry: what kind of payout, and whether
+/// the step worked. It carries no amount, destination, token or identifier.
+fn log_payout(job: &PayoutJob, step: &'static str, outcome: &'static str) {
+    tracing::info!(
+        safe_to_share = true,
+        method = job.method.kind(),
+        scope = job.scope.kind(),
+        step,
+        outcome,
+        "MG payout step"
+    );
+}
+
+fn outgoing_outcome(state: crate::wallet_drain::OutgoingState) -> &'static str {
+    use crate::wallet_drain::OutgoingState;
+    match state {
+        OutgoingState::Pending => "pending",
+        OutgoingState::Succeeded => "succeeded",
+        OutgoingState::FailedOrRefunded => "failed",
+        OutgoingState::Unknown => "unknown",
+    }
+}
+
+fn ecash_outcome(state: &crate::payout_ecash::EcashPayoutState) -> &'static str {
+    use crate::payout_ecash::EcashPayoutState;
+    match state {
+        EcashPayoutState::Issued { .. } => "issued",
+        EcashPayoutState::Reclaiming => "reclaiming",
+        EcashPayoutState::Reclaimed => "reclaimed",
+        EcashPayoutState::AlreadySpent { .. } => "already_spent",
+    }
+}
+
 fn validate_scope(scope: &PayoutScope) -> anyhow::Result<()> {
     if let PayoutScope::GuardianFee {
         federation_id,

@@ -68,6 +68,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             aleph_idle_round_delay_ms: None,
             iroh_legacy_timeouts: None,
             walletv2_legacy_vote_delay: None,
+            p2p_sequential_frame_reads: None,
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
@@ -270,6 +271,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 aleph_idle_round_delay_ms: None,
                 iroh_legacy_timeouts: None,
                 walletv2_legacy_vote_delay: None,
+                p2p_sequential_frame_reads: None,
                 ecash_payouts_disabled: None,
                 min_mg_version: None,
                 recommended_min_mg_version: None,
@@ -990,24 +992,35 @@ fn fedimintd_kill_switches_are_off_unless_the_policy_turns_each_on() {
             (
                 features.iroh_legacy_timeouts(),
                 features.walletv2_legacy_vote_delay(),
+                features.p2p_sequential_frame_reads(),
             )
         })
     };
-    assert_eq!(switches(""), Ok((false, false)));
+    assert_eq!(switches(""), Ok((false, false, false)));
     assert_eq!(
         switches(r#","iroh_legacy_timeouts":true"#),
-        Ok((true, false))
+        Ok((true, false, false))
     );
     assert_eq!(
         switches(r#","walletv2_legacy_vote_delay":true"#),
-        Ok((false, true))
+        Ok((false, true, false))
     );
     assert_eq!(
-        switches(r#","iroh_legacy_timeouts":false,"walletv2_legacy_vote_delay":false"#),
-        Ok((false, false))
+        switches(r#","p2p_sequential_frame_reads":true"#),
+        Ok((false, false, true))
+    );
+    assert_eq!(
+        switches(
+            r#","iroh_legacy_timeouts":false,"walletv2_legacy_vote_delay":false,"p2p_sequential_frame_reads":false"#
+        ),
+        Ok((false, false, false))
     );
     assert_eq!(
         switches(r#","iroh_legacy_timeouts":1"#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+    assert_eq!(
+        switches(r#","p2p_sequential_frame_reads":"yes""#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
     );
 }

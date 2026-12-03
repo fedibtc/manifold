@@ -220,3 +220,14 @@ Nix runtime dependencies; it does not deploy or publish anything. The old
 formation uses the 0.11 guardian range. This expensive qualification is separate
 from routine SelfCI. A failed run is not upgrade approval; retain its test data
 and logs to diagnose the unsupported transition.
+
+## Code-based federations
+
+`manifold_guardian_0_1_forms_four_guardians_from_codes_under_defe` checks
+that a federation formed from guardian codes commits the Manifold modules and
+`fedi-social`. The ignored
+`previous_release_mgs_cannot_take_a_code_based_seat_under_defe` test takes
+the previous release's executable in `MG_UPGRADE_FROM_BIN`: that release
+issues no code, and refuses to start on the database of an MG that issued
+one. It stays outside routine SelfCI; run it through
+`scripts/test-e2e-local.sh` with `--run-ignored only`.

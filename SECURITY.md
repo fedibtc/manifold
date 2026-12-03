@@ -442,7 +442,7 @@ raw stored timestamp. Readiness covers the local database and
 ability to serve. Quarantined/expired targets are suppressed immediately and
 their latest metric snapshots are deleted rather than reappearing after renewal.
 
-Metrics persistence is capped globally at 64 MiB and 200,000 samples. A
+Metrics persistence is capped globally at 128 MiB and 400,000 samples. A
 commit stores the snapshots that fit, refreshing already stored seats first,
 and leaves the other seats on their previous, aging snapshot. One
 immutable exposition generation may be live at a time; concurrent scrapes

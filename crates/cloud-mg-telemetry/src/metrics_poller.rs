@@ -1,7 +1,7 @@
 //! Low-frequency authenticated guardian metrics polling.
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     fmt::Write as _,
     str::FromStr as _,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -9,7 +9,7 @@ use std::{
 
 use fedi_decentralized_service_manifold_guardian::{
     GUARDIAN_TELEMETRY_ALPN, GuardianTelemetryApi as _, GuardianTelemetryApiClient,
-    ListGuardianTelemetrySeatsRequest, MAX_GUARDIAN_METRICS_BODY_BYTES,
+    GuardianTelemetrySeatState, ListGuardianTelemetrySeatsRequest, MAX_GUARDIAN_METRICS_BODY_BYTES,
     ScrapeGuardianMetricsRequest,
 };
 use fedi_iroh_rpc::{
@@ -20,7 +20,7 @@ use fedi_iroh_rpc::{
 use crate::{
     metrics_observability::{AdmissionOutcome, CollectionFailure, MetricsObservability},
     metrics_policy::{MetricsIdentity, MetricsPolicy},
-    metrics_types::{MetricsCommit, MetricsCommitOutcome, SeatObservation},
+    metrics_types::{ListedSeatState, MetricsCommit, MetricsCommitOutcome, SeatObservation},
     metrics_worker::{
         CollectionTarget, CommitOutcome, MetricsCollector, TargetCatalog, WorkTarget,
     },
@@ -375,10 +375,10 @@ impl MetricsPoller {
             failures.record(CollectionFailure::List);
             return failed_commit();
         }
-        let listed: BTreeSet<String> = response
+        let listed: BTreeMap<String, ListedSeatState> = response
             .seats
             .iter()
-            .map(|seat| seat.seat_id.to_string())
+            .map(|seat| (seat.seat_id.to_string(), ListedSeatState::from(&seat.state)))
             .collect();
         if listed.len() != response.seats.len() {
             failures.record(CollectionFailure::List);
@@ -389,8 +389,17 @@ impl MetricsPoller {
         let mut complete = true;
         let mut total_bytes = 0usize;
         'seats: for seat in response.seats {
-            let Some((federation_id, invite_code)) = seat_federation(seat.invite_code.as_ref())
+            // Only a running seat serves metrics. A seat in any other state,
+            // such as one whose guardian moved away in a transfer, is listed
+            // with its state but has nothing to collect, so the poll is still
+            // complete.
+            let GuardianTelemetrySeatState::Running {
+                invite_code: invite,
+            } = &seat.state
             else {
+                continue;
+            };
+            let Some((federation_id, invite_code)) = seat_federation(invite) else {
                 self.observability
                     .record(AdmissionOutcome::InvalidFederationInvite);
                 complete = false;
@@ -537,9 +546,9 @@ impl MetricsPoller {
 /// bech32m invite. Parsing also accepts prefixed base32 of any length, so an
 /// invite too long for bech32m has no canonical invite.
 fn seat_federation(
-    invite: Option<&fedi_decentralized_service_manifold_guardian::InviteCode>,
+    invite: &fedi_decentralized_service_manifold_guardian::InviteCode,
 ) -> Option<(String, Option<String>)> {
-    let invite = fedimint_core::invite_code::InviteCode::from_str(&invite?.0).ok()?;
+    let invite = fedimint_core::invite_code::InviteCode::from_str(&invite.0).ok()?;
     let mut canonical = String::new();
     let canonical = write!(canonical, "{invite}").is_ok().then_some(canonical);
     Some((invite.federation_id().to_string(), canonical))
