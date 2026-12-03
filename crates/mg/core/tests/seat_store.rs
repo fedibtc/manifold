@@ -760,3 +760,36 @@ async fn an_interrupted_shared_store_deletion_is_finished() {
     assert!(!shared_path.exists());
     assert!(!deleting.exists());
 }
+
+/// A move that failed after its source was replaced or before its fence
+/// stood is put back on the per-seat store at `data/database`, which wins
+/// over the marker, and the seat launches from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_move_is_put_back_on_a_per_seat_store_that_wins() {
+    // (a) Toward shared, failed after the `shared` flip (step 5), before
+    // the fence's exchange; (b) toward per-seat, failed after the swap
+    // (step 5), before the `per-seat` marker.
+    for (to, crash_at, marker) in [
+        (SeatStore::Shared, 5, SeatStoreMarker::Shared),
+        (SeatStore::PerSeat, 5, SeatStoreMarker::CopyingToPerSeat),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let seat = SeatStorage::new(&process(root.path()), SeatNo(1));
+        seed_per_seat(&seat, &seed(1)).await;
+        let (global, shared) = open_shared(root.path()).await;
+        if to == SeatStore::PerSeat {
+            seat.migrate(&shared, SeatStore::Shared).await.unwrap();
+        }
+        let (_, crashed) = crash_run(&seat, &shared, crash_at, 3, Some(to)).await;
+        assert!(crashed);
+        assert_eq!(seat.marker().unwrap(), marker);
+        assert_eq!(kind(&seat.database_path()).await.unwrap(), PathKind::Dir);
+
+        put_back(&seat, &shared).await.unwrap();
+        assert_settled_on(&seat, &global, SeatStore::PerSeat, &seed(1)).await;
+        assert_eq!(
+            seat.store_for_launch(SeatStore::Shared).await.unwrap(),
+            SeatStore::PerSeat
+        );
+    }
+}

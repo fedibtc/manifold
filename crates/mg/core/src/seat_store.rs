@@ -383,11 +383,7 @@ pub async fn prepare_seats(
                     %error,
                     "Could not move a seat's store; keeping it where its data is"
                 );
-                let back = seat.marker().map(SeatStoreMarker::authoritative);
-                if let Ok(back) = back
-                    && back != to
-                    && let Err(error) = seat.migrate(&shared, back).await
-                {
+                if let Err(error) = put_back(&seat, &shared).await {
                     tracing::warn!(
                         seat_no = seat_no.0,
                         %error,
@@ -422,6 +418,18 @@ async fn prepare_seat(
         return Ok(());
     }
     seat.migrate(shared, to).await
+}
+
+/// Settle a seat whose move failed on the store that holds its data: its
+/// per-seat store whenever `data/database` is a directory, which wins over
+/// the marker, and otherwise the marker's authoritative store.
+async fn put_back(seat: &SeatStorage, shared: &SharedStore) -> Result<(), SeatStoreError> {
+    let back = if kind(&seat.database_path()).await? == PathKind::Dir {
+        SeatStore::PerSeat
+    } else {
+        seat.marker()?.authoritative()
+    };
+    seat.migrate(shared, back).await
 }
 
 /// Delete the shared store, which no seat names. Renamed away first, so a
@@ -924,22 +932,26 @@ async fn sync_dir(path: &Path) -> Result<(), SeatStoreError> {
 }
 
 /// Check that `dir`'s filesystem supports the two renames the fence needs,
-/// on scratch files: NFS, most FUSE filesystems and ZFS before 2.2 refuse
+/// on a scratch file and directory, as the fence swaps a file with a store
+/// directory: NFS, most FUSE filesystems and ZFS before 2.2 refuse
 /// `RENAME_EXCHANGE`.
 async fn check_renames(dir: &Path) -> Result<(), SeatStoreError> {
-    let [a, b] = PROBE_FILES.map(|name| dir.join(name));
+    let [file, directory] = PROBE_FILES.map(|name| dir.join(name));
     let probe = async {
-        for path in [&a, &b] {
+        for path in [&file, &directory] {
             remove_any(path).await?;
         }
-        write_synced(&a, b"a").await?;
-        write_synced(&b, b"b").await?;
-        exchange(&a, &b).await?;
-        remove_any(&b).await?;
-        rename_noreplace(&a, &b).await
+        write_synced(&file, b"probe").await?;
+        tokio::fs::create_dir(&directory)
+            .await
+            .map_err(|source| SeatStoreError::io("create", directory.clone(), source))?;
+        // Now `file` is the directory and `directory` the file.
+        exchange(&file, &directory).await?;
+        remove_any(&directory).await?;
+        rename_noreplace(&file, &directory).await
     };
     let probed = probe.await;
-    for path in [&a, &b] {
+    for path in [&file, &directory] {
         remove_any(path).await?;
     }
     probed.map_err(|error| SeatStoreError::Unsupported {
