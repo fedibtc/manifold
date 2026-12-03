@@ -67,7 +67,7 @@ async fn run_shared_store_round_trip() -> anyhow::Result<()> {
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
     let (daemons, locators) = start_daemons(
