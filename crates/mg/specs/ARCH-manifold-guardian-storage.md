@@ -159,7 +159,12 @@ it supports the atomic renames the fence needs (NFS, most FUSE filesystems
 and ZFS before 2.2 do not). A copy that fails partway is abandoned: the
 startup puts the seat back on the store that holds its data and clears the
 partial copy. Asking for that store again, for example by reverting the
-policy, does the same.
+policy, does the same. A read error in a store that opened (RocksDB's scan
+panics on it) fails only that seat's move. A seat left in the shared store
+under a runtime without it still runs: the daemon then runs every seat in
+the seats host and has it open the shared store, and the next start tries
+the move again. Before a fence makes a seat depend on the shared store, the
+directories leading to it are synced, so that a power loss cannot lose them.
 
 A seat that has left its per-seat store keeps `data/database` as a regular
 file, the fence. RocksDB refuses to open it, so a release from before the

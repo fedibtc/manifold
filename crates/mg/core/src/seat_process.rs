@@ -49,7 +49,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fedi_decentralized_domain::SeatRuntime;
 use fedi_decentralized_service_manifold_guardian::SeatId;
 use fedimint_core::envs::FM_IROH_DNS_ENV;
 use fedimint_core::util::SafeUrl;
@@ -829,23 +828,6 @@ async fn spawn_child(
     let (child, [stdout_pump, stderr_pump], control) =
         spawn_contained(command, program, LogSource::Seat(seat_id.clone())).await?;
     Ok((child, stdout_pump, stderr_pump, Some(control)))
-}
-
-/// Put every seat's database where `runtime` runs it, with every seat
-/// stopped, before the daemon starts any seat. Both runtimes this release
-/// knows keep each seat's own RocksDB, so nothing moves.
-#[allow(clippy::unused_async)]
-pub async fn prepare_seat_databases(
-    config: &SeatProcessConfig,
-    seats: &[SeatNo],
-    runtime: SeatRuntime,
-) -> anyhow::Result<()> {
-    let store = match runtime {
-        SeatRuntime::PerProcess | SeatRuntime::SingleProcess => SeatStore::PerSeat,
-        SeatRuntime::SingleProcessSharedDb => SeatStore::Shared,
-    };
-    crate::seat_store::prepare_seats(config, seats, store).await?;
-    Ok(())
 }
 
 /// Spawn the seats host ([`crate::seats_host`]) under the same containment

@@ -37,10 +37,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use fedi_decentralized_domain::SeatRuntime;
 use fedimint_core::db::{Database, DatabaseError, IDatabaseTransactionOpsCore as _};
 use fedimint_core::module::registry::ModuleRegistry;
 use fedimint_server::config::io::DB_FILE;
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use sha2::{Digest as _, Sha256};
 
 use crate::facts::SeatNo;
@@ -53,6 +54,43 @@ pub enum SeatStore {
     PerSeat,
     /// The seat's partition of the MG's shared RocksDB.
     Shared,
+}
+
+impl SeatStore {
+    /// Where `runtime` runs a seat that has a choice.
+    pub fn of_runtime(runtime: SeatRuntime) -> Self {
+        match runtime {
+            SeatRuntime::PerProcess | SeatRuntime::SingleProcess => Self::PerSeat,
+            SeatRuntime::SingleProcessSharedDb => Self::Shared,
+        }
+    }
+}
+
+/// How the daemon runs its seats once [`prepare_seats`] has placed them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeatPlacement {
+    /// Where a seat that has a choice runs.
+    pub new_seats: SeatStore,
+    /// Whether the seats run in the seats host.
+    pub hosted: bool,
+    /// Whether the host opens the shared store.
+    pub open_shared: bool,
+}
+
+impl SeatPlacement {
+    /// Under `runtime`, with a seat's data left in the shared store if
+    /// `shared_in_use`. Only the seats host opens the shared store, so a
+    /// seat that could not move back runs there whatever `runtime` says,
+    /// and with it every other seat: the next start tries the move again.
+    pub fn new(runtime: SeatRuntime, shared_in_use: bool) -> Self {
+        let new_seats = SeatStore::of_runtime(runtime);
+        let open_shared = new_seats == SeatStore::Shared || shared_in_use;
+        Self {
+            new_seats,
+            hosted: runtime != SeatRuntime::PerProcess || open_shared,
+            open_shared,
+        }
+    }
 }
 
 /// The persisted marker: the authoritative store, and whether a copy away
@@ -343,12 +381,13 @@ pub fn shared_database_path(process: &SeatProcessConfig) -> PathBuf {
 /// A seat that cannot move is put back on the store that holds its data,
 /// and the others still move: one seat's full disk or unreadable store
 /// never keeps the MG from starting. Its launch fails only if even that was
-/// impossible.
+/// impossible. Returns whether a seat's data is still in the shared store,
+/// which the seats host then has to open whatever `to` is.
 pub async fn prepare_seats(
     process: &SeatProcessConfig,
     seats: &[SeatNo],
     to: SeatStore,
-) -> Result<(), SeatStoreError> {
+) -> Result<bool, SeatStoreError> {
     let shared_path = shared_database_path(process);
     let deleting = deleting_path(&shared_path);
     // A deletion a crash interrupted: nothing in it is authoritative.
@@ -366,24 +405,27 @@ pub async fn prepare_seats(
             ));
         }
         if to == SeatStore::PerSeat {
-            return Ok(());
+            return Ok(false);
         }
     }
     if to == SeatStore::PerSeat && marked.is_empty() {
         delete_shared_store(&shared_path).await?;
-        return Ok(());
+        return Ok(false);
     }
     {
         let shared = SharedStore::new(open_per_seat(&shared_path).await?);
+        // Opening may have created `seats/shared/database`: its entries must
+        // be durable before a fence makes a seat depend on them.
+        sync_ancestors(&shared_path, &process.data_root).await?;
         for &seat_no in seats {
             let seat = SeatStorage::new(process, seat_no);
-            if let Err(error) = prepare_seat(&seat, &shared, to).await {
+            if let Err(error) = contained(prepare_seat(&seat, &shared, to)).await {
                 tracing::warn!(
                     seat_no = seat_no.0,
                     %error,
                     "Could not move a seat's store; keeping it where its data is"
                 );
-                if let Err(error) = put_back(&seat, &shared).await {
+                if let Err(error) = contained(put_back(&seat, &shared)).await {
                     tracing::warn!(
                         seat_no = seat_no.0,
                         %error,
@@ -393,8 +435,40 @@ pub async fn prepare_seats(
             }
         }
     }
-    if to == SeatStore::PerSeat && marked_seats(process).await?.is_empty() {
+    let shared_in_use = !marked_seats(process).await?.is_empty();
+    if to == SeatStore::PerSeat && !shared_in_use {
         delete_shared_store(&shared_path).await?;
+    }
+    Ok(shared_in_use)
+}
+
+/// Run one seat's step, with a panic as its error. RocksDB scans panic on a
+/// read error ([`fedimint_rocksdb`] has no fallible iterator), and one seat's
+/// unreadable block must not end the startup of all. Unwinding out of a step
+/// is safe as a crash at that point is: every move survives one.
+async fn contained(
+    step: impl Future<Output = Result<(), SeatStoreError>>,
+) -> Result<(), SeatStoreError> {
+    match std::panic::AssertUnwindSafe(step).catch_unwind().await {
+        Ok(result) => result,
+        Err(panic) => Err(SeatStoreError::Panicked(
+            panic
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default(),
+        )),
+    }
+}
+
+/// Sync every directory from `path`'s parent up to `root`, so that the
+/// entries leading to `path` survive a power loss.
+async fn sync_ancestors(path: &Path, root: &Path) -> Result<(), SeatStoreError> {
+    for dir in path.ancestors().skip(1) {
+        sync_dir(dir).await?;
+        if dir == root {
+            break;
+        }
     }
     Ok(())
 }
@@ -1071,6 +1145,9 @@ pub enum SeatStoreError {
         needed: u64,
         available: u64,
     },
+    /// A step panicked, as a RocksDB scan does on a read error.
+    #[error("seat store step panicked: {0}")]
+    Panicked(String),
     #[error("unknown seat store marker {0:?}")]
     UnknownMarker(String),
     /// The layout on disk contradicts the marker, or a copy found its

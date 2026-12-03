@@ -26,7 +26,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use fedi_decentralized_domain::SeatRuntime;
 use fedi_decentralized_service_manifold_guardian::SeatId;
 use fedimint_server::config::driven::{read_frame, write_frame};
 use serde::{Deserialize, Serialize};
@@ -64,11 +63,11 @@ pub struct HostLaunch {
 }
 
 impl HostLaunch {
-    /// The host-wide settings of the daemon's seat configuration.
-    pub fn new(config: &SeatProcessConfig, runtime: SeatRuntime) -> Self {
+    /// The host-wide settings of the daemon's seat configuration; with the
+    /// shared store if `open_shared`.
+    pub fn new(config: &SeatProcessConfig, open_shared: bool) -> Self {
         Self {
-            shared_database: (runtime == SeatRuntime::SingleProcessSharedDb)
-                .then(|| crate::seat_store::shared_database_path(config)),
+            shared_database: open_shared.then(|| crate::seat_store::shared_database_path(config)),
             bitcoin_network: config.bitcoin_network,
             bitcoin: match &config.bitcoin_backend {
                 BitcoinBackend::Esplora(url) => HostBitcoin::Esplora {
@@ -189,6 +188,9 @@ pub enum SeatOutcome {
 pub struct SeatsHost {
     config: SeatProcessConfig,
     launch: HostLaunch,
+    /// The store a seat that has a choice runs from
+    /// ([`SeatStorage::store_for_launch`]).
+    new_seats: SeatStore,
     /// The switches a new host starts with; a running host's seats follow
     /// changes over their control streams.
     features: tokio::sync::watch::Receiver<Features>,
@@ -237,11 +239,13 @@ impl SeatsHost {
     pub fn new(
         config: SeatProcessConfig,
         launch: HostLaunch,
+        new_seats: SeatStore,
         features: tokio::sync::watch::Receiver<Features>,
     ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             config,
             launch,
+            new_seats,
             features,
             running: Mutex::new(None),
             generations: std::sync::atomic::AtomicU64::new(0),
@@ -253,11 +257,7 @@ impl SeatsHost {
     /// The store this host runs seats from, where a seat has a choice
     /// ([`SeatStorage::store_for_launch`]).
     pub(crate) fn seat_store(&self) -> SeatStore {
-        if self.launch.shared_database.is_some() {
-            SeatStore::Shared
-        } else {
-            SeatStore::PerSeat
-        }
+        self.new_seats
     }
 
     /// Run `seat` in the host, starting the host if it is not running.

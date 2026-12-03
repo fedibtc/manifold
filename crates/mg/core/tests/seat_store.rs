@@ -793,3 +793,126 @@ async fn a_failed_move_is_put_back_on_a_per_seat_store_that_wins() {
         );
     }
 }
+
+/// Flush the RocksDB at `path` to a table file and corrupt its first data
+/// block: the store still opens, but a scan fails on its first block read.
+fn corrupt_first_block(path: &Path) {
+    {
+        let db = fedimint_rocksdb::rocksdb::DB::open_default(path).unwrap();
+        db.flush().unwrap();
+    }
+    let table = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|file| file.extension() == Some("sst".as_ref()))
+        .unwrap();
+    let mut bytes = std::fs::read(&table).unwrap();
+    bytes[16..64].fill(0xAB);
+    std::fs::write(&table, bytes).unwrap();
+}
+
+/// A store that opens but fails a later block read (RocksDB's scan panics on
+/// it) keeps its seat where its data is, and the other seat still moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_error_after_open_keeps_the_seat_and_moves_the_others() {
+    let root = tempfile::tempdir().unwrap();
+    let process = process(root.path());
+    let broken = SeatStorage::new(&process, SeatNo(0));
+    let healthy = SeatStorage::new(&process, SeatNo(1));
+    seed_per_seat(&broken, &seed(0)).await;
+    seed_per_seat(&healthy, &seed(1)).await;
+    corrupt_first_block(&broken.database_path());
+    drop(open_per_seat(&broken.database_path()).await.unwrap());
+
+    let shared_in_use = prepare_seats(&process, &[SeatNo(0), SeatNo(1)], SeatStore::Shared)
+        .await
+        .unwrap();
+
+    assert!(shared_in_use);
+    assert_eq!(broken.marker().unwrap(), SeatStoreMarker::PerSeat);
+    assert_eq!(kind(&broken.database_path()).await.unwrap(), PathKind::Dir);
+    assert_eq!(
+        broken.store_for_launch(SeatStore::Shared).await.unwrap(),
+        SeatStore::PerSeat
+    );
+    let (global, _shared) = open_shared(root.path()).await;
+    assert_settled_on(&healthy, &global, SeatStore::Shared, &seed(1)).await;
+}
+
+/// A seat whose move back to its per-seat store fails stays in the shared
+/// store, and under either per-seat runtime the daemon still runs it: in
+/// the seats host, which opens the shared store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seat_that_cannot_move_back_runs_from_the_shared_store_in_the_host() {
+    let root = tempfile::tempdir().unwrap();
+    let process = process(root.path());
+    let stuck = SeatStorage::new(&process, SeatNo(0));
+    let healthy = SeatStorage::new(&process, SeatNo(1));
+    // Incompressible pairs fill seat 0's own blocks, so that seat 1's
+    // partition starts in a later block than the corrupted first one.
+    let mut stuck_pairs = seed(0);
+    let mut state = 0x9E37_79B9_u32;
+    for i in 0..4_u8 {
+        let value = (0..8192)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                state.to_be_bytes()[0]
+            })
+            .collect();
+        stuck_pairs.insert(vec![0x20, i], value);
+    }
+    seed_per_seat(&stuck, &stuck_pairs).await;
+    seed_per_seat(&healthy, &seed(1)).await;
+    let seats = [SeatNo(0), SeatNo(1)];
+    prepare_seats(&process, &seats, SeatStore::Shared)
+        .await
+        .unwrap();
+    // Seat 0's partition sorts first, so the first block holds its pairs.
+    corrupt_first_block(&shared_database_path(&process));
+
+    let shared_in_use = prepare_seats(&process, &seats, SeatStore::PerSeat)
+        .await
+        .unwrap();
+
+    assert!(shared_in_use);
+    assert_eq!(stuck.marker().unwrap(), SeatStoreMarker::Shared);
+    assert_eq!(kind(&stuck.database_path()).await.unwrap(), PathKind::File);
+    assert_eq!(healthy.marker().unwrap(), SeatStoreMarker::PerSeat);
+    assert_eq!(per_seat_pairs(&healthy).await, seed(1));
+    for runtime in [SeatRuntime::PerProcess, SeatRuntime::SingleProcess] {
+        assert_eq!(
+            SeatPlacement::new(runtime, shared_in_use),
+            SeatPlacement {
+                new_seats: SeatStore::PerSeat,
+                hosted: true,
+                open_shared: true,
+            },
+            "{runtime:?}"
+        );
+    }
+    assert_eq!(
+        stuck.store_for_launch(SeatStore::PerSeat).await.unwrap(),
+        SeatStore::Shared
+    );
+    assert_eq!(
+        healthy.store_for_launch(SeatStore::PerSeat).await.unwrap(),
+        SeatStore::PerSeat
+    );
+    // With nothing left in the shared store, each runtime runs as it says.
+    assert_eq!(
+        SeatPlacement::new(SeatRuntime::PerProcess, false),
+        SeatPlacement {
+            new_seats: SeatStore::PerSeat,
+            hosted: false,
+            open_shared: false,
+        }
+    );
+    assert_eq!(
+        SeatPlacement::new(SeatRuntime::SingleProcessSharedDb, false),
+        SeatPlacement {
+            new_seats: SeatStore::Shared,
+            hosted: true,
+            open_shared: true,
+        }
+    );
+}
