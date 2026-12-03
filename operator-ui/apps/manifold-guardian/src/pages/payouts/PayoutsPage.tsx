@@ -109,20 +109,11 @@ export const PayoutsPage = () => {
       {inProgress.length > 0 && <InProgressCard payouts={inProgress} onOpen={handleOpen} />}
 
       <QuerySurface disposition={disposition} onRetry={retry}>
-        <PayoutAddressLine
-          destination={storedDestination}
-          onChange={handleChangeAddress}
-        />
+        <PayoutAddressLine destination={storedDestination} onChange={handleChangeAddress} />
 
-        <PaymentSweepTable
-          federations={federations}
-          onWithdraw={handleWithdrawPaymentFees}
-        />
+        <PaymentSweepTable federations={federations} onWithdraw={handleWithdrawPaymentFees} />
 
-        <GuardianFeeTable
-          rows={guardianFeeRows}
-          onWithdraw={handleWithdrawGuardianFees}
-        />
+        <GuardianFeeTable rows={guardianFeeRows} onWithdraw={handleWithdrawGuardianFees} />
       </QuerySurface>
 
       <QuerySurface disposition={payoutsRead.disposition} onRetry={payoutsRead.retry}>

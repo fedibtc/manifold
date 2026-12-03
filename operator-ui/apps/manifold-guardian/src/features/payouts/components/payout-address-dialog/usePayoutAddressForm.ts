@@ -25,7 +25,11 @@ interface PayoutAddressFormOptions {
  * confirmation step, and the save. A first address saves at once; a change or
  * a removal is confirmed first.
  */
-export const usePayoutAddressForm = ({ destination, onClose, onDone }: PayoutAddressFormOptions) => {
+export const usePayoutAddressForm = ({
+  destination,
+  onClose,
+  onDone
+}: PayoutAddressFormOptions) => {
   const save = useSetPayoutDestination();
   const [value, setValue] = useState(destination ?? '');
   const [formatError, setFormatError] = useState<string | null>(null);
