@@ -51,7 +51,7 @@ async fn run_code_based_replacement() -> anyhow::Result<()> {
     let publisher = setup_payment_keys.public_key().to_string();
     let nostr = NostrEnv {
         relay_urls: &relay.url,
-        holder_relay_url: &relay.url,
+        holder_relay_url: Some(&relay.url),
         setup_payment_publisher: &publisher,
     };
     let temp = mg_e2e_temp_dir()?;
