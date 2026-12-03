@@ -234,6 +234,10 @@ it with the cap, and starts the transfer through
 seat, in the same process, so the sealed approval never leaves it. It refuses
 a guardian that is not eligible now. A paid seat takes the same
 payment-wallet flags as `resume`, and `--payment-federation-id` is the payer.
+`transfer replace-from-code --seat-index N --guardian-code CODE` does the
+same for a code-based federation through
+`fa-client::request_guardian_replacement_from_seat_grant`: no preview,
+approval, cap or wallet, since the seat is free.
 `transfer run` drives `fa-client::run_guardian_transfer` without a
 reconciliation, because the seat list can lag consensus during a transfer. It
 returns when `observe_guardian_transfer` shows the transfer completed or
@@ -276,7 +280,7 @@ consensus readback. Every successful liquidity subcommand likewise writes exactl
 one stdout JSON value: discovery writes `{providers,rejected}`, request/resume/
 status write one `LiquidityOperationSnapshot`, and list writes one
 `LiquidityOperationPage`. `transfer preview` writes `{seat,validUntil}` with
-one preview seat row. `transfer start`, `replace`, `resume`, and `status` write one
+one preview seat row. `transfer start`, `replace`, `replace-from-code`, `resume`, and `status` write one
 transfer object with `seatIndex`, `sourceFmanPubkey`, `sourceSeatId`,
 `destinationFmanPubkey`, `destinationSeatId`, and the
 lower-snake-case `phase`, or `null` when no transfer is open.
@@ -307,6 +311,6 @@ the local caller; wallet root-secret bytes are never rendered.
 `replacement-candidates` reconciles a formed federation, then asks `fa-client`
 for eligible seats and reasons.
 `--watch` drives the library's hourly checker and prints each successful
-snapshot; the CLI does not schedule its own polls. `transfer replace` acts on
-a candidate (see Guardian transfer). JSON contains only display data, never
+snapshot; the CLI does not schedule its own polls. `transfer replace` and
+`transfer replace-from-code` act on a candidate (see Guardian transfer). JSON contains only display data, never
 receipts; approvals are not portable between runs.
