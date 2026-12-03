@@ -48,13 +48,19 @@ frames from a peer concurrently, behind a runtime kill switch; it registers no m
 Iroh endpoint (`p2p`, `api`, `api_v0`) moved on its relay and on direct IPv4 and IPv6
 paths, read from Iroh's own endpoint counters, and makes client-only Iroh endpoints
 refuse incoming connections. 0.13.1-fedi4 makes guardian Iroh endpoints prefer the
-post-quantum hybrid key exchange; it registers no metrics. 0.13.1-fedi5 moves that collector into
-`fedimint-connectors`, adds the endpoints of an API client in the same process
+post-quantum hybrid key exchange; it registers no metrics. 0.13.1-fedi5 moves
+that collector into `fedimint-connectors`, adds the endpoints of an API client in the same process
 (`client`, `client_v0`), and registers `iroh_endpoint_datagrams_total` (UDP
 datagrams per endpoint, path and direction), `iroh_endpoint_qad_bytes_total`
 (the address discovery bytes with relays, a subset of the direct-path bytes)
 and `iroh_endpoint_dns_lookups_total` (the DNS lookups each endpoint asked
-for, by result; not wire queries). The existing
+for, by result; not wire queries). It also changes behaviour beyond
+telemetry: guardian P2P QUIC connections ask peers to acknowledge every 32nd
+packet or after at most 300 ms (which the QUIC stack caps at the larger of the
+round trip and 25 ms) instead of every other packet; walletv2 guardians scan the
+mempool only while clients ask for pending receives; and its iroh 1.4.1 runs a
+net report every 270-300 s instead of every 30 s, which Manifold's workspace
+`iroh-1` patch applies to every iroh 1.x endpoint it builds. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
