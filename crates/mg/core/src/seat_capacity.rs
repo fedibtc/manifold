@@ -1,9 +1,10 @@
-//! How many seats this host's memory, CPU and disk carry
-//! (`crates/mg/specs/REQ-seat-capacity-default.md`).
+//! How many seats this host's memory, CPU and disk carry, and how many it
+//! has unlocked so far (`crates/mg/specs/REQ-seat-capacity-default.md`).
 //!
 //! One task writes the runtime inputs beside the operator's limits: a limit
 //! from sampled memory, one from the measured CPU capacity
-//! ([`crate::cpu_capacity`]), one from the data filesystem's size, and the
+//! ([`crate::cpu_capacity`]), one from the data filesystem's size, one from
+//! the seats unlocked since the unlock clock started, and the
 //! publication's seat limit and per-seat
 //! monthly data, which the operator's data budget is divided by
 //! ([`crate::db::SeatLimits::data_max_seats`]). Admission uses the lowest
@@ -14,12 +15,13 @@ use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
 use fedi_decentralized_domain::{
     AdmittedFeaturePolicy, DEFAULT_MAX_SEATS_PER_MG, DEFAULT_SEAT_DISK_GB,
     DEFAULT_SEAT_DISK_GB_BTRFS, DEFAULT_SEAT_MEMORY_BUDGET_MIB, DEFAULT_SEAT_MONTHLY_DATA_GB,
+    SeatUnlock,
 };
 use tokio::sync::watch;
 
@@ -48,6 +50,27 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// A raised limit takes effect only once this many consecutive samples agree,
 /// while a lowered one takes effect at once.
 const RAISE_AFTER_SAMPLES: usize = 3;
+
+const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// When this MG started unlocking seats, and how many it ran then
+/// ([`crate::db::Db::seat_unlock_clock`]). The first start of the release
+/// that brings the unlock limit starts it, and a restore starts it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SeatUnlockClock {
+    pub(crate) started_at: SystemTime,
+    pub(crate) base_seats: u32,
+}
+
+impl SeatUnlockClock {
+    /// The runtime limit from the seats unlocked by `now`. A clock set back
+    /// before the start counts no week.
+    pub(crate) fn max_seats(self, unlock: SeatUnlock, now: SystemTime) -> u32 {
+        let elapsed = now.duration_since(self.started_at).unwrap_or_default();
+        let whole_weeks = elapsed.as_secs() / WEEK.as_secs();
+        unlock.max_seats(self.base_seats, whole_weeks)
+    }
+}
 
 /// The runtime limit on total seats: one seat per whole budget of the memory
 /// the seats can use, which is what is available plus what this daemon's
@@ -184,7 +207,8 @@ impl Smoothed {
 }
 
 /// Write the runtime seat limits until the runtime shuts down: at once, on
-/// every newly admitted publication, and every [`SAMPLE_INTERVAL`]. On a host
+/// every newly admitted publication, and every [`SAMPLE_INTERVAL`], which
+/// also moves the unlock limit within that interval of a week's turn. On a host
 /// without procfs the memory limit keeps its stored value (4 seats until a
 /// first sample). The CPU limit divides `cpu`, measured once at start;
 /// without a measurement (local E2E) there is no CPU limit. The disk limit
@@ -208,6 +232,7 @@ pub fn spawn_runtime_seat_limits(
                 seat_monthly_data_gb,
                 seat_disk_gb,
                 seat_disk_gb_btrfs,
+                seat_unlock,
             ) = policy.borrow_and_update().as_ref().map_or(
                 (
                     DEFAULT_MAX_SEATS_PER_MG,
@@ -216,6 +241,7 @@ pub fn spawn_runtime_seat_limits(
                     DEFAULT_SEAT_MONTHLY_DATA,
                     DEFAULT_SEAT_DISK,
                     DEFAULT_SEAT_DISK_BTRFS,
+                    SeatUnlock::default(),
                 ),
                 |policy| {
                     (
@@ -225,9 +251,18 @@ pub fn spawn_runtime_seat_limits(
                         policy.seat_monthly_data_gb(),
                         policy.seat_disk_gb(),
                         policy.seat_disk_gb_btrfs(),
+                        policy.seat_unlock(),
                     )
                 },
             );
+            // Read each time: a restore during onboarding starts it again.
+            let unlock_max_seats = match fleet.db().seat_unlock_clock().await {
+                Ok(clock) => Some(clock.max_seats(seat_unlock, SystemTime::now())),
+                Err(error) => {
+                    tracing::warn!(%error, "cannot read the seat unlock clock; the unlock limit stays");
+                    None
+                }
+            };
             let mut memory_limit = None;
             if sample_memory {
                 match detect_available_ram_bytes() {
@@ -255,6 +290,7 @@ pub fn spawn_runtime_seat_limits(
                     data_filesystem
                         .map(|filesystem| filesystem.max_seats(seat_disk_gb, seat_disk_gb_btrfs)),
                 ),
+                unlock_max_seats,
                 policy_seat_monthly_data_gb: Some(seat_monthly_data_gb),
                 ..SeatsConfigUpdate::default()
             };

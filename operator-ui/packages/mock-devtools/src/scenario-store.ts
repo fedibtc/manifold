@@ -12,8 +12,9 @@ import type { ScenarioStore, StorageAdapter, WorldSource } from './types';
  *  cannot supply and whose absence is the omission this typing closed; v7 added
  *  the fleet-manager support chat, which a v6 blob cannot supply; v8 added the fleet-manager guardian link,
  *  which a v7 blob cannot supply; v9 added the fleet-manager payouts of both methods
- *  and whether new ecash payouts start, which a v8 blob cannot supply. */
-export const STORE_VERSION = 9;
+ *  and whether new ecash payouts start, which a v8 blob cannot supply; v10 added the
+ *  fleet-manager unlock seat limit, which a v9 blob cannot supply. */
+export const STORE_VERSION = 10;
 
 interface Persisted<W> {
   v: number;

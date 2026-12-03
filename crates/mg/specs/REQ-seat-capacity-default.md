@@ -1,8 +1,9 @@
 # REQ-seat-capacity-default: Sell only the seats the host can carry
 
 Source: MG operator sizing, the measured per-seat memory budget, the seat
-cost simulation's CPU benchmark, and operators whose hosts share a capped
-internet plan.
+cost simulation's CPU benchmark, operators whose hosts share a capped
+internet plan, and Fedi's caution that per-seat memory on long-lived
+federations is not yet measured.
 
 The MG limits seats from **available** RAM at runtime: one seat per whole
 per-seat budget, by default 1,024 MiB (1 GiB). For memory, GB means
@@ -17,7 +18,7 @@ Available RAM is `MemAvailable`, lowered to the cgroup headroom
 
 ## Runtime limits
 
-Admission sells up to the lowest of six limits on total seats:
+Admission sells up to the lowest of seven limits on total seats:
 
 - the operator's maximum, which only the operator writes. It may be
   automatic: no operator cap, so the other limits decide. Setup leaves
@@ -37,7 +38,10 @@ Admission sells up to the lowest of six limits on total seats:
   Without a measurement there is no disk limit;
 - a data limit: the operator's monthly data budget divided by the
   publication's `seat_monthly_data_gb` (default 65 GB), rounded down. It
-  binds only when the operator gave a budget in GB.
+  binds only when the operator gave a budget in GB;
+- an unlock limit: the seats the MG has unlocked so far, from the
+  publication's `seat_unlock_start_seats` and `seat_unlock_per_week`
+  (default 3 and 3) ([Unlock](#unlock)).
 
 The effective feature snapshot (37710, or the legacy 37707 projection before admission)
 supplies `seat_memory_budget_mib_v3`, which replaces the default budget
@@ -107,11 +111,38 @@ memory value of 4 can take the last free slot.
 
 The MG writes the runtime limits and the publication's inputs at start, on
 each newly admitted publication, and every 5 minutes. The CPU and disk
-limits change only with the publication. The memory limit falls at once and rises
+limits change only with the publication, the unlock limit also with each
+whole week. The memory limit falls at once and rises
 only after three consecutive samples allow it, so a transient spike does not
 open and close the offer. A runtime or data limit below the active seat count
 only stops new sales. It does not stop a seat. Each write keeps the offer-epoch
 invariants of [SPEC-quote-settlement](./SPEC-quote-settlement.md).
+
+## Unlock
+
+A seat's memory grows with its federation's history, and the per-seat
+budget was measured on young federations ([Measurement
+basis](#measurement-basis)). Until long-lived federations are measured, an
+MG takes on seats over weeks rather than filling the host at once, so Fedi
+sees how seats grow on a host before it carries many.
+
+The MG keeps an unlock clock: when it started and the seats that were
+active (not decommissioned and not transferred out) then. The unlock limit
+is the publication's `seat_unlock_start_seats`, or those seats if more,
+plus `seat_unlock_per_week` for each whole week (7 × 86,400 seconds) since
+the clock started. A clock set back before the start counts no week. The
+clock starts at the first start of the release that brings the limit, so an
+MG that upgraded with seats keeps them and grows from there, and a new MG
+starts at the start figure. A restore starts it again with the restored
+seats, which already run on the host. The clock is the MG's own and is not
+in its backup.
+
+Both figures come from the publication, so Fedi can tune the ramp without a
+release: a rate of 0 holds every MG at its start, and a start of 256, the
+most seats a publication can allow one MG, turns the ramp off. Like the
+memory budget, the figures have defaults, so the caution applies from the
+release that brings the limit, before Fedi publishes. The limit joins the
+others in the `seat capacity` event as `unlock_max_seats`.
 
 ## Disk
 
@@ -222,7 +253,7 @@ averages, which is the evidence for tuning those maximums and, later, for
 relaxing the policy limit. Re-measure once seats
 carry weeks of mainnet-like history before treating the per-seat budget as
 settled; the young-federation measurement is the weakest part of this
-basis.
+basis, which is why seats unlock over weeks ([Unlock](#unlock)).
 
 The budget moved from 1.5 GiB to 1.2 GiB as a conservative first step after
 a 7-guardian federation under a 30-minute payment and ecash workload measured

@@ -11,6 +11,7 @@ const capacity = (overrides: Partial<CapacityResponse> = {}): CapacityResponse =
   cpu_max_seats: null,
   cpu_benchmark: null,
   disk_max_seats: null,
+  unlock_max_seats: 12,
   monthly_data_budget: '500',
   seat_monthly_data_gb: 65,
   data_max_seats: 7,

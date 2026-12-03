@@ -15,6 +15,37 @@ fn runtime_limit_counts_memory_the_seats_already_hold() {
     assert_eq!(memory_max_seats(u64::MAX, u64::MAX, 1), u32::MAX);
 }
 
+/// Each whole week since the clock started adds the rate, on the week's
+/// turn and not a second before; a clock set back counts no week.
+#[test]
+fn unlock_limit_adds_the_rate_for_each_whole_week_since_the_clock_started() {
+    let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let clock = |base_seats| SeatUnlockClock {
+        started_at,
+        base_seats,
+    };
+    let unlock = SeatUnlock {
+        start_seats: 3,
+        per_week: 3,
+    };
+    let at = |secs: u64| started_at + Duration::from_secs(secs);
+    let week = WEEK.as_secs();
+    assert_eq!(clock(0).max_seats(unlock, at(0)), 3);
+    assert_eq!(clock(0).max_seats(unlock, at(week - 1)), 3);
+    assert_eq!(clock(0).max_seats(unlock, at(week)), 6);
+    assert_eq!(clock(0).max_seats(unlock, at(3 * week - 1)), 9);
+    assert_eq!(clock(0).max_seats(unlock, at(3 * week)), 12);
+    assert_eq!(
+        clock(0).max_seats(unlock, started_at - Duration::from_secs(week)),
+        3
+    );
+    // An MG that upgraded with 5 seats keeps them and grows from there.
+    assert_eq!(clock(5).max_seats(unlock, at(0)), 5);
+    assert_eq!(clock(5).max_seats(unlock, at(2 * week)), 11);
+    // A week is 7 days of 86,400 seconds, not a calendar week.
+    assert_eq!(week, 604_800);
+}
+
 #[test]
 fn cpu_limit_is_whole_budgets_of_the_measured_capacity() {
     let budget = |iterations| NonZeroU32::new(iterations);

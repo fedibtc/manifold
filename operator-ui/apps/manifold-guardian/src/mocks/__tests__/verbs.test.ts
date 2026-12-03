@@ -197,6 +197,7 @@ describe('staged onboarding dispatch', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: 'unlimited',
         seat_monthly_data_gb: 65,
         data_max_seats: null,
@@ -325,6 +326,7 @@ describe('SetCapacity', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: 'not_set',
         seat_monthly_data_gb: 65,
         data_max_seats: null,
@@ -348,6 +350,7 @@ describe('SetCapacity', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: 'not_set',
         seat_monthly_data_gb: 65,
         data_max_seats: null,
@@ -366,6 +369,7 @@ describe('SetCapacity', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: 'not_set',
         seat_monthly_data_gb: 65,
         data_max_seats: null,
@@ -393,6 +397,7 @@ describe('SetDataBudget', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: '179',
         seat_monthly_data_gb: 65,
         data_max_seats: 2,

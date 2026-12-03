@@ -1464,6 +1464,8 @@ async fn advertisement_cycle_shares_seat_capacity() {
             "cpu_iterations_per_sec": 2_600,
             "cpu_single_core_iterations_per_sec": 700,
             "disk_max_seats": 5,
+            // A fresh store has unlocked the default start of 3 seats.
+            "unlock_max_seats": 3,
             // A token, so the collector tells no cap from no answer.
             "monthly_data_budget": budget,
             "available_seats": available,
@@ -1490,6 +1492,7 @@ async fn advertisement_cycle_shares_seat_capacity() {
         cpu_iterations_per_sec: Some(2_600),
         cpu_single_core_iterations_per_sec: Some(700),
         disk_max_seats: Some(5),
+        unlock_max_seats: Some(3),
         monthly_data_budget: Some(budget),
         mg_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
     };
@@ -1663,6 +1666,80 @@ async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_fi
     let limits =
         crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, None);
     disk_limit_becomes(&fleet, None).await;
+    limits.abort();
+    fleet.shutdown().await;
+}
+
+async fn unlock_limit_becomes(fleet: &Fleet, expected: u32) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fleet.availability_snapshot().await.limits.unlock_max_seats != expected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("the unlock seat limit did not become {expected}");
+    });
+}
+
+/// The unlock limit follows the publication's figures over the stored clock:
+/// absent figures take the default 3 and 3 a week, while a published rate of
+/// 0 holds the MG at its start.
+#[tokio::test]
+async fn runtime_seat_limits_unlock_the_published_rate_each_week() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    let policy = |fields: serde_json::Value| {
+        let mut content = serde_json::json!({
+            "version": 1,
+            "fman_version": "0.1.0",
+            "federations": [],
+            "telemetry_registration_url": "https://push.fedi.example/v1/telemetry/registrations",
+        });
+        content
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        Some(
+            fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
+                content.to_string().as_bytes(),
+            )
+            .expect("test policy parses")
+            .features()
+            .clone(),
+        )
+    };
+    // The clock started two weeks and an hour ago, with no seat.
+    let started_at_ms = crate::db::now_ms() - (2 * 7 * 24 + 1) * 60 * 60 * 1000;
+    sqlx::query("UPDATE offer_state SET seat_unlock_started_at_ms = ? WHERE id = 1")
+        .bind(started_at_ms)
+        .execute(fleet.db.pool())
+        .await
+        .unwrap();
+
+    // Without a publication: 3 + 2 weeks of 3.
+    let (publish, receiver) = tokio::sync::watch::channel(None);
+    let limits =
+        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, None);
+    unlock_limit_becomes(&fleet, 9).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 5})));
+    unlock_limit_becomes(&fleet, 11).await;
+    publish.send_replace(policy(serde_json::json!({
+        "seat_unlock_start_seats": 5,
+        "seat_unlock_per_week": 0,
+    })));
+    unlock_limit_becomes(&fleet, 5).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_per_week": 2})));
+    unlock_limit_becomes(&fleet, 7).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 256})));
+    unlock_limit_becomes(&fleet, 262).await;
     limits.abort();
     fleet.shutdown().await;
 }

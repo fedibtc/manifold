@@ -428,6 +428,7 @@ async fn a_recovered_backup_rebuilds_the_fleet() {
     let temp = TempDir::new().unwrap();
     let process = process(&temp);
     let db = test_db(&temp).await;
+    let before_install = std::time::SystemTime::now();
     install(&db, &process, &identity, &recovered).await.unwrap();
 
     // The install now *is* the MG the backup described.
@@ -477,6 +478,11 @@ async fn a_recovered_backup_rebuilds_the_fleet() {
 
     // The money came back with them.
     assert!(db.payment(&formed.seat_id).await.unwrap().is_some());
+
+    // Seats unlock from the restored ones, from the restore on.
+    let clock = db.seat_unlock_clock().await.unwrap();
+    assert_eq!(clock.base_seats, 2);
+    assert!(clock.started_at >= before_install);
 }
 
 /// SPEC-seat-grant: a restore is a new install, so no grant issued before it
