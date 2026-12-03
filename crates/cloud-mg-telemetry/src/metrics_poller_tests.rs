@@ -181,6 +181,13 @@ impl GuardianTelemetryApi for TestService {
         unreachable!()
     }
 
+    async fn list_safe_event_journals_v2(
+        &self,
+        _: ListSafeEventJournalsRequest,
+    ) -> TelemetryResult<ListSafeEventJournalsResponse> {
+        unreachable!()
+    }
+
     async fn fetch_safe_event_journal(
         &self,
         _: FetchSafeEventJournalRequest,

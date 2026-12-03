@@ -335,6 +335,33 @@ pub struct SetupPaymentFederationsContent {
     pub min_fee_ppm: u64,
 }
 
+/// How an MG runs its seats' guardians.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeatRuntime {
+    /// Each seat's guardian in its own `fedimintd` process.
+    #[default]
+    PerProcess,
+    /// Every seat's guardian in one seats-host process, each with its own
+    /// database.
+    SingleProcess,
+}
+
+/// Read [`FeaturePolicy::seat_runtime`], taking a runtime this release does
+/// not know as absent.
+fn known_seat_runtime<'de, D>(deserializer: D) -> Result<Option<SeatRuntime>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| {
+        <SeatRuntime as serde::Deserialize>::deserialize(serde::de::value::StrDeserializer::<
+            D::Error,
+        >::new(&value))
+        .ok()
+    }))
+}
+
 /// A complete feature snapshot. It has no authority over payment policy.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct FeatureConfigContent {
@@ -491,6 +518,19 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_sequential_frame_reads: Option<bool>,
 
+    /// How MGs run their seats' guardians
+    /// ([`ARCH-manifold-guardian-seat-processes`](../../mg/specs/ARCH-manifold-guardian-seat-processes.md)).
+    /// Optional on the wire: absent, or a value this release does not know,
+    /// means [`SeatRuntime::PerProcess`], so a later value never makes an
+    /// older MG refuse the policy. A change reaches an MG when it next
+    /// starts.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_seat_runtime"
+    )]
+    pub seat_runtime: Option<SeatRuntime>,
+
     /// Whether MGs refuse to start new ecash payouts, so Fedi can switch the
     /// payout method off without a release. Optional on the wire: absent or
     /// `false` means ecash payouts are on. Lightning payouts, and the status
@@ -546,6 +586,7 @@ pub struct AdmittedFeaturePolicy {
     iroh_legacy_timeouts: bool,
     walletv2_legacy_vote_delay: bool,
     p2p_sequential_frame_reads: bool,
+    seat_runtime: SeatRuntime,
     ecash_payouts_disabled: bool,
     min_mg_version: Option<MgVersion>,
     recommended_min_mg_version: Option<MgVersion>,
@@ -797,6 +838,7 @@ impl FeaturePolicy {
             iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(false),
             walletv2_legacy_vote_delay: content.walletv2_legacy_vote_delay.unwrap_or(false),
             p2p_sequential_frame_reads: content.p2p_sequential_frame_reads.unwrap_or(false),
+            seat_runtime: content.seat_runtime.unwrap_or_default(),
             ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
             min_mg_version: content.min_mg_version,
             recommended_min_mg_version: content.recommended_min_mg_version,
@@ -925,6 +967,13 @@ impl AdmittedFeaturePolicy {
     #[must_use]
     pub fn p2p_sequential_frame_reads(&self) -> bool {
         self.p2p_sequential_frame_reads
+    }
+
+    /// Return how seats run; [`SeatRuntime::PerProcess`] when the event
+    /// omits the setting or names a runtime this release does not know.
+    #[must_use]
+    pub fn seat_runtime(&self) -> SeatRuntime {
+        self.seat_runtime
     }
 
     /// Whether MGs refuse to start new ecash payouts; `false` when the event

@@ -69,6 +69,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             iroh_legacy_timeouts: None,
             walletv2_legacy_vote_delay: None,
             p2p_sequential_frame_reads: None,
+            seat_runtime: None,
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
@@ -272,6 +273,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 iroh_legacy_timeouts: None,
                 walletv2_legacy_vote_delay: None,
                 p2p_sequential_frame_reads: None,
+                seat_runtime: None,
                 ecash_payouts_disabled: None,
                 min_mg_version: None,
                 recommended_min_mg_version: None,
@@ -1021,6 +1023,42 @@ fn fedimintd_kill_switches_are_off_unless_the_policy_turns_each_on() {
     );
     assert_eq!(
         switches(r#","p2p_sequential_frame_reads":"yes""#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
+#[test]
+fn seats_run_per_process_unless_the_policy_names_a_known_runtime() {
+    let runtime = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+            )
+            .as_bytes(),
+        )
+        .map(|set| set.features().seat_runtime())
+    };
+    assert_eq!(runtime(""), Ok(SeatRuntime::PerProcess));
+    assert_eq!(
+        runtime(r#","seat_runtime":"per_process""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process""#),
+        Ok(SeatRuntime::SingleProcess)
+    );
+    // A runtime a later release adds must not make this one refuse the
+    // policy, nor run anything but separate processes.
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process_shared_db""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":"SingleProcess""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":true"#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
     );
 }

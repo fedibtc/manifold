@@ -76,6 +76,12 @@ the kill switches `"iroh_legacy_timeouts": true` and
 `"p2p_sequential_frame_reads": true` makes seats read one p2p message from a
 peer at a time again.
 
+`"seat_runtime"` chooses how MGs run their seats: `"per_process"` (the default
+when omitted) runs each seat's fedimintd as its own process, and
+`"single_process"` runs every seat in one seats-host process. An MG applies a
+change when it next starts. An MG release that does not know the value runs its
+seats per process.
+
 To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
 in the policy file; set `false` or omit the field to allow them again. A running
 MG applies the change at its next policy poll, without a restart. Lightning
