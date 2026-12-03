@@ -6,12 +6,15 @@ use async_trait::async_trait;
 use fedi_decentralized_service_manifold_guardian::{
     FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GUARDIAN_TELEMETRY_ALPN,
     GuardianTelemetryApi as _, GuardianTelemetryApiClient, ListSafeEventJournalsRequest,
-    ListSafeEventJournalsResponse, MAX_SAFE_EVENT_BATCH_BYTES, TelemetryCapability,
+    ListSafeEventJournalsResponse, MAX_SAFE_EVENT_BATCH_BYTES, SafeEventJournal,
+    SafeEventJournalIncarnation, SafeEventJournalInfo, TelemetryCapability, TelemetryResult,
 };
 use fedi_iroh_rpc::{
     RpcClient, RpcError,
     iroh::{Endpoint, EndpointAddr, EndpointId},
 };
+
+use serde::Deserialize;
 
 use crate::{journal_poller::PollError, journal_target::WorkTarget, store::JournalStreamState};
 
@@ -63,7 +66,50 @@ impl IrohJournalSource {
 
 struct IrohJournalSession {
     client: GuardianTelemetryApiClient,
+    /// Lists with v2 by hand, to decode each journal kind on its own.
+    rpc: RpcClient,
     capability: TelemetryCapability,
+}
+
+/// A `list_safe_event_journals_v2` answer, decoded so that an entry whose
+/// journal this collector cannot decode, such as a kind added later, is left
+/// out instead of failing the whole listing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListedJournals {
+    journals: Vec<ListedJournal>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListedJournal {
+    journal: ListedJournalKind,
+    incarnation: SafeEventJournalIncarnation,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ListedJournalKind {
+    Known(SafeEventJournal),
+    Unknown(serde::de::IgnoredAny),
+}
+
+impl From<ListedJournals> for ListSafeEventJournalsResponse {
+    fn from(listed: ListedJournals) -> Self {
+        Self {
+            journals: listed
+                .journals
+                .into_iter()
+                .filter_map(|listed| match listed.journal {
+                    ListedJournalKind::Known(journal) => Some(SafeEventJournalInfo {
+                        journal,
+                        incarnation: listed.incarnation,
+                    }),
+                    ListedJournalKind::Unknown(_) => None,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[async_trait]
@@ -83,12 +129,14 @@ impl JournalSource for IrohJournalSource {
         .await
         .map_err(|_| PollError::Transient)?
         .map_err(|_| PollError::Transient)?;
+        let rpc = RpcClient::with_limits(
+            connection,
+            MAX_RPC_REQUEST_BYTES,
+            MAX_SAFE_EVENT_BATCH_BYTES + MAX_RPC_OVERHEAD_BYTES,
+        );
         Ok(Box::new(IrohJournalSession {
-            client: GuardianTelemetryApiClient::from_rpc_client(RpcClient::with_limits(
-                connection,
-                MAX_RPC_REQUEST_BYTES,
-                MAX_SAFE_EVENT_BATCH_BYTES + MAX_RPC_OVERHEAD_BYTES,
-            )),
+            client: GuardianTelemetryApiClient::from_rpc_client(rpc.clone()),
+            rpc,
             capability: target.capability().clone(),
         }))
     }
@@ -102,14 +150,17 @@ impl JournalSession for IrohJournalSession {
         };
         let listed = tokio::time::timeout(
             RPC_TIMEOUT,
-            self.client
-                .transport()
-                .list_safe_event_journals_v2(request.clone()),
+            self.rpc.call::<_, TelemetryResult<ListedJournals>>(
+                LIST_SAFE_EVENT_JOURNALS_V2,
+                request.clone(),
+            ),
         )
         .await
         .map_err(|_| PollError::Transient)?;
         match listed {
-            Ok(listing) => listing.map_err(|_| PollError::Transient),
+            Ok(listing) => listing
+                .map(ListSafeEventJournalsResponse::from)
+                .map_err(|_| PollError::Transient),
             // An MG released before v2 lists every journal it has with v1.
             Err(RpcError::UnknownMethod(method)) if method == LIST_SAFE_EVENT_JOURNALS_V2 => {
                 tokio::time::timeout(RPC_TIMEOUT, self.client.list_safe_event_journals(request))
