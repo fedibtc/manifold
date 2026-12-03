@@ -103,6 +103,9 @@ pub struct FleetConfig {
         tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
 }
 
+/// How long one seat may take to stop its child for a seat runtime switch.
+const SWITCH_STOP_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Payment has already been authenticated and verified offline. Fleet owns
 /// only the serialized allocation/refusal decision that follows verification.
 pub struct VerifiedCreateSeat {
@@ -406,6 +409,11 @@ pub struct Fleet {
     /// The runtime switches seats set on their fedimintd
     /// ([`crate::fedimintd_features`]); every seat loop watches them.
     pub(crate) fedimintd_features: tokio::sync::watch::Sender<crate::fedimintd_features::Features>,
+    /// How seat children start; `None` while [`Self::switch_seat_runtime`]
+    /// has them stopped. Every seat loop watches it.
+    seat_spawner: tokio::sync::watch::Sender<Option<SeatProcessSpawner>>,
+    /// The seat runtime in force, held for the whole of a switch.
+    placed: tokio::sync::Mutex<crate::seat_runtime::Placed>,
     /// The admitted feature policy, bound once by the daemon when its Nostr
     /// boundary exists. Unbound reads as no policy admitted yet.
     feature_policy: std::sync::OnceLock<
@@ -559,51 +567,25 @@ impl Fleet {
         let fedimintd_features =
             crate::fedimintd_features::follow_policy(config.fedimintd_features_policy.clone());
         let seat_records = db.list_seats().await?;
-        // How seats run is fixed for this daemon's lifetime: read once, with
-        // every seat stopped, before the first one starts.
-        let seat_runtime = config
-            .fedimintd_features_policy
-            .borrow()
-            .as_ref()
-            .map(fedi_decentralized_domain::AdmittedFeaturePolicy::seat_runtime)
-            .unwrap_or_default();
+        // Placed with every seat stopped, before the first one starts; a later
+        // change switches them live (`crate::seat_runtime`).
+        let seat_runtime = crate::seat_runtime::wanted(
+            &config.process_spawner,
+            config.fedimintd_features_policy.borrow().as_ref(),
+        );
         let seat_nos: Vec<_> = seat_records
             .iter()
             .map(|record| record.facts.seat_no)
             .collect();
-        // Only the bundled binary can host seats; a test spawner runs them
-        // per process, on per-seat stores.
-        let seat_runtime = if matches!(config.process_spawner, SeatProcessSpawner::Bundled) {
-            seat_runtime
-        } else {
-            fedi_decentralized_domain::SeatRuntime::PerProcess
-        };
-        let shared_in_use = crate::seat_store::prepare_seats(
+        let spawner = crate::seat_runtime::place(
             &config.process,
             &seat_nos,
-            crate::seat_store::SeatStore::of_runtime(seat_runtime),
+            seat_runtime,
+            &config.process_spawner,
+            fedimintd_features.subscribe(),
         )
         .await?;
-        let placement = crate::seat_store::SeatPlacement::new(seat_runtime, shared_in_use);
-        if shared_in_use && placement.new_seats == crate::seat_store::SeatStore::PerSeat {
-            tracing::warn!(
-                ?seat_runtime,
-                "Seats whose stores could not move back run in the seats host from the shared store"
-            );
-        }
-        let mut config = config;
-        if placement.hosted {
-            config.process_spawner = SeatProcessSpawner::Hosted(crate::seats_host::SeatsHost::new(
-                config.process.clone(),
-                crate::seats_host::HostLaunch::new(&config.process, placement.open_shared),
-                placement.new_seats,
-                fedimintd_features.subscribe(),
-            ));
-        }
-        tracing::info!(
-            ?seat_runtime,
-            "seats run as configured by the feature policy"
-        );
+        let seat_spawner = tokio::sync::watch::Sender::new(Some(spawner.clone()));
         let mut map = HashMap::new();
         for seat in seat_records {
             let SeatRecord {
@@ -635,7 +617,7 @@ impl Fleet {
                     backup: backup.clone(),
                     completion_hooks: completion_hooks.wake_handle(),
                     transfer_wake: transfer_wake.clone(),
-                    process_spawner: config.process_spawner.clone(),
+                    process_spawner: seat_spawner.subscribe(),
                     fedimintd_features: fedimintd_features.subscribe(),
                 },
             );
@@ -671,6 +653,12 @@ impl Fleet {
             seat_readiness: Mutex::new(None),
             guardian_link: Default::default(),
             fedimintd_features,
+            seat_spawner,
+            placed: tokio::sync::Mutex::new(crate::seat_runtime::Placed {
+                runtime: seat_runtime,
+                spawner,
+                closed: false,
+            }),
             feature_policy: std::sync::OnceLock::new(),
             iroh_endpoint_id: std::sync::OnceLock::new(),
         };
@@ -872,9 +860,124 @@ impl Fleet {
         self.iroh_endpoint_id.get().cloned()
     }
 
+    /// The spawner the daemon was configured with, before any seats host.
+    pub(crate) fn base_spawner(&self) -> &SeatProcessSpawner {
+        &self.config.process_spawner
+    }
+
+    /// Run every seat under `to`: stop every seat's child, move the stores,
+    /// and start the children again under the new runtime, without
+    /// restarting the daemon. A seat that cannot stop now (its DKG runs, or a
+    /// transfer moves it) refuses the switch, and every seat runs on as
+    /// before.
+    pub async fn switch_seat_runtime(
+        &self,
+        to: fedi_decentralized_domain::SeatRuntime,
+    ) -> anyhow::Result<crate::seat_runtime::Switched> {
+        use crate::seat_runtime::Switched;
+        let mut placed = self.placed.lock().await;
+        if placed.closed {
+            return Ok(Switched::Closed);
+        }
+        let from = placed.runtime;
+        if from == to {
+            return Ok(Switched::Already);
+        }
+        tracing::info!(
+            safe_to_share = true,
+            ?from,
+            ?to,
+            "switching the seat runtime"
+        );
+        // From here no child starts until the switch publishes a spawner.
+        self.seat_spawner.send_replace(None);
+        let seats = self
+            .seats
+            .read()
+            .expect("seat registry lock is never poisoned")
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for seat in &seats {
+            let stopped = tokio::time::timeout(SWITCH_STOP_TIMEOUT, seat.stop_for_switch())
+                .await
+                .unwrap_or(Err(crate::seat::SwitchRefused::Unanswered));
+            if let Err(reason) = stopped {
+                tracing::info!(
+                    safe_to_share = true,
+                    seat_id = %seat.facts().seat_id,
+                    reason = reason.kind(),
+                    ?to,
+                    "seat runtime switch waits for a seat"
+                );
+                self.seat_spawner.send_replace(Some(placed.spawner.clone()));
+                return Ok(Switched::Refused);
+            }
+        }
+        if let SeatProcessSpawner::Hosted(host) = &placed.spawner {
+            // Releases the shared store, which the move needs.
+            host.stop().await;
+        }
+        let seat_nos = self
+            .db
+            .list_seats()
+            .await?
+            .iter()
+            .map(|record| record.facts.seat_no)
+            .collect::<Vec<_>>();
+        let spawner = match crate::seat_runtime::place(
+            &self.config.process,
+            &seat_nos,
+            to,
+            &self.config.process_spawner,
+            self.fedimintd_features.subscribe(),
+        )
+        .await
+        {
+            Ok(spawner) => spawner,
+            Err(error) => {
+                // Some seats may have moved: place them back for the runtime
+                // they ran under, which a seat that cannot move survives.
+                let spawner = match crate::seat_runtime::place(
+                    &self.config.process,
+                    &seat_nos,
+                    from,
+                    &self.config.process_spawner,
+                    self.fedimintd_features.subscribe(),
+                )
+                .await
+                {
+                    Ok(spawner) => spawner,
+                    Err(back) => {
+                        tracing::warn!(
+                            error = format_args!("{back:#}"),
+                            "could not place the seats back for their runtime"
+                        );
+                        placed.spawner.clone()
+                    }
+                };
+                placed.spawner = spawner.clone();
+                self.seat_spawner.send_replace(Some(spawner));
+                return Err(error);
+            }
+        };
+        placed.runtime = to;
+        placed.spawner = spawner.clone();
+        self.seat_spawner.send_replace(Some(spawner));
+        tracing::info!(
+            safe_to_share = true,
+            ?from,
+            ?to,
+            "switched the seat runtime"
+        );
+        Ok(Switched::Done)
+    }
+
     /// Stop every supervised child. Used by the daemon before process exit and
     /// by embedders before dropping the runtime; `Drop` remains best-effort.
     pub async fn shutdown(&self) {
+        // No switch starts children again after this.
+        self.placed.lock().await.closed = true;
         self.transfers.shutdown().await;
         self.completion_hooks.shutdown().await;
         self.claims.shutdown().await;
@@ -1276,7 +1379,7 @@ impl Fleet {
                 backup: self.backup.clone(),
                 completion_hooks: self.completion_hooks.wake_handle(),
                 transfer_wake: self.transfers.wake_handle(),
-                process_spawner: self.config.process_spawner.clone(),
+                process_spawner: self.seat_spawner.subscribe(),
                 fedimintd_features: self.fedimintd_features.subscribe(),
             },
         );

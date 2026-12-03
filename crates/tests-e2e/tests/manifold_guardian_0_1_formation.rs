@@ -323,6 +323,34 @@ async fn manifold_guardian_0_1_forms_with_single_process_seats_under_defe() {
         .expect("single-process seat E2E failed");
 }
 
+/// Publish the feature policy naming `seat_runtime`, replacing the last one.
+async fn publish_seat_runtime(
+    relay_url: &str,
+    keys: &NostrKeys,
+    seat_runtime: &str,
+) -> anyhow::Result<()> {
+    NostrRelayClient::connect(relay_url, keys.clone(), Duration::from_secs(10))
+        .await
+        .map_err(|err| anyhow::anyhow!("connect setup-payment publisher to relay: {err}"))?
+        .publish_event(
+            EventBuilder::new(
+                Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
+                serde_json::json!({
+                    "version": 1,
+                    "fman_version": "0.1.0",
+                    "federations": [],
+                    "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
+                    "seat_runtime": seat_runtime,
+                })
+                .to_string(),
+            )
+            .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("publish setup-payment feature policy: {err}"))?;
+    Ok(())
+}
+
 async fn run_single_process_formation() -> anyhow::Result<()> {
     let manifold_guardian_bin = locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")?;
     let fa_cli_bin = locate_binary(FA_CLI_BIN_ENV, "fa-cli")?;
@@ -354,32 +382,7 @@ async fn run_single_process_formation() -> anyhow::Result<()> {
     let setup_payment_keys =
         NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
     let setup_payment_publisher = setup_payment_keys.public_key().to_string();
-    // Published before the MGs start: an MG reads the runtime once, when its
-    // fleet opens.
-    NostrRelayClient::connect(
-        &nostr_relay.url,
-        setup_payment_keys,
-        Duration::from_secs(10),
-    )
-    .await
-    .map_err(|err| anyhow::anyhow!("connect setup-payment publisher to relay: {err}"))?
-    .publish_event(
-        EventBuilder::new(
-            Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
-            serde_json::json!({
-                "version": 1,
-                "fman_version": "0.1.0",
-                "federations": [],
-                "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
-                "seat_runtime": "single_process",
-            })
-            .to_string(),
-        )
-        .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
-    )
-    .await
-    .map_err(|err| anyhow::anyhow!("publish setup-payment feature policy: {err}"))?;
-
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "per_process").await?;
     let temp = mg_e2e_temp_dir()?;
     eprintln!("single-process seat E2E data dir: {}", temp.display());
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
@@ -434,36 +437,16 @@ async fn run_single_process_formation() -> anyhow::Result<()> {
         .await?;
     wait_for_seat_bindings_consensus(&fedimint_cli, GUARDIAN_COUNT).await?;
 
-    // A fresh MG has no retained policy when its fleet opens, so it formed
-    // with a process per seat. Restarted, it reads the retained runtime and
-    // moves its formed seat into a seats host.
-    shutdown_daemons(daemons).await?;
-    let nostr = NostrEnv {
-        relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
-        setup_payment_publisher: &setup_payment_publisher,
-    };
-    let mut daemons = Vec::with_capacity(GUARDIAN_COUNT);
-    for index in 0..GUARDIAN_COUNT {
-        let mut daemon = spawn_manifold_guardian(
-            &manifold_guardian_bin,
-            &temp.join(format!("mg-{index}")),
-            &bitcoind.rpc_url,
-            &bitcoind.rpc_username,
-            &bitcoind.rpc_password,
-            port_base + u16::try_from(index)? * MG_PORT_STRIDE,
-            Some(&iroh_overrides),
-            Some(nostr),
-            None,
-        )?;
-        read_locator(&mut daemon, index).await?;
-        daemons.push(daemon);
-    }
+    // Published once the federation formed: each MG switches its formed
+    // seat into a seats host without restarting.
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "single_process").await?;
+
     // Every MG runs its seat in a seats host, never as its own fedimintd.
     let mut hosts = Vec::with_capacity(daemons.len());
     for daemon in &daemons {
         let pid = daemon.id().context("Manifold Guardian is running")?;
-        let host = tokio::time::timeout(Duration::from_secs(60), async {
+        // A policy poll (15 seconds in local E2E), then the switch.
+        let host = tokio::time::timeout(Duration::from_secs(90), async {
             loop {
                 if let Ok(host) = find_direct_child_named(pid, "mg-seats-host") {
                     return host;
@@ -599,29 +582,7 @@ async fn run_seat_runtime_measurement() -> anyhow::Result<()> {
     let setup_payment_keys =
         NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
     let setup_payment_publisher = setup_payment_keys.public_key().to_string();
-    NostrRelayClient::connect(
-        &nostr_relay.url,
-        setup_payment_keys,
-        Duration::from_secs(10),
-    )
-    .await
-    .map_err(|err| anyhow::anyhow!("connect publisher: {err}"))?
-    .publish_event(
-        EventBuilder::new(
-            Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
-            serde_json::json!({
-                "version": 1,
-                "fman_version": "0.1.0",
-                "federations": [],
-                "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
-                "seat_runtime": "single_process",
-            })
-            .to_string(),
-        )
-        .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
-    )
-    .await
-    .map_err(|err| anyhow::anyhow!("publish policy: {err}"))?;
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "per_process").await?;
 
     let temp = mg_e2e_temp_dir()?;
     eprintln!("measurement data dir: {}", temp.display());
@@ -683,24 +644,9 @@ async fn run_seat_runtime_measurement() -> anyhow::Result<()> {
 
     measure_seat_processes(&daemons, "per_process", settle, &out).await?;
 
-    // Restarted, each MG reads the retained `single_process` runtime.
-    shutdown_daemons(daemons).await?;
-    let mut daemons = Vec::with_capacity(MEASURE_MGS);
-    for index in 0..MEASURE_MGS {
-        let mut daemon = spawn_manifold_guardian(
-            &manifold_guardian_bin,
-            &temp.join(format!("mg-{index}")),
-            &bitcoind.rpc_url,
-            &bitcoind.rpc_username,
-            &bitcoind.rpc_password,
-            port_base + u16::try_from(index)? * MG_PORT_STRIDE,
-            Some(&iroh_overrides),
-            Some(nostr),
-            None,
-        )?;
-        read_locator(&mut daemon, index).await?;
-        daemons.push(daemon);
-    }
+    // Each MG switches its seats into a seats host without restarting; the
+    // settle time covers the policy poll and the switch.
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "single_process").await?;
     measure_seat_processes(&daemons, "single_process", settle, &out).await?;
     shutdown_daemons(daemons).await?;
     defe.release(bitcoind_lease.handle_id).await?;

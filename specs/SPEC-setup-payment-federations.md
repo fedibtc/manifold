@@ -321,10 +321,13 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   process with its database in a partition of the MG's one shared RocksDB
   ([ARCH-manifold-guardian-storage](../crates/mg/specs/ARCH-manifold-guardian-storage.md)).
   Under the other two runtimes, an MG moves every seat back to its own
-  database at startup, so publishing one of them is the rollback; MG
-  0.1.22 and earlier cannot start a seat still in the shared store. An MG
-  reads it once when it starts, before any seat runs, so a
-  change reaches an MG at its next restart. Optional: absent means
+  database, so publishing one of them is the rollback; MG 0.1.22 and
+  earlier cannot start a seat still in the shared store. An MG switches
+  when it admits a policy that changes the runtime, without restarting
+  itself: it stops every seat's guardian, moves the seats' databases, and
+  starts the guardians again under the new runtime. It waits, retrying
+  every minute, while a seat's DKG runs or a transfer moves a seat.
+  Optional: absent means
   `per_process`. A value an MG does not know also means `per_process`, so a
   later runtime never makes an older MG refuse the policy; MGs before the
   setting and FAs ignore it;
