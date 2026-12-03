@@ -792,6 +792,22 @@ async fn only_the_endpoint_a_phone_linked_from_may_use_the_recovery_verbs() {
     publish.send_replace(Some(flagged(true)));
     assert_eq!(recovery_answers(&phone).await, AUTHORIZED);
 
+    // A hook the gateway rejects for good ends the link's recovery authority
+    // with it: a phone that switched guardians had that hook revoked.
+    h.fleet
+        .set_seat_readiness(readiness(&["relay"]))
+        .await
+        .unwrap();
+    h.invoker.answer(CallbackAttemptOutcome::Terminal(
+        CompletionCallbackReason::HookExpiredOrRevoked,
+    ));
+    let mut backoff = None;
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    let ended = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert!(matches!(ended.delivery, GuardianLinkDelivery::Terminal(_)));
+    assert_eq!(ended.device_endpoint_id, None);
+    assert_eq!(recovery_answers(&phone).await, NOT_LINKED);
+
     // Linking another phone replaces the device key with its endpoint.
     let invite = h.fleet.create_guardian_link_offer().unwrap();
     other

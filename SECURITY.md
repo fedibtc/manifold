@@ -1067,9 +1067,15 @@ decryption share of every seat this MG runs whose federation has `fedi-social`.
 That is one guardian's share per federation, the same authority a guardian
 password typed into the app's guardian mode gives, but the MG calls the
 seat's `fedimintd` with the seat's own API password, which never leaves the
-host. The device key is that endpoint's secret key, kept in the app's local
-database with the link; whoever copies it acts as the linked phone until the
-host revokes the link or links another phone. Only the one-time dashboard
+host. The device key is that endpoint's secret key, generated at random for
+each link and kept in the app's local database with the link; whoever copies
+it acts as the linked phone until the link ends. The link ends when the host
+revokes it, links another phone, or the push gateway rejects the link's hook
+for good: the MG then clears the device key with the hook. When the phone
+switches to another MG, it deletes the old link's key as soon as the new link
+commits and revokes the old hook at the gateway. The old MG holds the stale
+endpoint until its next delivery attempt finds that hook gone, but no phone
+holds its key any more. Only the one-time dashboard
 secret, which the dashboard's authentication protects, links a phone. A link
 made before this authority existed has no device key and grants nothing.
 

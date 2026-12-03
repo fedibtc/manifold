@@ -36,8 +36,9 @@ calls.
 - **Device key.** Iroh authenticates the phone's endpoint too: `link_device`
   stores the endpoint id the call came over as the link's device key, and
   every later call is admitted only over a connection from that endpoint, else
-  `NotLinked`. The app dials from an endpoint whose secret key it keeps with
-  the link. The request itself names no key, so an app that predates device
+  `NotLinked`. The app dials from an endpoint whose secret key it generates
+  at random for that link and keeps with it, so linking another MG discards
+  the old key. The request itself names no key, so an app that predates device
   keys links unchanged but cannot use the later calls, and a link stored
   before this release has no device key: that phone links again. One device
   is linked at a time: `link_device` replaces the previous device and its key.
@@ -99,7 +100,8 @@ calls.
 - **Delivery states.** A transient failure is retried with the completion
   callback backoff. A definitive rejection (hook not found, expired or
   revoked, policy rejected) parks the link as `terminal` with the reason and
-  clears the hook; the dashboard shows that the phone must be linked again,
+  clears the hook and the device key, so a terminal link admits no later
+  call; the dashboard shows that the phone must be linked again,
   and the daemon sends nothing until it is. Max-uses and rate limiting are
   transient: the next tick after the window sends again. A send the gateway
   holds because the phone is inactive (`503 hook_target_inactive`: the provider
@@ -125,7 +127,10 @@ calls.
 - **Unlink.** Only the host ends the link, with `RevokeGuardianLink` on the
   dashboard; the daemon then holds no device and no hook. The app has no
   unlink of its own; when it links to another MG it revokes its previous
-  hook at the gateway.
+  hook at the gateway and deletes the previous link's device key as soon as
+  the new link commits. The previous MG learns of the switch only at its next
+  invocation of the revoked hook, which parks the link as `terminal`; until
+  then it still lists the old endpoint, which no phone holds a key for.
 
 ## Enabling mobile notifications
 

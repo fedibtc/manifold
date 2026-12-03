@@ -23,7 +23,8 @@ pub enum GuardianLinkDelivery {
     Terminal(CompletionCallbackReason),
 }
 
-/// The durable link. `callback` is `None` once delivery is terminal.
+/// The durable link. `callback` and `device_endpoint_id` are `None` once
+/// delivery is terminal.
 #[derive(Clone)]
 pub struct GuardianLinkRecord {
     pub device_label: String,
@@ -108,6 +109,9 @@ impl TryFrom<GuardianLinkRow> for GuardianLinkRecord {
         };
         if !matches!(delivery, GuardianLinkDelivery::Terminal(_)) && callback.is_none() {
             return Err(corrupt("live delivery without a callback"));
+        }
+        if matches!(delivery, GuardianLinkDelivery::Terminal(_)) && device_endpoint_id.is_some() {
+            return Err(corrupt("terminal delivery with a device key"));
         }
         Ok(Self {
             device_label: row.device_label,
@@ -230,16 +234,17 @@ impl Db {
     }
 
     /// The gateway rejected the link's hook for good: clear the bearer and
-    /// keep the reason for the operator. Guarded on the link, so a rejection
-    /// of a replaced phone's hook leaves the new link alone.
+    /// the device key, so the link authorizes nothing more, and keep the
+    /// reason for the operator. Guarded on the link, so a rejection of a
+    /// replaced phone's hook leaves the new link alone.
     pub async fn record_guardian_link_terminal(
         &self,
         linked_at_ms: i64,
         reason: CompletionCallbackReason,
     ) -> Result<bool, DbError> {
         let result = sqlx::query(
-            "UPDATE guardian_link SET callback = NULL, delivery = 'terminal', \
-             delivery_reason = ? WHERE id = ? AND linked_at_ms = ? \
+            "UPDATE guardian_link SET callback = NULL, device_endpoint_id = NULL, \
+             delivery = 'terminal', delivery_reason = ? WHERE id = ? AND linked_at_ms = ? \
              AND delivery IN ('active', 'inactive')",
         )
         .bind(reason.as_str())
