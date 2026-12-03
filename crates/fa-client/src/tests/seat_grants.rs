@@ -2,7 +2,7 @@
 //! re-quoting on `OfferChanged`, and errors grouped by what the FA can do.
 
 use super::*;
-use crate::{NewCodeReason, SeatGrantError, SeatGrantFailure};
+use crate::{GuardianSource, NewCodeReason, SeatGrantError, SeatGrantFailure};
 
 fn grant_nonce(index: usize, serial: u8) -> SeatGrantNonce {
     SeatGrantNonce::from_bytes(
@@ -111,6 +111,65 @@ async fn a_federation_forms_from_seat_grants_without_payment_or_requoting() {
             .collect::<Vec<_>>(),
         (0..size).map(test_mg_id).collect::<Vec<_>>()
     );
+}
+
+/// The federation stays code-based after it forms and through its backup,
+/// so a consumer can tell it apart without keeping its own copy.
+#[tokio::test]
+async fn a_code_based_federation_says_so_while_forming_once_formed_and_after_restore() {
+    let mg_state = Arc::new(MgState::default());
+    mg_state
+        .failed_create_indices
+        .lock()
+        .expect("test lock")
+        .insert(2);
+    let (_, _, client) = priced_mgs_client(mg_state.clone(), MgConfig::paid()).await;
+    let codes = seat_grant_codes(usize::from(MIN_FEDERATION_SIZE));
+    client
+        .create_from_seat_grants(None, fedimintd_version_range(), &codes, options())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        formation(&client.status()).guardian_source,
+        GuardianSource::SeatGrants
+    );
+
+    mg_state
+        .failed_create_indices
+        .lock()
+        .expect("test lock")
+        .clear();
+    client
+        .resume_with_options(long_request_options())
+        .await
+        .unwrap();
+    assert_eq!(
+        formed(&client.status()).guardian_source,
+        GuardianSource::SeatGrants
+    );
+
+    let backup = client.inner.store.backup_payload().await.unwrap().payload;
+    assert_eq!(
+        serde_json::to_value(&backup).unwrap()["guardian_source"],
+        "seat_grants"
+    );
+    let keys = crate::backup::FaBackupKeys::derive(&client.inner.ports.identity.scoped_root());
+    let opened = keys.open(&keys.seal(&backup).unwrap()).unwrap();
+    let (payments, _) = TestPayments::new();
+    let restored = open_client(
+        MemDatabase::new().into_database(),
+        payments,
+        Arc::new(MgState::default()),
+        MgConfig::given_away(),
+    )
+    .await;
+    let status = restored
+        .inner
+        .store
+        .restore_backup_payload(TestIdentity::fa_id(), opened)
+        .await
+        .unwrap();
+    assert_eq!(formed(&status).guardian_source, GuardianSource::SeatGrants);
 }
 
 /// Each code gets its own verdict, grouped by what the FA can do, and the

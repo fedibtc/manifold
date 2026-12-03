@@ -712,6 +712,26 @@ impl SeatProgress {
     }
 }
 
+/// Where a federation's guardians came from. A federation never mixes the
+/// two ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianSource {
+    /// Every seat came from a verified selection. Also every federation from
+    /// before guardian codes, so it is the default of a stored payload that
+    /// does not name its source.
+    #[default]
+    VerifiedSelection,
+    /// Every seat came from an operator's guardian code (a SeatGrant).
+    SeatGrants,
+}
+
+impl GuardianSource {
+    pub(crate) fn is_verified_selection(&self) -> bool {
+        *self == Self::VerifiedSelection
+    }
+}
+
 /// Latest aggregate formation snapshot.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct FormationSnapshot {
@@ -719,6 +739,8 @@ pub struct FormationSnapshot {
     pub formation_id: FormationId,
     /// Resolved durable intent.
     pub intent: ResolvedFormationIntent,
+    /// Where the seats came from, as the seat rows record it.
+    pub guardian_source: GuardianSource,
     /// Current aggregate phase.
     pub phase: FormationPhase,
     /// Per-MG progress.
@@ -781,6 +803,9 @@ pub struct FormedFederationSnapshot {
     pub backup_eligible: bool,
     /// Whether this device formed the federation or restored it.
     pub origin: FormedOrigin,
+    /// Where the guardians came from, recorded when the federation formed
+    /// and carried in its backup.
+    pub guardian_source: GuardianSource,
 }
 
 /// Where this device got a formed federation.
