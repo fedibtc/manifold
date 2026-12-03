@@ -315,14 +315,15 @@ iroh-relay = { git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-f
 # (fedibtc/iroh `roboman/relay-actor-bounded-waits-1.4.1`). Without it, a relay
 # that goes silent while an idle relay connection closes wedges the relay
 # actor: the endpoint never reaches a relay again until restart.
-# n0-computer/iroh#4476 tracks the upstream bug. On top, the datagram and QUIC
-# address discovery counters the Fedimint fork exports
-# (fedibtc/iroh `roboman/iroh-traffic-counters-1.4.1`). `iroh` uses the other crates
-# by path, so all four come from this checkout.
-iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "8d74c2edcb1cbd9530d191fead702c9e3844a452", package = "iroh" }
-iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "8d74c2edcb1cbd9530d191fead702c9e3844a452", package = "iroh-base" }
-iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "8d74c2edcb1cbd9530d191fead702c9e3844a452", package = "iroh-dns" }
-iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "8d74c2edcb1cbd9530d191fead702c9e3844a452", package = "iroh-relay" }
+# n0-computer/iroh#4476 tracks the upstream bug. On top, a net report every
+# 270-300 s instead of 30 s, and the datagram and QUIC address discovery
+# counters the Fedimint fork exports (fedibtc/iroh
+# `roboman/iroh-1.4.1-counters-net-report`). `iroh` uses the other crates by
+# path, so all four come from this checkout.
+iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "8f088a642364694b9464dea99d6c5889eace4fc1", package = "iroh" }
+iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "8f088a642364694b9464dea99d6c5889eace4fc1", package = "iroh-base" }
+iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "8f088a642364694b9464dea99d6c5889eace4fc1", package = "iroh-dns" }
+iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "8f088a642364694b9464dea99d6c5889eace4fc1", package = "iroh-relay" }
 
 # Route the pinned stability-pool modules to the Nix-provided `.nix-deps/stability-pool` source.
 [patch."https://github.com/fedibtc/stability-pool"]
