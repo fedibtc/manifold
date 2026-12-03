@@ -358,6 +358,13 @@ A grant seat's admission is persisted as a `seat_grant` row holding the
 signed grant, beside the existing `peer_badge` row. The schema version is
 unchanged; a release without this row cannot load a code-based formation.
 
+Consumers tell a code-based federation apart by its `GuardianSource`
+(`VerifiedSelection` or `SeatGrants`), for example to choose fee wording or
+to offer only a custom gateway. A formation snapshot derives it from its seat
+rows. The Formed transition records it once in the formed record's backup
+payload, so a restored federation keeps it
+([SPEC-fa-backup-payload](./SPEC-fa-backup-payload.md)).
+
 ## Consumer boundary
 
 Consumers supply capabilities; they can never supply authenticated protocol
