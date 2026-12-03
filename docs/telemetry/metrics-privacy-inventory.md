@@ -9,8 +9,8 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`22e3e131cb3ccfb8a9690efcd8ea5b69a00fb65f` (tag `v0.13.1-fedi4`). The machine-checked
-[`fedimint-metrics-v0.13.1-fedi4.tsv`](./fedimint-metrics-v0.13.1-fedi4.tsv)
+`d3d41a3716b558143a363a9c254f7b4349cd4507` (tag `v0.13.1-fedi5`). The machine-checked
+[`fedimint-metrics-v0.13.1-fedi5.tsv`](./fedimint-metrics-v0.13.1-fedi5.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or
 that source registration set drifts. Compared with fedi13, the fedi15 source
@@ -47,7 +47,8 @@ frames from a peer concurrently, behind a runtime kill switch; it registers no m
 0.13.1-fedi3 registers `iroh_endpoint_bytes_total`: the UDP payload bytes each guardian
 Iroh endpoint (`p2p`, `api`, `api_v0`) moved on its relay and on direct IPv4 and IPv6
 paths, read from Iroh's own endpoint counters, and makes client-only Iroh endpoints
-refuse incoming connections. 0.13.1-fedi4 moves that collector into
+refuse incoming connections. 0.13.1-fedi4 makes guardian Iroh endpoints prefer the
+post-quantum hybrid key exchange; it registers no metrics. 0.13.1-fedi5 moves that collector into
 `fedimint-connectors`, adds the endpoints of an API client in the same process
 (`client`, `client_v0`), and registers `iroh_endpoint_datagrams_total` (UDP
 datagrams per endpoint, path and direction), `iroh_endpoint_qad_bytes_total`
@@ -69,7 +70,7 @@ register no Prometheus metric families of their own. "Including SPv2" and
 Cargo-selected `fedibtc/stability-pool` and `fedixyz/fedi` server sources, not
 that they can be omitted from future review.
 
-The bundled Fedimint release label is `0.13.1-fedi4`, while `fedimintd` emits its
+The bundled Fedimint release label is `0.13.1-fedi5`, while `fedimintd` emits its
 Cargo package version `0.13.1` in `app_start_ts{version=...}`. That
 reviewed baseline selects the current safe shapes; it is not a collector
 target-version requirement. The collector accepts bounded release metadata from
