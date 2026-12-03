@@ -9,17 +9,24 @@
 //! as at a daemon restart.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fedi_decentralized_domain::{AdmittedFeaturePolicy, SeatRuntime};
+use fedi_decentralized_domain::{
+    AdmittedFeaturePolicy, RolloutFeature, SEAT_RUNTIME_ROLLOUT, SeatRuntime,
+};
 use tokio::sync::watch;
 
 use crate::facts::SeatNo;
 use crate::fedimintd_features::Features;
 use crate::fleet::Fleet;
+use crate::rollout::RolloutSeed;
 use crate::seat_process::{SeatProcessConfig, SeatProcessSpawner};
 use crate::seat_store::{SeatPlacement, SeatStore};
 use crate::seats_host::{HostLaunch, SeatsHost};
+
+#[cfg(test)]
+#[path = "../tests/seat_runtime.rs"]
+mod tests;
 
 /// How long the switcher waits before trying a switch a seat refused again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -32,19 +39,48 @@ pub(crate) struct Placed {
     pub(crate) closed: bool,
 }
 
-/// The runtime `policy` asks of this MG; per process before a policy.
-/// Only the bundled binary can host seats: a test spawner runs every seat
-/// per process.
-pub(crate) fn wanted(
+/// How often the switcher evaluates a `seat_runtime` rollout schedule
+/// between publications.
+const ROLLOUT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The runtime `policy` asks of this MG at Unix time `now_secs`: its
+/// `seat_runtime`, unless a `seat_runtime` rollout schedule leaves this MG
+/// out, which then runs per process; per process before a policy.
+pub fn wanted(
+    policy: Option<&AdmittedFeaturePolicy>,
+    seed: &RolloutSeed,
+    now_secs: u64,
+) -> SeatRuntime {
+    let Some(policy) = policy else {
+        return SeatRuntime::PerProcess;
+    };
+    let feature = seat_runtime_rollout();
+    match policy.rollout().get(&feature) {
+        Some(schedule) if !schedule.includes(seed.draw(&feature), now_secs) => {
+            SeatRuntime::PerProcess
+        }
+        _ => policy.seat_runtime(),
+    }
+}
+
+fn seat_runtime_rollout() -> RolloutFeature {
+    RolloutFeature::new(SEAT_RUNTIME_ROLLOUT).expect("a valid feature name")
+}
+
+/// [`wanted`] for this daemon now. Only the bundled binary can host seats:
+/// a test spawner runs every seat per process.
+pub(crate) fn wanted_now(
     base: &SeatProcessSpawner,
     policy: Option<&AdmittedFeaturePolicy>,
+    seed: &RolloutSeed,
 ) -> SeatRuntime {
     if !matches!(base, SeatProcessSpawner::Bundled) {
         return SeatRuntime::PerProcess;
     }
-    policy
-        .map(AdmittedFeaturePolicy::seat_runtime)
-        .unwrap_or_default()
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    wanted(policy, seed, now_secs)
 }
 
 /// Move every stopped seat's store where `runtime` runs it, and return the
@@ -79,9 +115,10 @@ pub(crate) async fn place(
     )))
 }
 
-/// Follow the feature policy's `seat_runtime` and switch the fleet's seats
-/// to it, until the daemon shuts down. A switch that a seat refuses (its DKG
-/// runs, or a transfer moves it) is tried again after [`RETRY_AFTER`].
+/// Follow the feature policy's `seat_runtime` and its rollout schedule, and
+/// switch the fleet's seats to the runtime they ask of this MG, until the
+/// daemon shuts down. A switch that a seat refuses (its DKG runs, or a
+/// transfer moves it) is tried again after [`RETRY_AFTER`].
 pub fn spawn_switcher(
     fleet: Arc<Fleet>,
     mut policy: watch::Receiver<Option<AdmittedFeaturePolicy>>,
@@ -89,7 +126,14 @@ pub fn spawn_switcher(
     tokio::spawn(async move {
         let mut policy_open = true;
         loop {
-            let to = wanted(fleet.base_spawner(), policy.borrow_and_update().as_ref());
+            let (to, scheduled) = {
+                let current = policy.borrow_and_update();
+                let scheduled = current
+                    .as_ref()
+                    .is_some_and(|policy| policy.rollout().get(&seat_runtime_rollout()).is_some());
+                let to = wanted_now(fleet.base_spawner(), current.as_ref(), fleet.rollout_seed());
+                (to, scheduled)
+            };
             let retry = match fleet.switch_seat_runtime(to).await {
                 Ok(Switched::Done | Switched::Already) => false,
                 Ok(Switched::Closed) => return,
@@ -103,10 +147,16 @@ pub fn spawn_switcher(
                     true
                 }
             };
+            // A schedule moves with time, not only with publications.
+            let wake = if retry {
+                Some(RETRY_AFTER)
+            } else {
+                scheduled.then_some(ROLLOUT_INTERVAL)
+            };
             tokio::select! {
                 changed = policy.changed(), if policy_open => policy_open = changed.is_ok(),
-                () = tokio::time::sleep(RETRY_AFTER), if retry => {}
-                () = std::future::pending(), if !policy_open && !retry => {}
+                () = tokio::time::sleep(wake.unwrap_or_default()), if wake.is_some() => {}
+                () = std::future::pending(), if !policy_open && wake.is_none() => {}
             }
         }
     })

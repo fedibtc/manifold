@@ -412,6 +412,8 @@ pub struct Fleet {
     /// How seat children start; `None` while [`Self::switch_seat_runtime`]
     /// has them stopped. Every seat loop watches it.
     seat_spawner: tokio::sync::watch::Sender<Option<SeatProcessSpawner>>,
+    /// This MG's private draw source for staged rollouts.
+    rollout_seed: crate::rollout::RolloutSeed,
     /// The seat runtime in force, held for the whole of a switch.
     placed: tokio::sync::Mutex<crate::seat_runtime::Placed>,
     /// The admitted feature policy, bound once by the daemon when its Nostr
@@ -569,9 +571,11 @@ impl Fleet {
         let seat_records = db.list_seats().await?;
         // Placed with every seat stopped, before the first one starts; a later
         // change switches them live (`crate::seat_runtime`).
-        let seat_runtime = crate::seat_runtime::wanted(
+        let rollout_seed = crate::rollout::RolloutSeed::load(&db).await?;
+        let seat_runtime = crate::seat_runtime::wanted_now(
             &config.process_spawner,
             config.fedimintd_features_policy.borrow().as_ref(),
+            &rollout_seed,
         );
         let seat_nos: Vec<_> = seat_records
             .iter()
@@ -654,6 +658,7 @@ impl Fleet {
             guardian_link: Default::default(),
             fedimintd_features,
             seat_spawner,
+            rollout_seed,
             placed: tokio::sync::Mutex::new(crate::seat_runtime::Placed {
                 runtime: seat_runtime,
                 spawner,
@@ -858,6 +863,11 @@ impl Fleet {
 
     pub(crate) fn iroh_endpoint_id(&self) -> Option<String> {
         self.iroh_endpoint_id.get().cloned()
+    }
+
+    /// This MG's private draw source for staged rollouts.
+    pub(crate) fn rollout_seed(&self) -> &crate::rollout::RolloutSeed {
+        &self.rollout_seed
     }
 
     /// The spawner the daemon was configured with, before any seats host.
