@@ -35,8 +35,9 @@ done
 
 cargo build --locked -p defe -p fa-cli -p mg-cli
 cargo build --locked -p devmon --bin manifold-test-issuer
-bin_dir="${CARGO_TARGET_DIR:-target}/debug"
-bin_dir=$(realpath "$bin_dir")
+# Ask Cargo where it built: the dev shell sets CARGO_BUILD_TARGET_DIR, which
+# CARGO_TARGET_DIR overrides, and either can be unset.
+bin_dir="$(cargo metadata --locked --format-version 1 --no-deps | jq --exit-status --raw-output '.target_directory')/debug"
 ln -s "$bin_dir/manifold-test-issuer" "$artifacts/manifold-test-issuer"
 export MG_E2E=1
 # The old executable predates the FMAN_* to MG_* rename of the E2E switches.
