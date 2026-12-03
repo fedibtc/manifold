@@ -8,13 +8,15 @@
 //!
 //! Each seat runs `fedimint_server::run_driven` in its own task group, with
 //! its own database, endpoints and metrics port, exactly as a separate
-//! `fedimintd` would. A seat that ends is reported once its task group has
-//! joined, so its database and ports are free when the daemon restarts it.
-//! A seat whose tasks do not join is wedged: the host exits, ending every
-//! seat, and the daemon starts a new host.
+//! `fedimintd` would. Each start of a seat is a [`SeatRun`]: the host keeps
+//! the run until its task group has joined, then reports it ended once, so
+//! its database and ports are free when the daemon restarts the seat. A run
+//! whose tasks do not join is wedged: the host exits, ending every seat, and
+//! the daemon starts a new host.
 //!
 //! What a separate `fedimintd` does once per process, the host does once:
-//! logging, the TLS crypto provider, and start-time feature switches.
+//! logging and the TLS crypto provider. The switches a `fedimintd` reads
+//! only at start, the host applies at each seat start.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -36,7 +38,7 @@ use fedimint_server::{ConnectionLimits, ConsensusStop, IrohNextApiSettings, Shut
 use fedimint_server_core::ServerModuleInitRegistryExt as _;
 use fedimint_server_core::bitcoin_rpc::DynServerBitcoinRpc;
 use mg_core::seats_host::{
-    FromHost, HostBitcoin, HostLaunch, SeatDatabase, SeatLaunch, SeatOutcome, ToHost,
+    FromHost, HostBitcoin, HostLaunch, SeatDatabase, SeatLaunch, SeatOutcome, SeatRun, ToHost,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{mpsc, oneshot};
@@ -84,43 +86,66 @@ pub async fn run(modules: ServerModuleInitRegistry, code_version_hash: &str) -> 
             }
         }
     });
-
-    let mut seats: HashMap<u32, HostedSeat> = HashMap::new();
-    loop {
-        let frame = match read_frame::<_, ToHost>(&mut read).await {
-            Ok(frame) => frame,
-            Err(error) => {
-                info!(%error, "daemon closed the seats host control channel");
-                break;
-            }
-        };
-        // A seat that ended since the last frame no longer has a route.
-        seats.retain(|_, seat| !seat.control.is_closed());
-        match frame {
-            ToHost::Start(launch) => {
-                let seat_no = launch.seat_no;
-                let seat = host.start(launch, to_daemon.clone());
-                seats.insert(seat_no, seat);
-            }
-            ToHost::Stop { seat_no } => {
-                if let Some(seat) = seats.remove(&seat_no) {
-                    let _ = seat.stop.send(());
-                } else {
-                    let _ = to_daemon.send(FromHost::Exited {
-                        seat_no,
-                        outcome: SeatOutcome::Stopped,
-                    });
+    // A frame read is not cancel-safe, so frames arrive through a channel
+    // the loop below can wait on beside the seats' ends.
+    let (frames_tx, mut frames) = mpsc::unbounded_channel::<ToHost>();
+    let reader = tokio::spawn(async move {
+        loop {
+            match read_frame::<_, ToHost>(&mut read).await {
+                Ok(frame) => {
+                    if frames_tx.send(frame).is_err() {
+                        return;
+                    }
                 }
-            }
-            ToHost::Control { seat_no, bytes } => {
-                if let Some(seat) = seats.get(&seat_no) {
-                    let _ = seat.control.send(bytes);
+                Err(error) => {
+                    info!(%error, "daemon closed the seats host control channel");
+                    return;
                 }
             }
         }
+    });
+
+    // Every run from its start until it has ended and its tasks finished.
+    let (ended_tx, mut ended) = mpsc::unbounded_channel::<(SeatRun, SeatOutcome)>();
+    let mut runs: HashMap<SeatRun, HostedSeat> = HashMap::new();
+    loop {
+        tokio::select! {
+            frame = frames.recv() => match frame {
+                Some(ToHost::Start { run, features, launch }) => {
+                    apply_start_features(&features);
+                    let seat = host.start(run, launch, to_daemon.clone(), ended_tx.clone());
+                    runs.insert(run, seat);
+                }
+                Some(ToHost::Stop { run }) => {
+                    // A run no longer here has ended and was reported.
+                    if let Some(stop) = runs.get_mut(&run).and_then(|seat| seat.stop.take()) {
+                        let _ = stop.send(());
+                    }
+                }
+                Some(ToHost::Control { run, bytes }) => {
+                    if let Some(seat) = runs.get(&run) {
+                        let _ = seat.control.send(bytes);
+                    }
+                }
+                None => break,
+            },
+            Some((run, outcome)) = ended.recv() => {
+                runs.remove(&run);
+                let _ = to_daemon.send(FromHost::Exited { run, outcome });
+            }
+        }
     }
+    reader.abort();
     writer.abort();
     Ok(())
+}
+
+/// Apply the switches a run starts with that a guardian reads only when it
+/// builds its endpoints, as a separate `fedimintd` applies them from its
+/// environment. They are process-wide: the daemon sends runs in the order
+/// the switches changed, so the last start carries the newest value.
+fn apply_start_features(features: &Features) {
+    fedimint_core::net::iroh::set_legacy_timeouts(features.iroh_legacy_timeouts);
 }
 
 /// What every seat in the host shares.
@@ -132,15 +157,44 @@ struct Host {
     code_version_hash: String,
 }
 
-/// The host's handle on one running seat.
+/// The host's handle on one run of a seat.
 struct HostedSeat {
     /// Bytes from the daemon for the seat's control stream.
     control: mpsc::UnboundedSender<Vec<u8>>,
-    stop: oneshot::Sender<()>,
+    /// `None` once the daemon asked the run to stop.
+    stop: Option<oneshot::Sender<()>>,
+}
+
+/// How a stopped run's tasks finished.
+#[derive(Debug, Eq, PartialEq)]
+enum Joined {
+    /// Every task returned.
+    Clean,
+    /// Every task ended, some by panicking.
+    Panicked,
+    /// A task still runs after the bound.
+    Wedged,
+}
+
+/// Wait for every task of a stopped run, its subgroups' included, for at
+/// most `bound`. The fork's `join_all` deadline only logs a task it gave up
+/// on, so the bound is enforced around an unbounded join.
+async fn join_run(task_group: TaskGroup, bound: Duration) -> Joined {
+    match tokio::time::timeout(bound, task_group.join_all(None)).await {
+        Ok(Ok(())) => Joined::Clean,
+        Ok(Err(_)) => Joined::Panicked,
+        Err(_) => Joined::Wedged,
+    }
 }
 
 impl Host {
-    fn start(&self, launch: SeatLaunch, to_daemon: mpsc::UnboundedSender<FromHost>) -> HostedSeat {
+    fn start(
+        &self,
+        run: SeatRun,
+        launch: SeatLaunch,
+        to_daemon: mpsc::UnboundedSender<FromHost>,
+        ended: mpsc::UnboundedSender<(SeatRun, SeatOutcome)>,
+    ) -> HostedSeat {
         let seat_no = launch.seat_no;
         // The seat's tasks, and the tasks they spawn through its task group,
         // log under this span, so each line names its seat.
@@ -148,9 +202,7 @@ impl Host {
         let (seat_end, host_end) = tokio::io::duplex(CONTROL_CHUNK * 4);
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
-        tokio::spawn(
-            bridge(seat_no, host_end, control_rx, to_daemon.clone()).instrument(span.clone()),
-        );
+        tokio::spawn(bridge(run, host_end, control_rx, to_daemon).instrument(span.clone()));
 
         let task_group = TaskGroup::new_in_span(span.clone());
         let (done_tx, done_rx) = oneshot::channel();
@@ -159,7 +211,7 @@ impl Host {
             let _ = done_tx.send(guardian.await);
         });
         tokio::spawn(async move {
-            let outcome = tokio::select! {
+            let mut outcome = tokio::select! {
                 result = done_rx => match result {
                     Ok(Ok(ConsensusStop::ScheduledShutdown(ShutdownRequest::AfterCurrentSession))) => {
                         SeatOutcome::SessionBoundary
@@ -178,17 +230,25 @@ impl Host {
                 _ = stop_rx => SeatOutcome::Stopped,
             };
             task_group.shutdown();
-            if let Err(error) = task_group.join_all(Some(SEAT_JOIN_TIMEOUT)).await {
-                // Tasks that still run may hold the seat's database and
-                // ports, so the seat cannot restart here: end the host.
-                warn!(seat_no, %error, "a stopped seat's tasks did not finish; ending the seats host");
-                std::process::exit(1);
+            match join_run(task_group, SEAT_JOIN_TIMEOUT).await {
+                Joined::Clean => {}
+                Joined::Panicked => {
+                    warn!(seat_no, "a task of the stopped seat panicked");
+                    outcome = SeatOutcome::Failed;
+                }
+                Joined::Wedged => {
+                    // A task that still runs may hold the seat's database and
+                    // ports, so the seat cannot restart here: end the host,
+                    // and with it every seat, before reporting this one.
+                    warn!(seat_no, "a stopped seat's tasks did not finish; ending the seats host");
+                    std::process::exit(1);
+                }
             }
-            let _ = to_daemon.send(FromHost::Exited { seat_no, outcome });
+            let _ = ended.send((run, outcome));
         }.instrument(span));
         HostedSeat {
             control: control_tx,
-            stop: stop_tx,
+            stop: Some(stop_tx),
         }
     }
 
@@ -257,7 +317,7 @@ async fn open_database(database: SeatDatabase, data_dir: PathBuf) -> anyhow::Res
 
 /// Carry one seat's control stream between its duplex end and the daemon.
 async fn bridge(
-    seat_no: u32,
+    run: SeatRun,
     stream: tokio::io::DuplexStream,
     mut from_daemon: mpsc::UnboundedReceiver<Vec<u8>>,
     to_daemon: mpsc::UnboundedSender<FromHost>,
@@ -270,7 +330,7 @@ async fn bridge(
                 Ok(0) | Err(_) => return,
                 Ok(read) => {
                     let frame = FromHost::Control {
-                        seat_no,
+                        run,
                         bytes: buffer[..read].to_vec(),
                     };
                     if to_daemon.send(frame).is_err() {
@@ -341,3 +401,6 @@ fn settings(
         default_modules: modules.default_modules(),
     })
 }
+
+#[cfg(test)]
+mod tests;
