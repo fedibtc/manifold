@@ -275,8 +275,8 @@ impl<'a> CliOutput<'a> {
                 for candidate in &check.candidates {
                     writeln!(
                         self.stdout,
-                        "Seat {}: {:?}",
-                        candidate.seat_index, candidate.reasons
+                        "Seat {}: {:?}, advice {:?}",
+                        candidate.seat_index, candidate.reasons, candidate.advice
                     )?;
                 }
             }

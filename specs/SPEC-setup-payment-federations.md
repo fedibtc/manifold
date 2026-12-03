@@ -188,6 +188,16 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   which a guardian may qualify for replacement. Optional: absent means 86,400
   seconds (24 hours). FA replacement checks share this publication with the
   MG admission gate and reuse `min_uptime_percent.7d` and `.30d` for scores;
+- `replacement_advice`, an object of thresholds from which an FA advises
+  replacing a guardian it already flags rather than waiting for it:
+  `offline_secs`, a positive absence in seconds that advises replacing from
+  that long; and `7d` and `30d`, uptime scores in percent from 0 to 100 below
+  which replacing is advised, where 0 turns a window off. Optional as a whole
+  and per field: absent means 604,800 seconds (7 days), 60 and 80. It does not
+  change which guardians are flagged, and MGs ignore it. FAs that predate it
+  ignore it and give no advice. Consumers older than unknown field admission
+  reject a publication that sets it, so Fedi sets it only after those
+  consumers have upgraded;
 - `support_nostr_pubkey`, the Fedi support key MG operators chat with
   ([SPEC-mg-support-chat](../crates/mg/specs/SPEC-mg-support-chat.md)),
   as a Nostr public key. Optional: absent means the MG uses the key its
@@ -384,7 +394,9 @@ Admission performs all of these checks before the set influences policy:
     `max_seats_per_mg_v2` above 256, or a `max_pressure_percent` window
     outside 1 to 100, where 0 would close every MG and no share of time
     exceeds 100;
-13. reject a `min_uptime_percent` window above 100, which no MG can reach;
+13. reject a `min_uptime_percent` or `replacement_advice` window above 100,
+    which no MG can reach, and a zero `max_guardian_offline_secs` or
+    `replacement_advice.offline_secs`;
 14. reject a `min_mg_version` that is neither `null` nor a SemVer string, or
     that has higher SemVer precedence than `fman_version`, which no MG could
     run; and the same for `recommended_min_mg_version`.

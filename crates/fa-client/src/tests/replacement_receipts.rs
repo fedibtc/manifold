@@ -64,6 +64,8 @@ async fn a_receipt_starts_the_transfer_of_its_guardian_after_a_refresh() {
         seat_purchase::formed_paid_client().await;
     report_guardian_zero_down(&client).await;
     let check = client.check_replacement_candidates().await.unwrap();
+    // Disconnection says nothing about how long the guardian has been down.
+    assert_eq!(check.candidates[0].advice, ReplacementAdvice::Wait);
     let receipt = check.receipt(0).unwrap().clone();
     assert!(check.receipt(1).is_none());
     *client

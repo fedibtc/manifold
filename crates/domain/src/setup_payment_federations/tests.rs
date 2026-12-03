@@ -52,6 +52,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             mg_version: "0.1.0".parse().expect("valid MG version"),
             min_uptime_percent: None,
             max_guardian_offline_secs: None,
+            replacement_advice: None,
             support_nostr_pubkey: None,
             seat_memory_budget_mib: None,
             seat_cpu_iterations_per_sec: None,
@@ -255,6 +256,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 mg_version: "0.1.0".parse().unwrap(),
                 min_uptime_percent: None,
                 max_guardian_offline_secs: None,
+                replacement_advice: None,
                 support_nostr_pubkey: None,
                 seat_memory_budget_mib: None,
                 seat_cpu_iterations_per_sec: None,
@@ -1113,5 +1115,92 @@ fn guardian_absence_policy_rejects_invalid_durations() {
     for value in ["0", "-1", "1.5", "\"86400\"", "18446744073709551616"] {
         let raw = content_with_min_uptime(&format!(",\"max_guardian_offline_secs\":{value}"));
         assert!(AdmittedSetupPaymentFederations::parse(raw.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn replacement_advice_defaults_per_field_and_round_trips() {
+    let advice = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(content_with_min_uptime(field).as_bytes())
+            .map(|admitted| admitted.features().replacement_advice())
+    };
+    let default = ReplacementAdvice {
+        offline_secs: 604_800,
+        week: 60,
+        month: 80,
+    };
+    assert_eq!(advice(""), Ok(default));
+    assert_eq!(advice(r#","replacement_advice":{}"#), Ok(default));
+    // One field overrides only itself, the others keep their defaults, and
+    // an unknown field is ignored.
+    assert_eq!(
+        advice(r#","replacement_advice":{"7d":0,"14d":99}"#),
+        Ok(ReplacementAdvice { week: 0, ..default })
+    );
+    // The advice is independent of the replacement flag's thresholds.
+    assert_eq!(
+        advice(r#","max_guardian_offline_secs":60,"min_uptime_percent":{"7d":10,"30d":20}"#),
+        Ok(default)
+    );
+    let set = ReplacementAdvice {
+        offline_secs: 3_600,
+        week: 100,
+        month: 1,
+    };
+    let field = r#","replacement_advice":{"offline_secs":3600,"7d":100,"30d":1}"#;
+    assert_eq!(advice(field), Ok(set));
+    let raw = content_with_min_uptime(field);
+    let parsed: SetupPaymentFederationsContent = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed.legacy_features.replacement_advice, Some(set));
+    let encoded = serde_json::to_vec(&parsed).unwrap();
+    assert_eq!(
+        AdmittedSetupPaymentFederations::parse(&encoded)
+            .unwrap()
+            .features()
+            .replacement_advice(),
+        set
+    );
+    // Older readers that refuse unknown fields keep admitting a publication
+    // that does not set it.
+    let unset: SetupPaymentFederationsContent =
+        serde_json::from_str(&content_with_min_uptime("")).unwrap();
+    assert!(
+        !String::from_utf8(serde_json::to_vec(&unset).unwrap())
+            .unwrap()
+            .contains("replacement_advice")
+    );
+}
+
+#[test]
+fn replacement_advice_rejects_out_of_range_thresholds() {
+    let advice = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(
+            content_with_min_uptime(&format!(r#","replacement_advice":{{{field}}}"#)).as_bytes(),
+        )
+        .map(|admitted| admitted.features().replacement_advice())
+    };
+    assert_eq!(
+        advice(r#""offline_secs":0"#),
+        Err(SetupPaymentFederationsContentError::ZeroOfflineDuration)
+    );
+    for window in ["7d", "30d"] {
+        assert_eq!(
+            advice(&format!(r#""{window}":101"#)),
+            Err(SetupPaymentFederationsContentError::MinUptimeTooHigh),
+            "{window}"
+        );
+        assert!(advice(&format!(r#""{window}":100"#)).is_ok(), "{window}");
+    }
+    for malformed in [
+        r#""offline_secs":-1"#,
+        r#""offline_secs":"60""#,
+        r#""7d":256"#,
+        r#""30d":-1"#,
+    ] {
+        assert_eq!(
+            advice(malformed),
+            Err(SetupPaymentFederationsContentError::MalformedContent),
+            "{malformed}"
+        );
     }
 }

@@ -123,6 +123,13 @@ limit seats by CPU, set `"seat_cpu_iterations_per_sec": 40` (from 1 to
 rounded down. Omitted, there is no CPU limit, and nothing defaults it; set it
 from the telemetry.
 
+FAs flag a guardian for replacement once it has been offline for
+`max_guardian_offline_secs` or its 7- or 30-day uptime is below
+`min_uptime_percent`. They then advise replacing it, rather than waiting, from
+`"replacement_advice": {"offline_secs": 604800, "7d": 60, "30d": 80}`, the
+values used when it is omitted. Set only the fields to change; `7d` and `30d`
+are percents from 0 to 100, where 0 turns that window's advice off.
+
 To ask operators below a release to update without stopping their sales, set
 `"recommended_min_mg_version": "0.2.0"` (also no newer than `fman_version`).
 An MG below it sends its linked phone one notification. Omitted, nothing is

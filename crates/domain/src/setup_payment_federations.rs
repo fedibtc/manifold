@@ -243,6 +243,36 @@ impl Default for MinUptimePercent {
     }
 }
 
+/// When an FA advises replacing a guardian it already flags for replacement
+/// rather than waiting. The flag itself uses
+/// [`FeaturePolicy::max_guardian_offline_secs`] and [`MinUptimePercent`];
+/// these thresholds only split flagged guardians into replace and wait.
+///
+/// Optional on the wire as a whole and per field: an omitted field takes its
+/// [`Default`] value, so a publication can change one threshold alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct ReplacementAdvice {
+    /// Absence, in seconds, from which replacing is advised.
+    pub offline_secs: u64,
+    /// Seven-day uptime score, in percent, below which replacing is advised.
+    #[serde(rename = "7d")]
+    pub week: u8,
+    /// Thirty-day uptime score, in percent, below which replacing is advised.
+    #[serde(rename = "30d")]
+    pub month: u8,
+}
+
+impl Default for ReplacementAdvice {
+    fn default() -> Self {
+        Self {
+            offline_secs: 7 * 24 * 60 * 60,
+            week: 60,
+            month: 80,
+        }
+    }
+}
+
 /// SemVer release of the Manifold Guardian daemon.
 ///
 /// Parsing is the validity gate; the wire representation is a string.
@@ -361,6 +391,12 @@ pub struct FeaturePolicy {
     /// Omitted by older policies; those use [`DEFAULT_MAX_GUARDIAN_OFFLINE_SECS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_guardian_offline_secs: Option<u64>,
+
+    /// Thresholds from which an FA advises replacing a flagged guardian
+    /// rather than waiting. Optional on the wire: absent,
+    /// [`ReplacementAdvice::default`] applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_advice: Option<ReplacementAdvice>,
 
     /// Nostr public key of Fedi support, which MG operators chat
     /// with over NIP-17. Optional on the wire: absent, the environment
@@ -532,6 +568,7 @@ pub struct AdmittedFeaturePolicy {
 
     min_uptime_percent: MinUptimePercent,
     max_guardian_offline_secs: u64,
+    replacement_advice: ReplacementAdvice,
     support_nostr_pubkey: Option<nostr::PublicKey>,
     seat_memory_budget_mib: u32,
     seat_monthly_data_gb: NonZeroU32,
@@ -759,6 +796,13 @@ impl FeaturePolicy {
         {
             return Err(SetupPaymentFederationsContentError::MinUptimeTooHigh);
         }
+        let replacement_advice = content.replacement_advice.unwrap_or_default();
+        if replacement_advice.offline_secs == 0 {
+            return Err(SetupPaymentFederationsContentError::ZeroOfflineDuration);
+        }
+        if replacement_advice.week > 100 || replacement_advice.month > 100 {
+            return Err(SetupPaymentFederationsContentError::MinUptimeTooHigh);
+        }
 
         let mg_version = content.mg_version;
         if content
@@ -779,6 +823,7 @@ impl FeaturePolicy {
             mg_version,
             min_uptime_percent,
             max_guardian_offline_secs,
+            replacement_advice,
             support_nostr_pubkey: content.support_nostr_pubkey,
             seat_memory_budget_mib: content
                 .seat_memory_budget_mib_v3
@@ -830,6 +875,13 @@ impl AdmittedFeaturePolicy {
     #[must_use]
     pub fn max_guardian_offline_secs(&self) -> u64 {
         self.max_guardian_offline_secs
+    }
+
+    /// Return the thresholds from which an FA advises replacing a flagged
+    /// guardian. An event that omits them yields [`ReplacementAdvice::default`].
+    #[must_use]
+    pub fn replacement_advice(&self) -> ReplacementAdvice {
+        self.replacement_advice
     }
 
     /// Return the Fedi support key MG operators chat with, if published.
@@ -1002,7 +1054,8 @@ pub enum PolicyContentError {
     /// A published maximum pressure is outside the admitted range.
     InvalidMaxPressure,
 
-    /// A published minimum uptime is above 100%, which no MG can reach.
+    /// A published minimum uptime, or replacement-advice uptime, is above
+    /// 100%, which no MG can reach.
     MinUptimeTooHigh,
 
     /// The published minimum MG release is above the latest release the
@@ -1012,7 +1065,8 @@ pub enum PolicyContentError {
     /// The published recommended MG release is above the latest release the
     /// same event names, which no MG can update to.
     RecommendedMinMgVersionAboveLatest,
-    /// An absence limit must allow a positive amount of time.
+    /// An absence limit, or replacement-advice absence, must allow a
+    /// positive amount of time.
     ZeroOfflineDuration,
 }
 
