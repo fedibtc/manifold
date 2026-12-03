@@ -292,15 +292,20 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   is the rollback. Older MGs and FAs that admit unknown fields ignore it;
 - `iroh_legacy_timeouts` and `walletv2_legacy_vote_delay`, booleans that
   turn off a fedimint 0.13 behaviour in the MG's seats. Each restores what
-  fedimint 0.12 did, so publishing `true` is the rollback of that behaviour.
+  fedimint 0.12 did.
   `iroh_legacy_timeouts` starts each seat's fedimintd with 0.12's iroh QUIC
   timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1;
-  a seat takes a change when its fedimintd next starts.
+  a seat takes a change when its fedimintd next starts. From MG 0.1.23 it is
+  on when absent, because the 1-second keep-alive on every API connection
+  costs each seat about 5.7 MB/h each way, so publishing `false` restores
+  0.13's timeouts; clients on 0.13 still negotiate their own 5-second idle
+  timeout. `walletv2_legacy_vote_delay` is off when absent, so publishing
+  `true` is the rollback of that behaviour.
   `walletv2_legacy_vote_delay` makes each seat vote the walletv2 block count
   one block further behind the chain tip, as 0.12 does; MGs apply a change
   to their running seats without restarting them. Guardians with a switch
-  on and guardians with it off agree on every consensus outcome. Optional:
-  absent means off in every environment. MGs before the 0.13 line run 0.12
+  on and guardians with it off agree on every consensus outcome. Both are
+  optional. MGs before the 0.13 line run 0.12
   and ignore both, as do FAs that admit unknown fields;
 - `p2p_sequential_frame_reads`, a boolean kill switch that makes each seat's
   fedimintd read one p2p message from a peer at a time on its consensus

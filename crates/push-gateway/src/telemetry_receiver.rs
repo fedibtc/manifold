@@ -57,7 +57,12 @@ impl TelemetryRuntime {
         &self,
     ) -> Result<&Endpoint, fedi_iroh_rpc::iroh::endpoint::BindError> {
         self.collector_endpoint
-            .get_or_try_init(|| async { Endpoint::builder(presets::N0).bind().await })
+            .get_or_try_init(|| async {
+                Endpoint::builder(presets::N0)
+                    .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()))
+                    .bind()
+                    .await
+            })
             .await
     }
 }

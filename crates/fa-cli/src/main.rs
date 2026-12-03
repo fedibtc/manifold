@@ -977,7 +977,8 @@ impl FaNostrClient for CliRegistry {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Prefers the post-quantum hybrid key exchange.
+    let _ = fedimint_core::rustls::crypto_provider().install_default();
     let args = AppArgs::parse();
     execute(args).await
 }
@@ -2027,13 +2028,17 @@ const REGISTRY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn bind_iroh_endpoint() -> anyhow::Result<Endpoint> {
     if std::env::var_os("MG_E2E_LOCAL_IROH").is_none() {
-        return Ok(Endpoint::bind(presets::N0).await?);
+        return Ok(Endpoint::builder(presets::N0)
+            .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()))
+            .bind()
+            .await?);
     }
     // Network-isolated E2E: advertisements carry only MG endpoint ids, so the
     // harness supplies their loopback addresses instead of n0 address lookup.
     let addrs =
         parse_endpoint_addr_pairs(&std::env::var(MG_E2E_ENDPOINT_ADDRS_ENV).unwrap_or_default())?;
     Ok(Endpoint::builder(presets::N0DisableRelay)
+        .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()))
         .address_lookup(iroh::address_lookup::MemoryLookup::from_endpoint_info(
             addrs,
         ))

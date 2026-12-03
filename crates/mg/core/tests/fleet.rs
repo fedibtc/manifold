@@ -5899,11 +5899,14 @@ mod callback;
 
 /// A feature policy with this Aleph idle round delay.
 fn idle_round_policy(delay_ms: Option<u64>) -> fedi_decentralized_domain::AdmittedFeaturePolicy {
+    // The iroh timeouts stay at their no-policy value, so only the delay
+    // differs from running without a policy.
     let mut content = serde_json::json!({
         "version": 1,
         "fman_version": "0.1.0",
         "federations": [],
         "telemetry_registration_url": "https://push.fedi.example/v1/telemetry/registrations",
+        "iroh_legacy_timeouts": false,
     });
     if let Some(delay_ms) = delay_ms {
         content["aleph_idle_round_delay_ms"] = delay_ms.into();
@@ -6085,6 +6088,42 @@ async fn reopened_fleet_starts_its_seats_with_the_policy_switches() {
     reopened.shutdown().await;
 }
 
+/// A policy that omits `iroh_legacy_timeouts` starts seats with 0.12's iroh
+/// timeouts: they save each seat about 5.7 MB/h each way.
+#[tokio::test]
+async fn seats_start_with_legacy_iroh_timeouts_unless_the_policy_turns_them_off() {
+    let temp = TempDir::new().unwrap();
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
+    let invite = fixture_invite_code(&fixture_client_config(), 0);
+    let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
+        vec![],
+        vec![FakeDkgStep::Message(ChildMessage::Hello {
+            proto: PROTOCOL_VERSION,
+            code_version: "fake-fedimintd".to_owned(),
+            state: ChildState::AlreadyConfigured {
+                invite_code: invite,
+            },
+        })],
+    ]]));
+    config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
+    let (_policy, policy_rx) =
+        tokio::sync::watch::channel(Some(feature_policy(serde_json::json!({}))));
+    config.fedimintd_features_policy = policy_rx;
+    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    let (_, seat_id) = create_free_seat(&fleet, 137).await;
+    fleet
+        .form_fake_child(&seat_id, running_federation(0, None))
+        .await;
+    assert_eq!(
+        spawner.start_features(),
+        vec![Features {
+            iroh_legacy_timeouts: true,
+            ..Features::default()
+        }]
+    );
+    fleet.shutdown().await;
+}
+
 /// A running child takes a policy change as a frame, without a restart; its
 /// replacement starts with the changed start-time switches.
 #[tokio::test]
@@ -6132,9 +6171,10 @@ async fn seats_take_start_time_switches_at_respawn() {
         walletv2_legacy_vote_delay: true,
         ..Features::default()
     };
-    policy.send_replace(Some(feature_policy(
-        serde_json::json!({ "walletv2_legacy_vote_delay": true }),
-    )));
+    policy.send_replace(Some(feature_policy(serde_json::json!({
+        "iroh_legacy_timeouts": false,
+        "walletv2_legacy_vote_delay": true,
+    }))));
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.state().features.len() < 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -6152,6 +6192,7 @@ async fn seats_take_start_time_switches_at_respawn() {
         ..Features::default()
     };
     policy.send_replace(Some(feature_policy(serde_json::json!({
+        "iroh_legacy_timeouts": false,
         "walletv2_legacy_vote_delay": true,
         "p2p_sequential_frame_reads": true,
     }))));

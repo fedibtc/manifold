@@ -519,6 +519,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         Endpoint::builder(presets::N0)
     };
     let endpoint = endpoint_builder
+        .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()))
         .secret_key(
             db.load_identity()
                 .await?

@@ -397,6 +397,84 @@ fn peer_transport_metrics_have_exact_reviewed_shapes() {
 }
 
 #[test]
+fn iroh_endpoint_traffic_metrics_have_exact_reviewed_shapes() {
+    // As the fork's collector writes them through fedimintd's encoder.
+    let families = "# TYPE fm_iroh_endpoint_bytes_total counter\n\
+         fm_iroh_endpoint_bytes_total{direction=\"incoming\",endpoint=\"client\",path=\"relay\"} 9\n\
+         fm_iroh_endpoint_bytes_total{direction=\"incoming\",endpoint=\"client_v0\",path=\"ipv4\"} 8\n\
+         # TYPE fm_iroh_endpoint_datagrams_total counter\n\
+         fm_iroh_endpoint_datagrams_total{direction=\"outgoing\",endpoint=\"p2p\",path=\"ipv6\"} 7\n\
+         # TYPE fm_iroh_endpoint_qad_bytes_total counter\n\
+         fm_iroh_endpoint_qad_bytes_total{direction=\"incoming\",endpoint=\"api\"} 6\n\
+         # TYPE fm_iroh_endpoint_dns_lookups_total counter\n\
+         fm_iroh_endpoint_dns_lookups_total{endpoint=\"p2p\",result=\"ok\"} 5\n\
+         fm_iroh_endpoint_dns_lookups_total{endpoint=\"p2p\",result=\"nxdomain\"} 4\n\
+         fm_iroh_endpoint_dns_lookups_total{endpoint=\"p2p\",result=\"timeout\"} 3\n\
+         fm_iroh_endpoint_dns_lookups_total{endpoint=\"p2p\",result=\"error\"} 2\n\
+         fm_iroh_endpoint_dns_lookups_total{endpoint=\"p2p\",result=\"cancelled\"} 1\n";
+    let body = format!("{}{families}", release_marker());
+    let admitted = policy()
+        .admit_until(body.as_bytes(), identity(), None)
+        .expect("iroh endpoint traffic metrics have their registered shapes");
+    assert!(!admitted.discarded_invalid_admitted && !admitted.discarded_unknown);
+    assert_eq!(
+        admitted
+            .samples
+            .iter()
+            .filter(|sample| sample.starts_with("fm_iroh_endpoint_"))
+            .count(),
+        9,
+        "{:?}",
+        admitted.samples
+    );
+
+    // Each family takes its own labels and values only; a sample outside them
+    // drops its family and nothing else.
+    for (family, bad) in [
+        (
+            "fm_iroh_endpoint_datagrams_total",
+            "fm_iroh_endpoint_datagrams_total{direction=\"incoming\",endpoint=\"p2p\",path=\"own_signatures\"} 1\n",
+        ),
+        (
+            "fm_iroh_endpoint_qad_bytes_total",
+            "fm_iroh_endpoint_qad_bytes_total{direction=\"incoming\",endpoint=\"p2p\",path=\"ipv4\"} 1\n",
+        ),
+        (
+            "fm_iroh_endpoint_dns_lookups_total",
+            "fm_iroh_endpoint_dns_lookups_total{endpoint=\"p2p\",result=\"success\"} 1\n",
+        ),
+        (
+            "fm_iroh_endpoint_dns_lookups_total",
+            "fm_iroh_endpoint_dns_lookups_total{endpoint=\"p2p\",host=\"example.com\",result=\"ok\"} 1\n",
+        ),
+        (
+            "fm_server_bitcoin_rpc_requests_total",
+            "fm_server_bitcoin_rpc_requests_total{method=\"get_block_count\",name=\"server\",result=\"ok\"} 1\n",
+        ),
+    ] {
+        let body = format!("{}{families}{bad}", release_marker());
+        let admitted = policy()
+            .admit_until(body.as_bytes(), identity(), None)
+            .unwrap();
+        assert!(admitted.discarded_invalid_admitted, "{bad}");
+        assert!(
+            !admitted
+                .samples
+                .iter()
+                .any(|sample| sample.starts_with(&format!("{family}{{"))),
+            "{bad}"
+        );
+        assert!(
+            admitted
+                .samples
+                .iter()
+                .any(|sample| sample.starts_with("fm_iroh_endpoint_bytes_total{")),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn iroh_endpoint_byte_metrics_have_exact_reviewed_shapes() {
     // As the fork's collector writes them through fedimintd's encoder.
     let endpoints = "# HELP fm_iroh_endpoint_bytes_total UDP payload bytes of the guardian's Iroh endpoint, by path and direction\n\
@@ -1036,7 +1114,7 @@ fn captured_policy() -> MetricsPolicy {
 
 /// Families carrying the given disposition in the reviewed source inventory.
 fn inventoried(disposition: &str) -> std::collections::BTreeSet<&'static str> {
-    include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi3.tsv")
+    include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi5.tsv")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');

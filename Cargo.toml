@@ -217,6 +217,7 @@ fedimint-lnv2-client = { version = "0.13.1", default-features = false }
 fedimint-lnv2-common = { version = ">=0.11.2, <0.14", default-features = false }
 fedimint-meta-client = { version = ">=0.11.2, <0.14", default-features = false }
 fedimint-meta-common = { version = "0.13.1", default-features = false }
+fedimint-metrics = { version = "0.13.1", default-features = false }
 fedimint-mint-client = { version = ">=0.12.0, <0.14", default-features = false }
 fedimint-mint-common = { version = ">=0.12.0, <0.14", default-features = false }
 fedimint-mintv2-client = { version = ">=0.12.0, <0.14", default-features = false }
@@ -303,23 +304,27 @@ netwatch = { git = "https://github.com/fedibtc/net-tools", rev = "0b4a63b847fd66
 # tokio worker), with the fix for a magicsock actor that deadlocks on its own
 # full inbox when relays are disabled, as in Fedimint API clients; it then leaks
 # every unanswered disco ping (fedibtc/iroh `roboman/iroh-fedimint-0.35-fedi1`),
-# and the fix for an rtt actor that keeps every closed connection's allocation
-# (fedibtc/iroh `roboman/iroh-fedimint-0.35-rtt-actor-leak`).
+# the fix for an rtt actor that keeps every closed connection's allocation
+# (fedibtc/iroh `roboman/iroh-fedimint-0.35-rtt-actor-leak`), and the
+# post-quantum hybrid key exchange (fedibtc/iroh#4).
 # `iroh-base` and `iroh-relay` come from the same checkout because git
 # `iroh-fedimint` uses them by path.
-iroh-base = { git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-fedimint-0.35-rtt-actor-leak" }
-iroh-fedimint = { git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-fedimint-0.35-rtt-actor-leak" }
-iroh-relay = { git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-fedimint-0.35-rtt-actor-leak" }
+iroh-base = { git = "https://github.com/fedibtc/iroh", rev = "c9d72918f82413f5cf6a478306f08419b166aaa7" }
+iroh-fedimint = { git = "https://github.com/fedibtc/iroh", rev = "c9d72918f82413f5cf6a478306f08419b166aaa7" }
+iroh-relay = { git = "https://github.com/fedibtc/iroh", rev = "c9d72918f82413f5cf6a478306f08419b166aaa7" }
 # iroh 1.4.1 (MG endpoint, Fedimint) with bounded waits in the relay actor
 # (fedibtc/iroh `roboman/relay-actor-bounded-waits-1.4.1`). Without it, a relay
 # that goes silent while an idle relay connection closes wedges the relay
 # actor: the endpoint never reaches a relay again until restart.
-# n0-computer/iroh#4476 tracks the upstream bug. `iroh` uses the other crates
-# by path, so all four come from this checkout.
-iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh" }
-iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-base" }
-iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-dns" }
-iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-relay" }
+# n0-computer/iroh#4476 tracks the upstream bug. On top, a net report every
+# 270-300 s instead of 30 s, and the datagram and QUIC address discovery
+# counters the Fedimint fork exports (fedibtc/iroh
+# `roboman/iroh-1.4.1-counters-net-report`). `iroh` uses the other crates by
+# path, so all four come from this checkout.
+iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "8f088a642364694b9464dea99d6c5889eace4fc1", package = "iroh" }
+iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "8f088a642364694b9464dea99d6c5889eace4fc1", package = "iroh-base" }
+iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "8f088a642364694b9464dea99d6c5889eace4fc1", package = "iroh-dns" }
+iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "8f088a642364694b9464dea99d6c5889eace4fc1", package = "iroh-relay" }
 
 # Route the pinned stability-pool modules to the Nix-provided `.nix-deps/stability-pool` source.
 [patch."https://github.com/fedibtc/stability-pool"]

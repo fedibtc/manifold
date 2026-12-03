@@ -19,7 +19,6 @@ fedi-decentralized-nostr = { path = "../nostr" }
 fedi-decentralized-nostr-clients = { path = "../nostr-clients" }
 fedimint-core.workspace = true
 nostr-sdk = "0.44"
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 zeroize = "1"

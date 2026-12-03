@@ -980,7 +980,7 @@ fn aleph_idle_rounds_are_off_unless_the_policy_sets_an_admitted_delay() {
 }
 
 #[test]
-fn fedimintd_kill_switches_are_off_unless_the_policy_turns_each_on() {
+fn fedimintd_switches_take_their_defaults_unless_the_policy_sets_each() {
     let raw = |field: &str| {
         format!(
             r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
@@ -996,18 +996,24 @@ fn fedimintd_kill_switches_are_off_unless_the_policy_turns_each_on() {
             )
         })
     };
-    assert_eq!(switches(""), Ok((false, false, false)));
+    // 0.12's iroh timeouts are on unless the policy turns them off; the other
+    // switches are off unless it turns each on.
+    assert_eq!(switches(""), Ok((true, false, false)));
     assert_eq!(
         switches(r#","iroh_legacy_timeouts":true"#),
         Ok((true, false, false))
     );
     assert_eq!(
+        switches(r#","iroh_legacy_timeouts":false"#),
+        Ok((false, false, false))
+    );
+    assert_eq!(
         switches(r#","walletv2_legacy_vote_delay":true"#),
-        Ok((false, true, false))
+        Ok((true, true, false))
     );
     assert_eq!(
         switches(r#","p2p_sequential_frame_reads":true"#),
-        Ok((false, false, true))
+        Ok((true, false, true))
     );
     assert_eq!(
         switches(
