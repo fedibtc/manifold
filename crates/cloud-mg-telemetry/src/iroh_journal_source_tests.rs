@@ -332,3 +332,25 @@ async fn leaves_out_a_journal_kind_it_does_not_know() {
     assert_eq!(listed, [SafeEventJournal::Mg, SafeEventJournal::SeatsHost]);
     router.shutdown().await.unwrap();
 }
+
+#[test]
+fn tells_a_malformed_known_journal_from_a_later_kind() {
+    let kind = |value| serde_json::from_value::<ListedJournalKind>(value).unwrap();
+    assert!(matches!(
+        kind(serde_json::json!({ "kind": "seats_host" })),
+        ListedJournalKind::Known(SafeEventJournal::SeatsHost)
+    ));
+    assert!(matches!(
+        kind(serde_json::json!({ "kind": "seat", "seat_id": 5 })),
+        ListedJournalKind::Malformed(KnownJournalKind::Seat {})
+    ));
+    // A field added to a known kind does not make it malformed.
+    assert!(matches!(
+        kind(serde_json::json!({ "kind": "fman", "extra": true })),
+        ListedJournalKind::Known(SafeEventJournal::Mg)
+    ));
+    assert!(matches!(
+        kind(serde_json::json!({ "kind": "later_kind", "shard": 2 })),
+        ListedJournalKind::Unknown(_)
+    ));
+}

@@ -73,7 +73,8 @@ struct IrohJournalSession {
 
 /// A `list_safe_event_journals_v2` answer, decoded so that an entry whose
 /// journal this collector cannot decode, such as a kind added later, is left
-/// out instead of failing the whole listing.
+/// out instead of failing the whole listing. Only a known kind that fails to
+/// decode is logged.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListedJournals {
@@ -91,7 +92,20 @@ struct ListedJournal {
 #[serde(untagged)]
 enum ListedJournalKind {
     Known(SafeEventJournal),
+    /// A kind this collector knows whose fields do not decode: a bug on one
+    /// side, not a later kind.
+    Malformed(KnownJournalKind),
     Unknown(serde::de::IgnoredAny),
+}
+
+/// The kind tags of [`SafeEventJournal`], whatever the entry's other fields.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum KnownJournalKind {
+    #[serde(rename = "fman")]
+    Mg {},
+    Seat {},
+    SeatsHost {},
 }
 
 impl From<ListedJournals> for ListSafeEventJournalsResponse {
@@ -105,6 +119,10 @@ impl From<ListedJournals> for ListSafeEventJournalsResponse {
                         journal,
                         incarnation: listed.incarnation,
                     }),
+                    ListedJournalKind::Malformed(_) => {
+                        tracing::warn!("safe-journal listing has a malformed entry of a known kind; leaving it out");
+                        None
+                    }
                     ListedJournalKind::Unknown(_) => None,
                 })
                 .collect(),
