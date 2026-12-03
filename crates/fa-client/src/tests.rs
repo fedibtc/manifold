@@ -3,6 +3,7 @@ mod discovery;
 mod federation_stats;
 mod maintenance;
 mod recovery_policy;
+mod seat_grant_transfer;
 mod seat_grants;
 mod seat_purchase;
 mod selection;
