@@ -52,13 +52,18 @@ The seat loop does not know which runtime it runs. A hosted seat is a
 and a consuming stop. A session-boundary stop maps to fedimintd's
 session-boundary exit code, so guardian transfer is unchanged.
 
-The host reports a seat ended only after every task of that seat's
-guardian has finished, so its database and ports are free before the seat
-loop restarts it in the same host. Failures larger than one seat end the
-whole host, never one seat beside a stale instance of it:
+Each start of a seat in the host is a run with its own id, numbered by
+the daemon. The host keeps a run until every task of its guardian has
+finished, then reports that run ended, once, so its database and ports are
+free before the seat loop restarts the seat in the same host. Stops,
+control bytes and exit reports name the run, so a late or repeated report
+about an earlier run never ends a later run of the seat. Failures larger
+than one seat end the whole host, never one seat beside a stale instance of
+it:
 
-- a seat whose tasks do not finish within the shutdown bound makes the host
-  exit;
+- a run whose task-group tasks do not all finish within the shutdown bound
+  makes the host exit; tasks a library spawns directly on the runtime are
+  outside the task group, and the host cannot wait for them;
 - a stop the host does not confirm in time makes the daemon kill the host;
 - a host that loses its control channel, crashes, panics outside a seat's
   task group, or is OOM-killed ends every seat in it. The daemon kills and
@@ -70,7 +75,11 @@ kill or a host-wide fault ends every seat on the host at once, like a daemon
 restart; the respawn policy then restarts them all.
 
 Process-wide state is shared by the seats in a host: the feature switches
-(MG-wide policy anyway), the Prometheus registry (each seat's metrics port
+(MG-wide policy anyway; the daemon sends each run the switches in force
+when it starts, and the host applies the ones a guardian reads only when it
+builds its endpoints, such as `iroh_legacy_timeouts`, so a seat restarted
+in a running host takes a changed value as a new `fedimintd` would), the
+Prometheus registry (each seat's metrics port
 serves the whole host's metrics until per-guardian registries exist), one
 safe-event journal under `safe-events/seats-host` (the telemetry
 collector lists it through `list_safe_event_journals_v2`,

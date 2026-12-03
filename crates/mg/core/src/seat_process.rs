@@ -215,9 +215,10 @@ impl SeatProcessSpawner {
             Self::Bundled => {
                 SeatProcess::start(config, seat_id, seat_no, ports, api_auth, features).await
             }
+            // The host reads the switches it starts the seat with itself
+            // ([`SeatsHost::start`]).
             Self::Hosted(host) => {
-                SeatProcess::start_hosted(host, config, seat_id, seat_no, ports, api_auth, features)
-                    .await
+                SeatProcess::start_hosted(host, config, seat_id, seat_no, ports, api_auth).await
             }
             #[cfg(test)]
             Self::Fake(fake) => fake.start(config, seat_id, seat_no, ports, features).await,
@@ -281,7 +282,6 @@ impl SeatProcess {
         seat_no: SeatNo,
         ports: SeatPorts,
         api_auth: &str,
-        features: &Features,
     ) -> Result<Self, SeatProcessError> {
         let directory = seat_dir(config, seat_no);
         tokio::fs::create_dir_all(&directory)
@@ -301,7 +301,6 @@ impl SeatProcess {
                 bind_ui: std::net::SocketAddr::new(LOOPBACK, ports.ui()),
                 bind_metrics: std::net::SocketAddr::new(LOOPBACK, ports.metrics()),
                 api_auth: api_auth.to_owned(),
-                features: features.clone(),
                 database: SeatDatabase::PerSeat,
             })
             .await?;
