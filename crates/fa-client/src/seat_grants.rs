@@ -16,9 +16,10 @@ use fedi_decentralized_domain::{MG_TRUST_MATERIAL_MAX_AGE_SECS, ProtocolV1};
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_nostr_clients::FaNostrClient;
 use fedi_decentralized_service_manifold_guardian::{
-    DkgCompletionCallback, FaId, FederationName, FederationSize, FedimintdDkgVersion,
-    FedimintdVersion, GetAvailabilityRequest, GetMgTrustMaterialRequest, GetQuoteRequest,
-    GetQuoteResponse, InvalidSeatGrantCode, Locator, MgName, Plan, SEAT_GRANT_FEDERATION_SIZES,
+    CODE_SEAT_TRANSFER_API_VERSION, DkgCompletionCallback, FaId, FederationName, FederationSize,
+    FedimintdDkgVersion, FedimintdVersion, GetAvailabilityRequest, GetMgTrustMaterialRequest,
+    GetQuoteRequest, GetQuoteResponse, GetVersionRequest, InvalidSeatGrantCode, Locator,
+    ManifoldGuardianService as _, MgApiVersion, MgName, Plan, SEAT_GRANT_FEDERATION_SIZES,
     SeatGrant, SeatGrantCode, SignedResponse, Timestamp,
 };
 use fedimint_core::runtime::{Instant, timeout};
@@ -26,16 +27,17 @@ use futures::stream::{FuturesOrdered, StreamExt as _};
 use nostr_sdk::PublicKey;
 
 use crate::db::{InitialSeat, MgAdmission};
+use crate::seat_purchase::{TransferFederation, federation_dkg_line};
 use crate::{
     FaClient, FaError, FaIdentity, FaPayments, FaResult, FederationConsensusReader,
-    FedimintdVersionRange, FormationIntent, FormationRunOptions, ManifoldGuardianConnector,
-    MgCause, MgDiscoveryOptions, MgFailure, MgOperation, NewCodeReason, SeatGrantError,
-    SeatGrantFailure,
+    FedimintdVersionRange, FormationIntent, FormationRunOptions, GuardianSource,
+    ManifoldGuardianConnector, MgCause, MgDiscoveryOptions, MgFailure, MgOperation, NewCodeReason,
+    SeatGrantError, SeatGrantFailure,
 };
 
 /// Longest a formation start spends previewing its codes, within its run
 /// deadline. A guardian that has not answered by then is unreachable.
-const SEAT_GRANT_PREVIEW_TIMEOUT: Duration = crate::MG_DISCOVERY_TIMEOUT;
+pub(crate) const SEAT_GRANT_PREVIEW_TIMEOUT: Duration = crate::MG_DISCOVERY_TIMEOUT;
 
 /// What one guardian code gives, as its MG answered a preview.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,11 +62,11 @@ impl SeatGrantPreview {
 }
 
 /// One code that previewed: what it gives and the free quote it was given.
-struct PreviewedCode {
-    locator: Locator,
-    grant: SignedResponse<SeatGrant>,
-    preview: SeatGrantPreview,
-    signed_quote: SignedResponse<GetQuoteResponse>,
+pub(crate) struct PreviewedCode {
+    pub(crate) locator: Locator,
+    pub(crate) grant: SignedResponse<SeatGrant>,
+    pub(crate) preview: SeatGrantPreview,
+    pub(crate) signed_quote: SignedResponse<GetQuoteResponse>,
 }
 
 /// Whether an MG's live release can join a formation on this release line.
@@ -155,7 +157,14 @@ async fn preview_codes<F: ManifoldGuardianConnector>(
             let remaining = deadline.saturating_duration_since(Instant::now());
             timeout(
                 remaining,
-                preview_code(connector, fa_id, &code, federation_size, fedimintd_versions),
+                preview_code(
+                    connector,
+                    fa_id,
+                    &code,
+                    federation_size,
+                    fedimintd_versions,
+                    None,
+                ),
             )
             .await
             .unwrap_or(Err(SeatGrantError::Unreachable))
@@ -202,13 +211,15 @@ async fn preview_codes<F: ManifoldGuardianConnector>(
     previews
 }
 
-/// Ask one code's MG who it is, what it runs and for a free quote.
+/// Ask one code's MG who it is, what it runs and for a free quote, and, when
+/// asked, whether it answers `GetVersion` with `api_version` or later.
 async fn preview_code<F: ManifoldGuardianConnector>(
     connector: &F,
     fa_id: FaId,
     code: &SeatGrantCode,
     federation_size: FederationSize,
     fedimintd_versions: &FedimintdVersionRange,
+    api_version: Option<MgApiVersion>,
 ) -> Result<PreviewedCode, SeatGrantError> {
     let locator = code.locator();
     let failure = |operation, cause| {
@@ -261,6 +272,16 @@ async fn preview_code<F: ManifoldGuardianConnector>(
         || !fedimintd_version.dkg_version().is_fedi()
     {
         return Err(SeatGrantError::GuardianIncompatible);
+    }
+
+    if let Some(api_version) = api_version {
+        let version = client
+            .get_version(GetVersionRequest)
+            .await
+            .map_err(|error| failure(MgOperation::GetVersion, error.into()))?;
+        if !version.supports(api_version) {
+            return Err(SeatGrantError::GuardianIncompatible);
+        }
     }
 
     let request = seat_grant_quote_request(
@@ -455,5 +476,94 @@ where
             options,
         )
         .await
+    }
+}
+
+impl<I, P, N, F, C> FaClient<I, P, N, F, C>
+where
+    I: FaIdentity,
+    P: FaPayments,
+    N: FaNostrClient,
+    F: ManifoldGuardianConnector,
+    C: FederationConsensusReader,
+{
+    /// Preview a guardian code for replacing a guardian of this code-based
+    /// federation (see [`Self::request_guardian_replacement_from_seat_grant`]).
+    ///
+    /// Read-only, like [`Self::preview_seat_grants`]: the code's MG is asked
+    /// who it is, what it runs, its MG API version and for a free quote for a
+    /// seat of this federation's size, which writes nothing. The code is
+    /// `AlreadyInFederation` when its MG hosts or hosted a guardian of this
+    /// federation, and `GuardianIncompatible` when its MG runs another
+    /// Fedimint release line than the guardians report, or cannot take a
+    /// guardian without a badge check. One deadline from `options` covers the
+    /// guardians' version read and the code; an MG that has not answered by
+    /// then is `Unreachable`. The outer error is for a client with no formed
+    /// federation, or a federation whose guardians did not come from codes.
+    pub async fn preview_replacement_seat_grant(
+        &self,
+        code: &str,
+        options: MgDiscoveryOptions,
+    ) -> FaResult<Result<SeatGrantPreview, SeatGrantError>> {
+        let federation = self.transfer_federation(self.fa_id()?).await?;
+        federation.require_guardian_source(GuardianSource::SeatGrants)?;
+        let deadline = Instant::now()
+            .checked_add(options.timeout())
+            .expect("clamped discovery timeout fits the monotonic deadline domain");
+        Ok(self
+            .preview_replacement_code(code, &federation, deadline)
+            .await?
+            .map(|previewed| previewed.preview))
+    }
+
+    /// Preview the one code of a replacement in `federation`, all before
+    /// `deadline`.
+    pub(crate) async fn preview_replacement_code(
+        &self,
+        code: &str,
+        federation: &TransferFederation,
+        deadline: Instant,
+    ) -> FaResult<Result<PreviewedCode, SeatGrantError>> {
+        // The guardians report their own build, as for a verified
+        // destination: the replacement joins the line they run.
+        let line =
+            federation_dkg_line(&self.guardian_fedimintd_versions(federation, deadline).await)?;
+        let code = match SeatGrantCode::parse(code.trim(), self.inner.manifold_environment) {
+            Ok(code) => code,
+            Err(error) => return Ok(Err(parse_error(error))),
+        };
+        let service_pubkey = code.locator().service_pubkey;
+        if federation
+            .seats
+            .iter()
+            .any(|(_, locator, _)| locator.service_pubkey == service_pubkey)
+        {
+            return Ok(Err(SeatGrantError::AlreadyInFederation));
+        }
+        let previewed = timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            preview_code(
+                self.inner.ports.mg_connector.as_ref(),
+                self.fa_id()?,
+                &code,
+                federation.federation_size,
+                &crate::selection::dkg_line(&line)?,
+                Some(CODE_SEAT_TRANSFER_API_VERSION),
+            ),
+        )
+        .await
+        .unwrap_or(Err(SeatGrantError::Unreachable));
+        Ok(previewed.and_then(|previewed| {
+            if previewed.preview.fedimintd_version.dkg_version() != line {
+                Err(SeatGrantError::GuardianIncompatible)
+            } else if federation.has_custody(previewed.preview.mg_id, None) {
+                // An MG without a badge has no holder to compare, so the
+                // custody check covers the MG identity alone
+                // (SPEC-guardian-transfer *Custody*).
+                Err(SeatGrantError::AlreadyInFederation)
+            } else {
+                Ok(previewed)
+            }
+        }))
     }
 }

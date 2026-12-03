@@ -7,10 +7,11 @@ code-based federations.
 ## Status
 
 Partly implemented. `fa-client` forms a federation from SeatGrants
-([ARCH-fa-client](../crates/fa-client/specs/ARCH-fa-client.md#formation-from-seatgrants)),
-which `fa-cli create-from-codes` drives in tests; the Fedi app does not use
-it yet, and replacements in a code-based federation still come from verified
-selection. An MG in development or staging can be set up without a Holder
+([ARCH-fa-client](../crates/fa-client/specs/ARCH-fa-client.md#formation-from-seatgrants))
+and replaces its guardians from SeatGrants
+([ARCH-fa-client](../crates/fa-client/specs/ARCH-fa-client.md#replacement-from-a-guardian-code)),
+which `fa-cli create-from-codes` and `transfer replace-from-code` drive in
+tests; the Fedi app does not use either yet. An MG in development or staging can be set up without a Holder
 authorization and then publishes no advertisement; it takes seats through
 SeatGrants, which the operator issues from the MG dashboard. Production
 refuses badgeless setup until the rest of this path ships

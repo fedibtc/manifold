@@ -112,9 +112,9 @@ pub use state::{
     FaStatus, FedimintdVersionRange, FormationActionRequired, FormationFreshness, FormationId,
     FormationIntent, FormationPhase, FormationSnapshot, FormedFederationSnapshot, FormedOrigin,
     FormedSeat, GuardianReplacementId, GuardianReplacementRequirements, GuardianReplacementSeat,
-    MAX_FEDERATION_SIZE, MAX_FEDERATION_SIZE_EXCLUSIVE, MAX_GUARDIAN_FEE_PPM, MIN_FEDERATION_SIZE,
-    PaymentAuthorizationId, PaymentRequirements, PaymentReservationId, PlanPreference,
-    ResolvedFormationIntent, SeatPaymentRequirement, SeatPhase, SeatProgress,
+    GuardianSource, MAX_FEDERATION_SIZE, MAX_FEDERATION_SIZE_EXCLUSIVE, MAX_GUARDIAN_FEE_PPM,
+    MIN_FEDERATION_SIZE, PaymentAuthorizationId, PaymentRequirements, PaymentReservationId,
+    PlanPreference, ResolvedFormationIntent, SeatPaymentRequirement, SeatPhase, SeatProgress,
 };
 pub use transfer::{GuardianTransfer, GuardianTransferPhase};
 pub use unavailable::{
