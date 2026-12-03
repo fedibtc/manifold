@@ -207,8 +207,18 @@ pub async fn serve(args: Args) -> Result<(), Box<dyn Error>> {
     store.prune_archive_ledger(&cutoff).await?;
     archive.recover(store.final_frame_boundaries().await?)?;
     let collector_endpoint = match (&e2e_iroh_endpoint_addr, admission) {
-        (Some(_), _) => Endpoint::builder(presets::N0DisableRelay).bind().await?,
-        (None, Admission::Badged) => Endpoint::builder(presets::N0).bind().await?,
+        (Some(_), _) => {
+            Endpoint::builder(presets::N0DisableRelay)
+                .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()))
+                .bind()
+                .await?
+        }
+        (None, Admission::Badged) => {
+            Endpoint::builder(presets::N0)
+                .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()))
+                .bind()
+                .await?
+        }
         (None, Admission::Unbadged(_)) => crate::dial_policy::bind_relay_only().await?,
     };
     let journal_poller = JournalPoller::new(
