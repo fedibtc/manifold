@@ -149,13 +149,32 @@ before any seat runs: to the shared store when the feature policy's
 `seat_runtime` is `single_process_shared_db`, and to its per-seat store
 under any other runtime. Only the seats host can serve the shared store,
 because one process holds the shared RocksDB. Once no seat uses the shared
-store, the daemon deletes it.
+store, the daemon renames it away and deletes it, so an interrupted
+deletion never leaves a half-deleted store at its path.
+
+A seat that cannot move stays where its data is, and the other seats still
+move and start. Before its first marker write, a move checks that the
+destination's filesystem has room for twice the data plus 256 MiB, and that
+it supports the atomic renames the fence needs (NFS, most FUSE filesystems
+and ZFS before 2.2 do not). A copy that fails partway is abandoned: the
+startup puts the seat back on the store that holds its data and clears the
+partial copy. Asking for that store again, for example by reverting the
+policy, does the same.
 
 A seat that has left its per-seat store keeps `data/database` as a regular
-file. RocksDB refuses to open it, so a release from before the shared store
-fails to start the seat instead of running it from an empty database. This
-downgrade refusal is deliberate: such a release cannot read the shared
-store.
+file, the fence. RocksDB refuses to open it, so a release from before the
+shared store fails to start the seat instead of running it from an empty
+database. This downgrade refusal is deliberate: such a release cannot read
+the shared store. A forward move deletes the per-seat store's
+`db_checkpoints` with it, since checkpoints hard-link its files.
+
+Until the fence stands, a directory at `data/database` always wins over the
+marker, since an older release may have run the seat from it: the startup
+makes that store authoritative again and moves the seat from it, never
+deletes it. A seat created under the shared runtime has no marker until its
+first database open, which requires an empty partition and writes the
+`shared` marker and then the fence; while it forms, a rollback runs it from
+an ordinary per-seat store.
 
 ## Durability policy
 

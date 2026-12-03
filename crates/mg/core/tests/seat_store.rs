@@ -231,17 +231,16 @@ async fn crash_at_every_step(to: SeatStore, expected_steps: &[Step]) {
         assert_eq!(steps, expected_steps[..=crash_at]);
         assert_authoritative_holds(&seat, &shared, &pairs).await;
 
-        // Crash again at every step of the recovery.
+        // Crash again at every step of the recovery, which the next startup
+        // runs by asking for the same store again.
         for recovery_crash in 0.. {
-            let (_, crashed) = crash_run(&seat, &shared, recovery_crash, 3, None).await;
+            let (_, crashed) = crash_run(&seat, &shared, recovery_crash, 3, Some(to)).await;
             if !crashed {
                 break;
             }
             recovery_crashes += 1;
             assert_authoritative_holds(&seat, &shared, &pairs).await;
         }
-        // The first step writes the copying marker, so every crash resumes
-        // the migration to its end.
         assert_settled_on(&seat, &global, to, &pairs).await;
         let (steps, _) = crash_run(&seat, &shared, 0, 3, None).await;
         assert_eq!(steps, [], "a settled seat takes no steps");
@@ -403,17 +402,22 @@ async fn new_shared_seat_is_fenced_at_first_open_and_moves_back_empty() {
         seat.store_for_launch(SeatStore::Shared).await.unwrap(),
         SeatStore::Shared
     );
-    assert_eq!(seat.marker().unwrap(), SeatStoreMarker::Shared);
-
-    // Before any open, it moves back without creating anything.
-    seat.migrate(&shared, SeatStore::PerSeat).await.unwrap();
+    // Unplaced until its first open: no marker, no fence.
     assert_eq!(seat.marker().unwrap(), SeatStoreMarker::PerSeat);
-    assert_eq!(kind(&seat.database_path()).await.unwrap(), PathKind::Absent);
-    seat.migrate(&shared, SeatStore::Shared).await.unwrap();
-    assert_eq!(kind(&seat.database_path()).await.unwrap(), PathKind::Absent);
+    assert!(!seat.marker_path().exists());
+
+    // Before any open, moving it either way creates nothing.
+    for to in [SeatStore::PerSeat, SeatStore::Shared] {
+        seat.migrate(&shared, to).await.unwrap();
+        assert_eq!(seat.marker().unwrap(), SeatStoreMarker::PerSeat);
+        assert_eq!(kind(&seat.database_path()).await.unwrap(), PathKind::Absent);
+    }
+    // No probe file is left behind.
+    assert_eq!(std::fs::read_dir(&seat.data).unwrap().count(), 0);
 
     let pairs = seed(4);
     write_pairs(&seat.open_shared(&shared).await.unwrap(), &pairs).await;
+    assert_eq!(seat.marker().unwrap(), SeatStoreMarker::Shared);
     assert_eq!(kind(&seat.database_path()).await.unwrap(), PathKind::File);
     seat.migrate(&shared, SeatStore::PerSeat).await.unwrap();
     assert_settled_on(&seat, &global, SeatStore::PerSeat, &pairs).await;
@@ -448,7 +452,8 @@ async fn prepare_seats_moves_every_seat_and_deletes_an_unused_shared_store() {
         .await
         .unwrap();
     assert_eq!(formed.marker().unwrap(), SeatStoreMarker::Shared);
-    assert_eq!(fresh.marker().unwrap(), SeatStoreMarker::Shared);
+    // Placed at its first open, not before.
+    assert_eq!(fresh.marker().unwrap(), SeatStoreMarker::PerSeat);
     // The store is closed again: it opens, and holds the formed seat.
     {
         let (global, _shared) = open_shared(root.path()).await;
@@ -546,4 +551,212 @@ async fn contradictory_layout_is_refused_untouched() {
         seat.marker(),
         Err(SeatStoreError::UnknownMarker(_))
     ));
+}
+
+/// Old seat data an older release may have written: the seed plus a pair
+/// only a run after the copy could add.
+fn newer(salt: u8) -> Pairs {
+    let mut pairs = seed(salt);
+    pairs.insert(b"written after the copy".to_vec(), vec![salt]);
+    pairs
+}
+
+/// Crash a migration to `to` right after its `crash_at`th step, then let an
+/// older release run the seat from its unfenced per-seat store before the
+/// next startup migrates again: the newer per-seat store wins, and the seat
+/// ends on `to` with it.
+async fn older_release_runs_after_crash(to: SeatStore, crash_at: usize, expect_dir: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let seat = SeatStorage::new(&process(root.path()), SeatNo(6));
+    seed_per_seat(&seat, &seed(6)).await;
+    let (global, shared) = open_shared(root.path()).await;
+    if to == SeatStore::PerSeat {
+        seat.migrate(&shared, SeatStore::Shared).await.unwrap();
+    }
+    let (_, crashed) = crash_run(&seat, &shared, crash_at, 3, Some(to)).await;
+    assert!(crashed);
+    assert_eq!(
+        kind(&seat.database_path()).await.unwrap() == PathKind::Dir,
+        expect_dir
+    );
+    // The older release opens `data/database` and writes to it.
+    write_pairs(
+        &open_per_seat(&seat.database_path()).await.unwrap(),
+        &newer(6),
+    )
+    .await;
+
+    seat.migrate(&shared, to).await.unwrap();
+    assert_settled_on(&seat, &global, to, &newer(6)).await;
+}
+
+/// Forward: the marker says shared, the fence is not up yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_per_seat_store_written_after_a_forward_copy_wins() {
+    // Step 5 is the marker flip to `shared`, step 6 the staged fence.
+    for crash_at in [5, 6] {
+        older_release_runs_after_crash(SeatStore::Shared, crash_at, true).await;
+    }
+}
+
+/// Reverse: the copy was swapped in, the marker still says copying.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_per_seat_store_written_after_a_reverse_swap_wins() {
+    // Step 5 is the swap of the staged copy into `data/database`.
+    older_release_runs_after_crash(SeatStore::PerSeat, 5, true).await;
+}
+
+/// A new seat under the shared runtime, never opened, run by an older
+/// release (a rollback during setup): its per-seat store is the seat's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_seat_an_older_release_ran_keeps_its_store() {
+    let root = tempfile::tempdir().unwrap();
+    let seat = SeatStorage::new(&process(root.path()), SeatNo(8));
+    std::fs::create_dir_all(&seat.data).unwrap();
+    let (global, shared) = open_shared(root.path()).await;
+    assert_eq!(
+        seat.store_for_launch(SeatStore::Shared).await.unwrap(),
+        SeatStore::Shared
+    );
+    seed_per_seat(&seat, &seed(8)).await;
+    // The open the shared runtime would make now refuses the directory.
+    assert!(seat.open_shared(&shared).await.is_err());
+    seat.migrate(&shared, SeatStore::Shared).await.unwrap();
+    assert_settled_on(&seat, &global, SeatStore::Shared, &seed(8)).await;
+
+    // The same with a marker a crash left between marker and fence.
+    let other = SeatStorage::new(&process(root.path()), SeatNo(9));
+    std::fs::create_dir_all(&other.data).unwrap();
+    other.write_marker(SeatStoreMarker::Shared).await.unwrap();
+    seed_per_seat(&other, &seed(9)).await;
+    assert_eq!(other.settle(&shared).await.unwrap(), SeatStore::PerSeat);
+    assert_eq!(per_seat_pairs(&other).await, seed(9));
+    other.migrate(&shared, SeatStore::Shared).await.unwrap();
+    assert_settled_on(&other, &global, SeatStore::Shared, &seed(9)).await;
+}
+
+/// A copy stuck partway is released by asking for the store that holds the
+/// data: the partial destination is cleared, nothing is copied.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_copy_is_abandoned_for_the_store_that_holds_the_data() {
+    use Step::*;
+    for (to, back) in [
+        (SeatStore::Shared, SeatStore::PerSeat),
+        (SeatStore::PerSeat, SeatStore::Shared),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let seat = SeatStorage::new(&process(root.path()), SeatNo(2));
+        seed_per_seat(&seat, &seed(2)).await;
+        let (global, shared) = open_shared(root.path()).await;
+        if to == SeatStore::PerSeat {
+            seat.migrate(&shared, SeatStore::Shared).await.unwrap();
+        }
+        // Two batches of the copy, then the crash.
+        let (_, crashed) = crash_run(&seat, &shared, 2, 3, Some(to)).await;
+        assert!(crashed);
+        let (steps, crashed) = crash_run(&seat, &shared, 100, 3, Some(back)).await;
+        assert!(!crashed);
+        assert_settled_on(&seat, &global, back, &seed(2)).await;
+        // The marker, then only deletions: no copy toward either side.
+        assert_eq!(steps[0], MarkerWritten);
+        assert!(steps.len() <= 4, "{steps:?}");
+    }
+}
+
+/// One seat that cannot move does not keep the others from moving or the
+/// MG from starting; it is put back on its per-seat store.
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_seats_moves_the_others_past_a_seat_that_cannot_move() {
+    let root = tempfile::tempdir().unwrap();
+    let process = process(root.path());
+    let broken = SeatStorage::new(&process, SeatNo(0));
+    let fine = SeatStorage::new(&process, SeatNo(1));
+    seed_per_seat(&broken, &seed(0)).await;
+    seed_per_seat(&fine, &seed(1)).await;
+    // An unreadable per-seat store: the copy fails after its first marker.
+    std::fs::write(broken.database_path().join("CURRENT"), "garbage\n").unwrap();
+
+    prepare_seats(&process, &[SeatNo(0), SeatNo(1)], SeatStore::Shared)
+        .await
+        .unwrap();
+    assert_eq!(broken.marker().unwrap(), SeatStoreMarker::PerSeat);
+    assert_eq!(kind(&broken.database_path()).await.unwrap(), PathKind::Dir);
+    assert_eq!(
+        broken.store_for_launch(SeatStore::Shared).await.unwrap(),
+        SeatStore::PerSeat
+    );
+    let (global, _shared) = open_shared(root.path()).await;
+    assert_settled_on(&fine, &global, SeatStore::Shared, &seed(1)).await;
+}
+
+/// A forward move refuses up front, before any marker, when the shared
+/// store's filesystem lacks room.
+#[tokio::test(flavor = "multi_thread")]
+async fn space_check_refuses_a_copy_that_does_not_fit() {
+    let root = tempfile::tempdir().unwrap();
+    ensure_space(root.path(), 1 << 20).await.unwrap();
+    assert!(matches!(
+        ensure_space(root.path(), u64::MAX / 4).await,
+        Err(SeatStoreError::NoSpace { .. })
+    ));
+    check_renames(root.path()).await.unwrap();
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+/// A forward move deletes the per-seat store's checkpoints with it: they
+/// hard-link its files and would keep their space in use.
+#[tokio::test(flavor = "multi_thread")]
+async fn forward_move_deletes_the_checkpoints() {
+    let root = tempfile::tempdir().unwrap();
+    let seat = SeatStorage::new(&process(root.path()), SeatNo(3));
+    seed_per_seat(&seat, &seed(3)).await;
+    let checkpoint = seat.data.join("db_checkpoints/41");
+    std::fs::create_dir_all(&checkpoint).unwrap();
+    std::fs::write(checkpoint.join("000001.sst"), "x").unwrap();
+    let (global, shared) = open_shared(root.path()).await;
+    seat.migrate(&shared, SeatStore::Shared).await.unwrap();
+    assert_settled_on(&seat, &global, SeatStore::Shared, &seed(3)).await;
+    assert!(!seat.data.join("db_checkpoints").exists());
+}
+
+/// The first open of an unfenced seat refuses a partition that holds data:
+/// only a copy may fill it, and a copy fences first.
+#[tokio::test(flavor = "multi_thread")]
+async fn first_open_refuses_a_partition_with_data() {
+    let root = tempfile::tempdir().unwrap();
+    let seat = SeatStorage::new(&process(root.path()), SeatNo(5));
+    std::fs::create_dir_all(&seat.data).unwrap();
+    let (_global, shared) = open_shared(root.path()).await;
+    write_pairs(&shared.partition(seat.seat_no), &seed(5)).await;
+    assert!(matches!(
+        seat.open_shared(&shared).await,
+        Err(SeatStoreError::Inconsistent(_))
+    ));
+    assert_eq!(seat.marker().unwrap(), SeatStoreMarker::PerSeat);
+    assert_eq!(kind(&seat.database_path()).await.unwrap(), PathKind::Absent);
+}
+
+/// A deletion of the shared store a crash interrupted leaves nothing at the
+/// store's path; the next startup finishes it without opening anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_shared_store_deletion_is_finished() {
+    let root = tempfile::tempdir().unwrap();
+    let process = process(root.path());
+    let shared_path = shared_database_path(&process);
+    let deleting = deleting_path(&shared_path);
+    std::fs::create_dir_all(&deleting).unwrap();
+    std::fs::write(deleting.join("CURRENT"), "half deleted").unwrap();
+    prepare_seats(&process, &[], SeatStore::PerSeat)
+        .await
+        .unwrap();
+    assert!(!deleting.exists());
+    assert!(!shared_path.exists());
+
+    // A store no seat names is renamed away, then deleted.
+    drop(open_shared(root.path()).await);
+    prepare_seats(&process, &[], SeatStore::PerSeat)
+        .await
+        .unwrap();
+    assert!(!shared_path.exists());
+    assert!(!deleting.exists());
 }
