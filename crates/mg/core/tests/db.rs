@@ -846,14 +846,14 @@ const MIGRATIONS_BEFORE_SEAT_UNLOCK: [&str; 22] = [
     include_str!("../migrations/0022_seat_grants.sql"),
 ];
 
-/// The upgrade starts the unlock clock now with the active seats, so an MG
-/// keeps every seat it runs; it retires open quotes only when that leaves
-/// no free slot.
+/// The upgrade starts the unlock clock now with the active seats, and
+/// unlocks 3 on top of them, so an MG keeps every seat it runs, can still
+/// sell, and keeps open quotes valid.
 #[tokio::test]
 async fn seat_unlock_migration_starts_the_clock_with_the_active_seats() {
     // Active seats, plus one decommissioned and one transferred out, which
     // do not count.
-    for (active, unlocked, rotates) in [(0, 3, false), (2, 3, false), (5, 5, true)] {
+    for (active, unlocked) in [(0, 3), (2, 5), (5, 8)] {
         let dir = tempfile::tempdir().unwrap();
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(dir.path().join("mg.sqlite"))
@@ -905,6 +905,6 @@ async fn seat_unlock_migration_starts_the_clock_with_the_active_seats() {
         .unwrap();
         assert_eq!((base, limit), (i64::from(active), unlocked), "{active}");
         assert!((before_ms..=now_ms()).contains(&started_at_ms), "{active}");
-        assert_eq!(after != epoch, rotates, "{active} epoch");
+        assert_eq!(after, epoch, "{active} epoch");
     }
 }

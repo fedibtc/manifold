@@ -232,8 +232,8 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
 - `max_seats_per_mg_v2`, a limit on total seats for each MG, from 0 to 256.
   Optional: absent means 12;
 - `seat_unlock_start_seats` and `seat_unlock_per_week`, how fast an MG
-  unlocks seats: the start figure, or the seats it ran when its unlock clock
-  started if more, plus the rate for each whole week since
+  unlocks seats: the seats it ran when its unlock clock started, plus the
+  start figure, plus the rate for each whole week since
   ([REQ-seat-capacity-default](../crates/mg/specs/REQ-seat-capacity-default.md#unlock)).
   Each from 0 to 256, and each optional: absent means 3. 0 is a figure, not
   absence: a rate of 0 holds MGs at their start, and a start of 256 turns

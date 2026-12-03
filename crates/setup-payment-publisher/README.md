@@ -152,10 +152,10 @@ own, `"seat_disk_gb_btrfs"`, default 160, with the same bounds. Older MGs
 apply `seat_disk_gb` on btrfs too. Compare the fleet's writes per seat within
 one `data_filesystem` kind when tuning either figure.
 
-MGs from 0.1.23 on unlock seats gradually: an MG sells no more than
-`"seat_unlock_start_seats"` (default 3), or the seats it ran when it first
-started 0.1.23 if that is more, plus `"seat_unlock_per_week"` (default 3) for
-each whole week since. Both are from 0 to 256. A rate of 0 holds every MG at
+MGs from 0.1.23 on unlock seats gradually: an MG sells no more than the
+seats it ran when it first started 0.1.23, plus `"seat_unlock_start_seats"`
+(default 3), plus `"seat_unlock_per_week"` (default 3) for each whole week
+since. Both are from 0 to 256. A rate of 0 holds every MG at
 its start; a start of 256 turns the ramp off. MGs journal the limit as
 `unlock_max_seats` in the `seat capacity` telemetry.
 

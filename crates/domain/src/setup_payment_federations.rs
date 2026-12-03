@@ -114,13 +114,13 @@ pub const SETUP_PAYMENT_MAX_SEATS_PER_MG: u32 = 256;
 /// weeks rather than all at once.
 pub const DEFAULT_SEAT_UNLOCK_PER_WEEK: u32 = 3;
 
-/// Seats an MG may hold before its first unlocked week when a publication
-/// does not say.
+/// Seats an MG may add, to those it ran when its unlock clock started,
+/// before its first unlocked week when a publication does not say.
 pub const DEFAULT_SEAT_UNLOCK_START_SEATS: u32 = 3;
 
-/// The seats an MG has unlocked: [`Self::start_seats`], or the seats it ran
-/// when its unlock clock started if that is more, plus [`Self::per_week`]
-/// for each whole week since. Both figures are at most
+/// The seats an MG has unlocked: the seats it ran when its unlock clock
+/// started, plus [`Self::start_seats`], plus [`Self::per_week`] for each
+/// whole week since. Both figures are at most
 /// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`], so a start of that many unlocks every
 /// seat a publication can allow at once.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -146,7 +146,7 @@ impl SeatUnlock {
         let unlocked = u64::from(self.per_week).saturating_mul(whole_weeks);
         u32::try_from(unlocked)
             .unwrap_or(u32::MAX)
-            .saturating_add(base_seats.max(self.start_seats))
+            .saturating_add(base_seats.saturating_add(self.start_seats))
     }
 }
 
@@ -467,9 +467,9 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_seats_per_mg_v2: Option<u32>,
 
-    /// Seats an MG may hold before its first unlocked week, from 0 to
-    /// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`]; an MG that already ran more seats
-    /// when its unlock clock started keeps those ([`SeatUnlock`]). Optional on
+    /// Seats an MG may add, to those it ran when its unlock clock started,
+    /// before its first unlocked week, from 0 to
+    /// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`] ([`SeatUnlock`]). Optional on
     /// the wire: absent means [`DEFAULT_SEAT_UNLOCK_START_SEATS`]. The maximum
     /// unlocks every seat at once, which turns the ramp off.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -757,8 +757,9 @@ fn seat_unlock_defaults_each_figure_apart_and_is_bounded() {
     }
 }
 
-/// The start is a floor under the seats running when the clock started, not
-/// added to them, and each whole week adds the rate.
+/// The start adds to the seats running when the clock started, so an MG
+/// that upgrades with seats can still sell, and each whole week adds the
+/// rate.
 #[test]
 fn seat_unlock_grows_from_the_larger_of_the_start_and_the_base() {
     let unlock = SeatUnlock {
@@ -766,15 +767,16 @@ fn seat_unlock_grows_from_the_larger_of_the_start_and_the_base() {
         per_week: 2,
     };
     assert_eq!(unlock.max_seats(0, 0), 3);
-    assert_eq!(unlock.max_seats(1, 0), 3);
-    assert_eq!(unlock.max_seats(7, 0), 7);
+    assert_eq!(unlock.max_seats(1, 0), 4);
+    assert_eq!(unlock.max_seats(7, 0), 10);
     assert_eq!(unlock.max_seats(0, 1), 5);
-    assert_eq!(unlock.max_seats(7, 4), 15);
+    assert_eq!(unlock.max_seats(7, 4), 18);
     let frozen = SeatUnlock {
         start_seats: 3,
         per_week: 0,
     };
     assert_eq!(frozen.max_seats(0, 1_000), 3);
+    assert_eq!(frozen.max_seats(5, 1_000), 8);
     let most = SeatUnlock {
         start_seats: 256,
         per_week: 256,

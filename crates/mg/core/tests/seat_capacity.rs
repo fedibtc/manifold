@@ -39,9 +39,10 @@ fn unlock_limit_adds_the_rate_for_each_whole_week_since_the_clock_started() {
         clock(0).max_seats(unlock, started_at - Duration::from_secs(week)),
         3
     );
-    // An MG that upgraded with 5 seats keeps them and grows from there.
-    assert_eq!(clock(5).max_seats(unlock, at(0)), 5);
-    assert_eq!(clock(5).max_seats(unlock, at(2 * week)), 11);
+    // An MG that upgraded with 5 seats keeps them, gets the start on top,
+    // and grows from there.
+    assert_eq!(clock(5).max_seats(unlock, at(0)), 8);
+    assert_eq!(clock(5).max_seats(unlock, at(2 * week)), 14);
     // A week is 7 days of 86,400 seconds, not a calendar week.
     assert_eq!(week, 604_800);
 }
