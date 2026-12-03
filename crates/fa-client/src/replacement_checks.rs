@@ -9,6 +9,7 @@ use futures::{FutureExt as _, pin_mut};
 use tokio::sync::{Mutex, watch};
 
 use crate::formation::{PostFormedAuthority, invite_federation_id};
+use crate::transfer::TransferDestination;
 use crate::{
     DkgCompletionCallback, FaClient, FaError, FaIdentity, FaPayments, FaResult, FaStatus,
     FederationConsensusReader, FederationId, FormationFreshness, FormationId, GuardianTransfer,
@@ -245,8 +246,57 @@ where
             .start_guardian_transfer_locked(
                 &run,
                 receipt.candidate.seat_index,
-                approval,
-                payment_federation_id,
+                TransferDestination::Selected {
+                    approval,
+                    payment_federation_id,
+                },
+                completion_callback,
+                MaintenanceRunOptions::default(),
+            )
+            .await?)
+    }
+
+    /// Replace the guardian a receipt names, in a code-based federation,
+    /// with the guardian a code from its operator gives
+    /// ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+    ///
+    /// Like [`Self::request_guardian_replacement`], but the destination seat
+    /// comes from `code`, as [`Self::preview_replacement_seat_grant`]
+    /// previews it, and is free: there is no approval, payer or price cap.
+    /// The code is previewed again under the run first. A code that fails is
+    /// [`FaError::SeatGrants`] with one failure at index 0, and nothing is
+    /// started. A verified federation refuses a code as an invalid intent.
+    /// The call does not wait for another operation: it returns `Busy`, and
+    /// the caller can try again with the same receipt and code.
+    pub async fn request_guardian_replacement_from_seat_grant(
+        &self,
+        receipt: &ReplacementReceipt,
+        code: &str,
+        completion_callback: Option<DkgCompletionCallback>,
+    ) -> Result<GuardianTransfer, ReplacementStartError> {
+        let run = self
+            .inner
+            .run_guard
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| FaError::Busy)?;
+        let authority = self
+            .post_formed_authority(
+                self.fa_id()
+                    .map_err(|_| ReplacementStartError::InvalidReceipt)?,
+            )
+            .await
+            .map_err(|_| ReplacementStartError::InvalidReceipt)?;
+        if !receipt.matches(&self.inner.replacement_checks.issuer, &authority) {
+            return Err(ReplacementStartError::InvalidReceipt);
+        }
+        Ok(self
+            .start_guardian_transfer_locked(
+                &run,
+                receipt.candidate.seat_index,
+                TransferDestination::SeatGrant {
+                    code: code.to_owned(),
+                },
                 completion_callback,
                 MaintenanceRunOptions::default(),
             )

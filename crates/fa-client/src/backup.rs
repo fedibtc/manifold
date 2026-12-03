@@ -15,7 +15,7 @@ use fedimint_derive_secret::{ChildId, DerivableSecret};
 use nostr_sdk::{Keys, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 
-use crate::{FaError, FaResult};
+use crate::{FaError, FaResult, GuardianSource};
 
 pub(crate) const FA_BACKUP_EVENT_KIND: u16 = 37706;
 pub(crate) const FA_BACKUP_D_TAG: &str = "fedi-fi-backup:v1";
@@ -42,6 +42,11 @@ pub(crate) struct FaBackupPayload {
     /// Omitted when empty, so a payload without one keeps its earlier bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) past_hosts: Vec<FaBackupPastHost>,
+    /// Where the guardians came from. Omitted for a verified selection, so
+    /// such a payload keeps its earlier bytes and older readers; a payload
+    /// without it is from a verified selection.
+    #[serde(default, skip_serializing_if = "GuardianSource::is_verified_selection")]
+    pub(crate) guardian_source: GuardianSource,
 }
 
 /// An MG that may still hold the key share of a peer it no longer hosts.
@@ -264,6 +269,7 @@ mod tests {
             seats: vec![],
             liquidity: None,
             past_hosts: Vec::new(),
+            guardian_source: GuardianSource::VerifiedSelection,
         };
         let mut payload = payload;
         // Payload validation happens on open; use a fixture seat in DB-level tests.
@@ -320,6 +326,7 @@ mod tests {
             seats: vec![seat.clone(), seat],
             liquidity: None,
             past_hosts: Vec::new(),
+            guardian_source: GuardianSource::VerifiedSelection,
         };
         assert!(keys(7).seal(&payload).is_err());
     }
@@ -333,6 +340,7 @@ mod tests {
             seats: vec![],
             liquidity: None,
             past_hosts: Vec::new(),
+            guardian_source: GuardianSource::VerifiedSelection,
         };
         assert!(keys(1).seal(&payload).is_err());
     }

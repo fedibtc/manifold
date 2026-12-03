@@ -3,6 +3,7 @@ mod discovery;
 mod federation_stats;
 mod maintenance;
 mod recovery_policy;
+mod seat_grant_transfer;
 mod seat_grants;
 mod seat_purchase;
 mod selection;
@@ -4138,6 +4139,14 @@ async fn restored_snapshot_reports_backup_eligible_after_reconcile() {
         formed(&source.status()).origin,
         crate::FormedOrigin::ThisDevice
     );
+    assert_eq!(
+        formed(&source.status()).guardian_source,
+        crate::GuardianSource::VerifiedSelection
+    );
+    assert_eq!(
+        snapshot.guardian_source,
+        crate::GuardianSource::VerifiedSelection
+    );
 
     restored
         .inner
@@ -5936,6 +5945,10 @@ async fn legacy_formed_formation(
     assert_eq!(
         formation(&client.status()).phase,
         FormationPhase::PublishingSeatBindings
+    );
+    assert_eq!(
+        formation(&client.status()).guardian_source,
+        crate::GuardianSource::VerifiedSelection
     );
     let snapshot = formation(&client.status()).clone();
     client.inner.store.mark_formation_formed_for_test().await;

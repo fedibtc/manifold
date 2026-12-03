@@ -8,7 +8,7 @@ async fn candidate_client() -> (TestClient, Arc<MgState>) {
 
 /// Every guardian but the one at seat 0 reports it disconnected: it becomes a
 /// replacement candidate.
-async fn report_guardian_zero_down(client: &TestClient) {
+pub(super) async fn report_guardian_zero_down(client: &TestClient) {
     let authority = client
         .post_formed_authority(client.fa_id().unwrap())
         .await
