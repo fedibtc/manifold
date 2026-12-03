@@ -21,7 +21,11 @@ the new binding. It lists every past host: the MG identity, and the verified
 badge holder when known, of each source that a guardian transfer moved a peer
 away from. Destination selection excludes them, because a past host may still
 hold its key share. An empty list is omitted from the encoding, so a payload
-without one keeps its earlier bytes and older readers. The writer applies the
+without one keeps its earlier bytes and older readers. It names where the
+guardians came from when they came from guardian codes (SeatGrants); a
+verified selection omits it, with the same effect, and a payload without it
+is from a verified selection. A release from before this field cannot
+restore a code-based federation's payload. The writer applies the
 same validation as restore before it seals a payload, so a payload that
 restore refuses is never published.
 
