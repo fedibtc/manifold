@@ -25,7 +25,7 @@
     # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
     # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
     # MGs.
-    fedimint.url = "github:fedibtc/fedimint/e6dbd3851b84201cf68e93ca91f38931040caf22";
+    fedimint.url = "github:fedibtc/fedimint/22e3e131cb3ccfb8a9690efcd8ea5b69a00fb65f";
     # Stability Pool v2 module crates. MG bundles the server module; FLIP and
     # fa-client use the client.
     stability-pool = {
@@ -1041,7 +1041,7 @@
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
         fedimintdMetricVersion = "0.13.1";
-        fedimintSourceRev = "e6dbd3851b84201cf68e93ca91f38931040caf22";
+        fedimintSourceRev = "22e3e131cb3ccfb8a9690efcd8ea5b69a00fb65f";
         stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
         fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
