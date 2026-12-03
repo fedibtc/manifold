@@ -295,7 +295,9 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   fedimint 0.12 did, so publishing `true` is the rollback of that behaviour.
   `iroh_legacy_timeouts` starts each seat's fedimintd with 0.12's iroh QUIC
   timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1;
-  a seat takes a change when its fedimintd next starts.
+  a seat takes a change when its fedimintd next starts, or, under
+  `seat_runtime` = `single_process`, when the seat next starts in its
+  seats host.
   `walletv2_legacy_vote_delay` makes each seat vote the walletv2 block count
   one block further behind the chain tip, as 0.12 does; MGs apply a change
   to their running seats without restarting them. Guardians with a switch
