@@ -73,7 +73,7 @@ const WALLETV2_PEGIN_BLOCKS: &str = "8";
 /// is built from: `fedimintdMetricVersion` and `fedimintSourceRev` in
 /// `flake.nix`.
 const FEDIMINTD_VERSION: &str = "0.13.1";
-const FEDIMINTD_SOURCE_REV: &str = "30967ebcf37f246b753db0b6b4e1c9664fe45cc0";
+const FEDIMINTD_SOURCE_REV: &str = "778617d1823875dcbcdadb4f18c31f4c986d041d";
 const REPLAY_WALLET_DIR_ENV: &str = "MG_E2E_REPLAY_WALLET_DIR";
 const GATEWAY_CLI_BIN_ENV: &str = "FLIP_E2E_GATEWAY_CLI_BIN";
 /// fa-cli's local-E2E routes from advertised MG endpoint ids to loopback
@@ -556,6 +556,251 @@ async fn wait_for_every_guardian_in_session(
     })
     .await
     .map_err(|_| anyhow::anyhow!("guardians did not all reach the same session: {last}"))
+}
+
+/// Twelve seats on each of seven MGs: the memory of the seat processes after
+/// 30 minutes with a process per seat, then after 30 minutes in one seats
+/// host. Writes JSON lines to `MG_MEASURE_OUT`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a 70-minute measurement, run by hand"]
+async fn measure_seat_runtime_memory_under_defe() {
+    run_seat_runtime_measurement()
+        .await
+        .expect("seat runtime measurement");
+}
+
+const MEASURE_MGS: usize = 7;
+const MEASURE_SEATS: usize = 12;
+
+async fn run_seat_runtime_measurement() -> anyhow::Result<()> {
+    let out = PathBuf::from(env::var("MG_MEASURE_OUT").context("MG_MEASURE_OUT")?);
+    let settle = Duration::from_secs(
+        env::var("MG_MEASURE_SETTLE_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1800),
+    );
+    // The shipped MG is a release build; the e2e runner builds a dev one.
+    let manifold_guardian_bin = match env::var_os("MG_MEASURE_MANIFOLD_GUARDIAN_BIN") {
+        Some(path) => PathBuf::from(path),
+        None => locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")?,
+    };
+    eprintln!("measuring {}", manifold_guardian_bin.display());
+    let fa_cli_bin = locate_binary(FA_CLI_BIN_ENV, "fa-cli")?;
+    let mut defe = AsyncDefeClient::connect_from_env().await?;
+    let bitcoind_lease = defe.request_bitcoind(SharingMode::Exclusive).await?;
+    let ResourceDescriptor::Bitcoind(bitcoind) = &bitcoind_lease.descriptor else {
+        anyhow::bail!("expected bitcoind");
+    };
+    let nostr_relay_lease = defe.request_nostr_relay(SharingMode::Exclusive).await?;
+    let ResourceDescriptor::NostrRelay(nostr_relay) = &nostr_relay_lease.descriptor else {
+        anyhow::bail!("expected Nostr relay");
+    };
+    let setup_payment_keys =
+        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
+    let setup_payment_publisher = setup_payment_keys.public_key().to_string();
+    NostrRelayClient::connect(
+        &nostr_relay.url,
+        setup_payment_keys,
+        Duration::from_secs(10),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("connect publisher: {err}"))?
+    .publish_event(
+        EventBuilder::new(
+            Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
+            serde_json::json!({
+                "version": 1,
+                "fman_version": "0.1.0",
+                "federations": [],
+                "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
+                "seat_runtime": "single_process",
+            })
+            .to_string(),
+        )
+        .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("publish policy: {err}"))?;
+
+    let temp = mg_e2e_temp_dir()?;
+    eprintln!("measurement data dir: {}", temp.display());
+    let port_base = reserve_mg_port_grid(MEASURE_MGS)?;
+    let iroh_overrides =
+        local_iroh_overrides_for_grid(port_base, u16::try_from(MEASURE_SEATS)?, MEASURE_MGS);
+    let nostr = NostrEnv {
+        relay_urls: &nostr_relay.url,
+        holder_relay_url: &nostr_relay.url,
+        setup_payment_publisher: &setup_payment_publisher,
+    };
+    let (daemons, locators) = start_daemons(
+        &manifold_guardian_bin,
+        &temp,
+        bitcoind,
+        u32::try_from(MEASURE_SEATS)?,
+        port_base,
+        Some(&iroh_overrides),
+        MEASURE_MGS,
+        Some(nostr),
+        None,
+    )
+    .await;
+    offer_free_seats(&manifold_guardian_bin, &temp, MEASURE_MGS).await?;
+    for federation in 0..MEASURE_SEATS {
+        // An MG raises its memory seat limit from 4 only after several
+        // samples five minutes apart, so later formations wait for it.
+        let started = std::time::Instant::now();
+        loop {
+            let formed = run_fa_cli(
+                &fa_cli_bin,
+                &nostr_relay.url,
+                &mg_endpoint_addrs(&locators),
+                FaCliInvocation {
+                    extra_args: &[],
+                    resume_args: None,
+                    wallet_secret: None,
+                    output: FaCliOutput::Human,
+                    seat_price_msats: 0,
+                },
+                Some(&iroh_overrides),
+                MEASURE_MGS,
+                FA_CLI_TIMEOUT,
+            )
+            .await;
+            match formed {
+                Ok(_) => break,
+                Err(error) if started.elapsed() < Duration::from_secs(40 * 60) => {
+                    eprintln!("federation {federation} not formed yet: {error:#}");
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("form federation {federation}"));
+                }
+            }
+        }
+        eprintln!("formed federation {federation}");
+    }
+
+    measure_seat_processes(&daemons, "per_process", settle, &out).await?;
+
+    // Restarted, each MG reads the retained `single_process` runtime.
+    shutdown_daemons(daemons).await?;
+    let mut daemons = Vec::with_capacity(MEASURE_MGS);
+    for index in 0..MEASURE_MGS {
+        let mut daemon = spawn_manifold_guardian(
+            &manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &bitcoind.rpc_url,
+            &bitcoind.rpc_username,
+            &bitcoind.rpc_password,
+            port_base + u16::try_from(index)? * MG_PORT_STRIDE,
+            Some(&iroh_overrides),
+            Some(nostr),
+            None,
+        )?;
+        read_locator(&mut daemon, index).await?;
+        daemons.push(daemon);
+    }
+    measure_seat_processes(&daemons, "single_process", settle, &out).await?;
+    shutdown_daemons(daemons).await?;
+    defe.release(bitcoind_lease.handle_id).await?;
+    Ok(())
+}
+
+/// Wait `settle`, then sample every MG's direct children each 30 s for
+/// five minutes and append the per-MG means to `out`.
+async fn measure_seat_processes(
+    daemons: &[Child],
+    runtime: &str,
+    settle: Duration,
+    out: &Path,
+) -> anyhow::Result<()> {
+    eprintln!("{runtime}: settling for {}s", settle.as_secs());
+    tokio::time::sleep(settle).await;
+    let pids: Vec<u32> = daemons.iter().filter_map(Child::id).collect();
+    let mut sums = vec![[0_f64; 7]; pids.len()];
+    let samples = 10;
+    for _ in 0..samples {
+        for (index, pid) in pids.iter().enumerate() {
+            let sample = sample_children(*pid)?;
+            for (sum, value) in sums[index].iter_mut().zip(sample) {
+                *sum += value;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)?;
+    for (index, sum) in sums.iter().enumerate() {
+        let mean: Vec<f64> = sum.iter().map(|value| value / f64::from(samples)).collect();
+        let line = serde_json::json!({
+            "runtime": runtime,
+            "mg": index,
+            "children": mean[0],
+            "rss_bytes": mean[1],
+            "pss_bytes": mean[2],
+            "pss_anon_bytes": mean[3],
+            "rss_anon_bytes": mean[4],
+            "threads": mean[5],
+            "seats_running_children": mean[6],
+        });
+        use std::io::Write as _;
+        writeln!(file, "{line}")?;
+        eprintln!("{line}");
+    }
+    Ok(())
+}
+
+/// Totals over `parent`'s direct children: count, Rss, Pss, Pss_Anon,
+/// RssAnon, threads, and the children named fedimintd or mg-seats-host.
+fn sample_children(parent: u32) -> anyhow::Result<[f64; 7]> {
+    let mut totals = [0_f64; 7];
+    let task_dir = PathBuf::from(format!("/proc/{parent}/task"));
+    for task in std::fs::read_dir(&task_dir)? {
+        let Ok(children) = std::fs::read_to_string(task?.path().join("children")) else {
+            continue;
+        };
+        for child in children.split_whitespace() {
+            let Ok(rollup) = std::fs::read_to_string(format!("/proc/{child}/smaps_rollup")) else {
+                continue;
+            };
+            let Ok(status) = std::fs::read_to_string(format!("/proc/{child}/status")) else {
+                continue;
+            };
+            let kib = |text: &str, key: &str| -> f64 {
+                text.lines()
+                    .find_map(|line| line.strip_prefix(key))
+                    .and_then(|rest| {
+                        rest.trim()
+                            .trim_end_matches("kB")
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                    })
+                    .unwrap_or_default()
+                    * 1024.0
+            };
+            let cmdline = std::fs::read(format!("/proc/{child}/cmdline")).unwrap_or_default();
+            let argv0 = cmdline.split(|byte| *byte == 0).next().unwrap_or_default();
+            let name = Path::new(std::ffi::OsStr::from_bytes(argv0))
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            totals[0] += 1.0;
+            totals[1] += kib(&rollup, "Rss:");
+            totals[2] += kib(&rollup, "Pss:");
+            totals[3] += kib(&rollup, "Pss_Anon:");
+            totals[4] += kib(&status, "RssAnon:");
+            totals[5] += kib(&status, "Threads:") / 1024.0;
+            if name == "fedimintd" || name == "mg-seats-host" {
+                totals[6] += 1.0;
+            }
+        }
+    }
+    Ok(totals)
 }
 
 /// Four operators each hand the FA one guardian code, and the FA forms from

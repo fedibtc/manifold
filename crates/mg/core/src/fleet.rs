@@ -812,6 +812,14 @@ impl Fleet {
             .collect::<Vec<_>>();
         journals.sort();
         journals.insert(0, SafeEventJournal::Mg);
+        // Listed once a seats host has written it, and kept after the MG
+        // returns to a process per seat so its tail can still be collected.
+        if self
+            .safe_event_journal_dir(&SafeEventJournal::SeatsHost)
+            .is_some()
+        {
+            journals.push(SafeEventJournal::SeatsHost);
+        }
         journals
     }
 
@@ -821,6 +829,10 @@ impl Fleet {
             SafeEventJournal::Seat { seat_id } => self.seat_by_id(seat_id).map(|seat| {
                 crate::seat_process::safe_event_dir(&self.config.process, seat.facts().seat_no)
             }),
+            SafeEventJournal::SeatsHost => Some(crate::seat_process::seats_host_safe_event_dir(
+                &self.config.process,
+            ))
+            .filter(|directory| directory.is_dir()),
         }
     }
 

@@ -287,9 +287,9 @@ fedimint-mintv2-client = { path = ".nix-deps/fedimint/modules/fedimint-mintv2-cl
 fedimint-mintv2-common = { path = ".nix-deps/fedimint/modules/fedimint-mintv2-common" }
 fedimint-rocksdb = { path = ".nix-deps/fedimint/fedimint-rocksdb" }
 fedimint-server = { path = ".nix-deps/fedimint/fedimint-server" }
-fedimint-server-ui = { path = ".nix-deps/fedimint/fedimint-server-ui" }
 fedimint-server-bitcoin-rpc = { path = ".nix-deps/fedimint/fedimint-server-bitcoin-rpc" }
 fedimint-server-core = { path = ".nix-deps/fedimint/fedimint-server-core" }
+fedimint-server-ui = { path = ".nix-deps/fedimint/fedimint-server-ui" }
 fedimint-tbs = { path = ".nix-deps/fedimint/crypto/tbs" }
 fedimint-tpe = { path = ".nix-deps/fedimint/crypto/tpe" }
 fedimint-util-error = { path = ".nix-deps/fedimint/fedimint-util-error" }

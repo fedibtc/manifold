@@ -21,5 +21,11 @@ fedimint-server-ui = "0.13.1"
 fedimintd = { workspace = true }
 futures = "0.3"
 mg-core = { path = "../core" }
-tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
 tracing = "0.1"

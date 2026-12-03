@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use fedi_decentralized_domain::SeatRuntime;
+use fedi_decentralized_service_manifold_guardian::SeatId;
 use fedimint_server::config::driven::{read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -103,11 +104,19 @@ pub enum HostBitcoin {
     },
 }
 
+/// One run of a seat in the host: from its [`ToHost::Start`] to its
+/// [`FromHost::Exited`]. The daemon numbers runs once per daemon, so a frame
+/// about an earlier run of a seat never reaches a later one.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct SeatRun(u64);
+
 /// One seat for the host to run.
 // No `Debug`: carries the seat's API password.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SeatLaunch {
     pub seat_no: u32,
+    /// Names the seat in the host's logs.
+    pub seat_id: SeatId,
     /// The seat's fedimintd data directory.
     pub data_dir: PathBuf,
     pub bind_p2p: SocketAddr,
@@ -115,7 +124,6 @@ pub struct SeatLaunch {
     pub bind_ui: SocketAddr,
     pub bind_metrics: SocketAddr,
     pub api_auth: String,
-    pub features: Features,
     pub database: SeatDatabase,
 }
 
@@ -133,12 +141,20 @@ pub enum SeatDatabase {
 #[derive(Serialize, Deserialize)]
 pub enum ToHost {
     /// Run a seat. Its control stream follows in [`ToHost::Control`].
-    Start(SeatLaunch),
-    /// Stop a seat; the host answers with [`FromHost::Exited`].
-    Stop { seat_no: u32 },
-    /// Bytes of a seat's driven-DKG control stream, daemon to seat.
+    Start {
+        run: SeatRun,
+        /// The switches the run starts with, as a separate `fedimintd`
+        /// reads them from its environment; the host applies those fixed
+        /// at start before the seat builds its endpoints.
+        features: Features,
+        launch: SeatLaunch,
+    },
+    /// Stop a run; the host answers with [`FromHost::Exited`] once it has
+    /// ended, unless it already did.
+    Stop { run: SeatRun },
+    /// Bytes of a run's driven-DKG control stream, daemon to seat.
     Control {
-        seat_no: u32,
+        run: SeatRun,
         #[serde(with = "serde_bytes")]
         bytes: Vec<u8>,
     },
@@ -146,14 +162,15 @@ pub enum ToHost {
 
 #[derive(Serialize, Deserialize)]
 pub enum FromHost {
-    /// Bytes of a seat's driven-DKG control stream, seat to daemon.
+    /// Bytes of a run's driven-DKG control stream, seat to daemon.
     Control {
-        seat_no: u32,
+        run: SeatRun,
         #[serde(with = "serde_bytes")]
         bytes: Vec<u8>,
     },
-    /// The seat stopped and closed its database and endpoints.
-    Exited { seat_no: u32, outcome: SeatOutcome },
+    /// The run ended and every task of its guardian finished, so its
+    /// database and ports are free. Sent once per run.
+    Exited { run: SeatRun, outcome: SeatOutcome },
 }
 
 /// How a seat in the host ended.
@@ -176,13 +193,30 @@ pub struct SeatsHost {
     /// changes over their control streams.
     features: tokio::sync::watch::Receiver<Features>,
     running: Mutex<Option<RunningHost>>,
+    generations: std::sync::atomic::AtomicU64,
+    runs: std::sync::atomic::AtomicU64,
+    this: std::sync::Weak<SeatsHost>,
 }
 
 struct RunningHost {
+    /// Tells this host apart from the ones before and after it.
+    generation: u64,
     child: Child,
     to_host: mpsc::UnboundedSender<ToHost>,
-    seats: Arc<StdMutex<HashMap<u32, SeatRoute>>>,
+    seats: Arc<StdMutex<HashMap<SeatRun, SeatRoute>>>,
+    reader: JoinHandle<()>,
     tasks: Vec<JoinHandle<()>>,
+}
+
+impl RunningHost {
+    /// Whether the host process runs and its control channel still carries
+    /// frames both ways. A host that lost its channel cannot run or stop a
+    /// seat, and its seats were already reported ended.
+    fn is_usable(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+            && !self.to_host.is_closed()
+            && !self.reader.is_finished()
+    }
 }
 
 struct SeatRoute {
@@ -192,6 +226,7 @@ struct SeatRoute {
 
 impl Drop for RunningHost {
     fn drop(&mut self) {
+        self.reader.abort();
         for task in &self.tasks {
             task.abort();
         }
@@ -204,11 +239,14 @@ impl SeatsHost {
         launch: HostLaunch,
         features: tokio::sync::watch::Receiver<Features>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|this| Self {
             config,
             launch,
             features,
             running: Mutex::new(None),
+            generations: std::sync::atomic::AtomicU64::new(0),
+            runs: std::sync::atomic::AtomicU64::new(0),
+            this: this.clone(),
         })
     }
 
@@ -231,14 +269,24 @@ impl SeatsHost {
         let seat_no = seat.seat_no;
         let mut running = self.running.lock().await;
         if let Some(host) = running.as_mut()
-            && !matches!(host.child.try_wait(), Ok(None))
+            && !host.is_usable()
         {
+            // Reaped before a new host starts: no seat may run in two hosts.
+            if let Err(error) = host.child.kill().await {
+                tracing::warn!(%error, "could not end the previous seats host");
+                return Err(spawn_error(error));
+            }
             *running = None;
         }
         if running.is_none() {
             *running = Some(self.spawn().await?);
         }
         let host = running.as_mut().expect("host started above");
+        let run = SeatRun(self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        // Read under the lock, so the host receives the switches in the
+        // order they changed: the host sets those fixed at start
+        // process-wide, and a later start must not undo a newer value.
+        let features = self.features.borrow().clone();
 
         let (daemon_end, bridge_end) =
             std::os::unix::net::UnixStream::pair().map_err(spawn_error)?;
@@ -250,27 +298,30 @@ impl SeatsHost {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (exit_tx, exit_rx) = oneshot::channel();
         host.seats.lock().expect("seat routes lock").insert(
-            seat_no,
+            run,
             SeatRoute {
                 control: control_tx,
                 exit: exit_tx,
             },
         );
         host.tasks.push(tokio::spawn(bridge(
-            seat_no,
+            run,
             bridge_end,
             control_rx,
             host.to_host.clone(),
         )));
-        if host.to_host.send(ToHost::Start(seat)).is_err() {
-            host.seats
-                .lock()
-                .expect("seat routes lock")
-                .remove(&seat_no);
+        let start = ToHost::Start {
+            run,
+            features,
+            launch: seat,
+        };
+        if host.to_host.send(start).is_err() {
+            host.seats.lock().expect("seat routes lock").remove(&run);
         }
         Ok((
             HostedSeat {
                 seat_no,
+                run,
                 host: self.clone(),
                 exit: Some(exit_rx),
             },
@@ -297,27 +348,37 @@ impl SeatsHost {
                 }
             }
         });
-        let seats = Arc::new(StdMutex::new(HashMap::<u32, SeatRoute>::new()));
-        let reader = tokio::spawn(read_host(read, seats.clone()));
-        let mut tasks = vec![writer, reader];
+        let seats = Arc::new(StdMutex::new(HashMap::<SeatRun, SeatRoute>::new()));
+        let generation = self
+            .generations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let reader = tokio::spawn(read_host(
+            read,
+            seats.clone(),
+            self.this.clone(),
+            generation,
+        ));
+        let mut tasks = vec![writer];
         tasks.extend(pumps);
         Ok(RunningHost {
+            generation,
             child,
             to_host,
             seats,
+            reader,
             tasks,
         })
     }
 
     /// Ask the host to stop a seat and wait for it to report the exit. A host
     /// that does not answer in time is wedged: kill it, ending every seat.
-    async fn stop_seat(&self, seat_no: u32, exit: oneshot::Receiver<SeatOutcome>) {
+    async fn stop_seat(&self, seat_no: u32, run: SeatRun, exit: oneshot::Receiver<SeatOutcome>) {
         {
             let running = self.running.lock().await;
             let Some(host) = running.as_ref() else {
                 return;
             };
-            if host.to_host.send(ToHost::Stop { seat_no }).is_err() {
+            if host.to_host.send(ToHost::Stop { run }).is_err() {
                 return;
             }
         }
@@ -331,7 +392,7 @@ impl SeatsHost {
         }
     }
 
-    /// End the host process and every seat in it.
+    /// End the host process and every seat in it, and reap it.
     async fn kill(&self) {
         let mut running = self.running.lock().await;
         if let Some(mut host) = running.take() {
@@ -341,12 +402,25 @@ impl SeatsHost {
             host.seats.lock().expect("seat routes lock").clear();
         }
     }
+
+    /// [`Self::kill`], if `generation` is still the running host.
+    async fn kill_generation(&self, generation: u64) {
+        let mut running = self.running.lock().await;
+        if running
+            .as_ref()
+            .is_some_and(|host| host.generation == generation)
+            && let Some(mut host) = running.take()
+            && let Err(error) = host.child.kill().await
+        {
+            tracing::warn!(%error, "could not kill the seats host");
+        }
+    }
 }
 
 /// Carry one seat's control stream between its daemon-side socket and the
 /// host channel.
 async fn bridge(
-    seat_no: u32,
+    run: SeatRun,
     socket: tokio::net::UnixStream,
     mut from_host: mpsc::UnboundedReceiver<Vec<u8>>,
     to_host: mpsc::UnboundedSender<ToHost>,
@@ -359,7 +433,7 @@ async fn bridge(
                 Ok(0) | Err(_) => return,
                 Ok(read) => {
                     let frame = ToHost::Control {
-                        seat_no,
+                        run,
                         bytes: buffer[..read].to_vec(),
                     };
                     if to_host.send(frame).is_err() {
@@ -386,7 +460,9 @@ async fn bridge(
 
 async fn read_host(
     mut read: tokio::net::unix::OwnedReadHalf,
-    seats: Arc<StdMutex<HashMap<u32, SeatRoute>>>,
+    seats: Arc<StdMutex<HashMap<SeatRun, SeatRoute>>>,
+    host: std::sync::Weak<SeatsHost>,
+    generation: u64,
 ) {
     loop {
         let frame = match read_frame::<_, FromHost>(&mut read).await {
@@ -397,25 +473,31 @@ async fn read_host(
             }
         };
         match frame {
-            FromHost::Control { seat_no, bytes } => {
-                if let Some(route) = seats.lock().expect("seat routes lock").get(&seat_no) {
+            FromHost::Control { run, bytes } => {
+                if let Some(route) = seats.lock().expect("seat routes lock").get(&run) {
                     let _ = route.control.send(bytes);
                 }
             }
-            FromHost::Exited { seat_no, outcome } => {
-                if let Some(route) = seats.lock().expect("seat routes lock").remove(&seat_no) {
+            FromHost::Exited { run, outcome } => {
+                if let Some(route) = seats.lock().expect("seat routes lock").remove(&run) {
                     let _ = route.exit.send(outcome);
                 }
             }
         }
     }
-    // The host is gone: every seat in it has ended.
+    // Without its channel the host can no longer be told to stop a seat.
+    // End and reap it before reporting its seats ended, so a seat the loop
+    // restarts never runs beside its old instance.
+    if let Some(host) = host.upgrade() {
+        host.kill_generation(generation).await;
+    }
     seats.lock().expect("seat routes lock").clear();
 }
 
 /// One seat running in the host.
 pub(crate) struct HostedSeat {
     seat_no: u32,
+    run: SeatRun,
     host: Arc<SeatsHost>,
     /// `None` once the exit was observed.
     exit: Option<oneshot::Receiver<SeatOutcome>>,
@@ -450,7 +532,7 @@ impl HostedSeat {
     /// Stop the seat and return once the host released it.
     pub(crate) async fn stop(&mut self) {
         if let Some(exit) = self.exit.take() {
-            self.host.stop_seat(self.seat_no, exit).await;
+            self.host.stop_seat(self.seat_no, self.run, exit).await;
         }
     }
 }
@@ -465,10 +547,7 @@ pub(crate) enum SeatExit {
 impl SeatExit {
     /// The exit the seat loop judges, in the terms of a child process: a
     /// session-boundary stop carries fedimintd's session-boundary exit code.
-    pub(crate) fn observed(
-        self,
-        seat_id: fedi_decentralized_service_manifold_guardian::SeatId,
-    ) -> ObservedSeatExit {
+    pub(crate) fn observed(self, seat_id: SeatId) -> ObservedSeatExit {
         let status_code = match self {
             Self::Ended(SeatOutcome::SessionBoundary) => Some(SESSION_BOUNDARY_EXIT_CODE),
             Self::Ended(SeatOutcome::Stopped) => Some(0),
@@ -489,3 +568,6 @@ fn spawn_error(source: std::io::Error) -> SeatProcessError {
         source,
     }
 }
+
+#[cfg(test)]
+mod tests;
