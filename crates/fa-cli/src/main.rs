@@ -977,7 +977,8 @@ impl FaNostrClient for CliRegistry {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Prefers the post-quantum hybrid key exchange.
+    let _ = fedimint_core::rustls::crypto_provider().install_default();
     let args = AppArgs::parse();
     execute(args).await
 }
