@@ -884,6 +884,7 @@ pub(crate) async fn serve(context: DaemonContext) -> anyhow::Result<()> {
     let endpoint = if std::env::var_os("DEV_DEFE_SOCKET_PATH").is_some() {
         Endpoint::builder(presets::N0DisableRelay)
             .secret_key(secret_key)
+            .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()))
             .clear_ip_transports()
             .bind_addr(context.args.public_bind_address)
             .context("failed to configure Public Liquidity API Iroh bind address")?
@@ -892,6 +893,7 @@ pub(crate) async fn serve(context: DaemonContext) -> anyhow::Result<()> {
     } else {
         Endpoint::builder(presets::N0)
             .secret_key(secret_key)
+            .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()))
             .clear_ip_transports()
             .bind_addr(context.args.public_bind_address)
             .context("failed to configure Public Liquidity API Iroh bind address")?
