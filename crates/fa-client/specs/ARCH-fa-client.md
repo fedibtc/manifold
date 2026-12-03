@@ -926,9 +926,11 @@ also asks its MG for `GetVersion`. The result uses the formation's error
 groups, with one more: `AlreadyInFederation` for a code whose MG shares a
 service key with a current guardian, or whose MG identity hosts or hosted a
 peer of the federation. An MG without a badge has no holder, so the custody
-check covers only its identity. An MG below
-`CODE_SEAT_TRANSFER_API_VERSION`, or on another line, is
-`GuardianIncompatible`.
+check covers only its identity. An MG on another line, or one that answers
+below `CODE_SEAT_TRANSFER_API_VERSION`, is `GuardianIncompatible`. Every MG
+release that issues guardian codes is at that version, so the version check
+is defensive: no deployed MG takes part in code-based formation but not in
+replacement.
 
 `request_guardian_replacement_from_seat_grant` checks its receipt like
 `request_guardian_replacement`, then previews the code again within the run
@@ -942,8 +944,8 @@ any transfer, except that the destination must answer at
 never reselects: when the MG refuses the creation with `OfferChanged`, the FA
 quotes the same grant again until the run deadline, as formation does. A
 quote or creation refused because the code is unusable or the MG is full
-created no seat, since the MG answers a replay of the quote that used the
-grant with that seat, so it closes the transfer with `FaError::SeatGrants`.
+created no seat, since a replay of a quote the MG already accepted returns
+the existing seat; it closes the transfer with `FaError::SeatGrants`.
 The rest of the move is the same as for any transfer, including resume and
 the transfer loop; the destination keeps no badge holder.
 

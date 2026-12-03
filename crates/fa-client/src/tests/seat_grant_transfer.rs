@@ -267,8 +267,9 @@ async fn a_replacement_code_is_reported_by_what_the_fa_can_do() {
 }
 
 /// A seat from a code is pulled without a badge proof, which sources take
-/// only from MG API version 3. A destination below it, though it can
-/// transfer verified seats, is refused before it is quoted or bought.
+/// only from MG API version 3. Every release that issues codes is at it, so
+/// the check is defensive: an MG that answers below it anyway is refused
+/// before it is quoted or bought.
 #[tokio::test]
 async fn the_destination_of_a_code_must_pull_without_a_badge() {
     let mg_state = Arc::new(MgState::default());

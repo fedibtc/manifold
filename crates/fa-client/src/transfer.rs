@@ -380,7 +380,8 @@ where
     ///
     /// The destination must answer with support, since the FA would pay it.
     /// A seat from a guardian code needs `CODE_SEAT_TRANSFER_API_VERSION`,
-    /// at which the destination pulls without a badge proof.
+    /// at which the destination pulls without a badge proof. Every release
+    /// that issues codes is at it, so that check is defensive.
     /// The source must not answer without support, but a source probe that
     /// fails any other way does not block: a guardian usually needs a new
     /// host because its MG is down, and the move waits for the source anyway.

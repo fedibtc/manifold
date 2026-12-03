@@ -121,6 +121,9 @@ impl DestinationAdmission {
     /// destination without a badge pulls without an admission proof, which
     /// sources take only from `CODE_SEAT_TRANSFER_API_VERSION`
     /// ([SPEC-guardian-transfer](../../mg/specs/SPEC-guardian-transfer.md#enabling-transfer)).
+    /// Every MG release that issues guardian codes is already at that
+    /// version, so for a code seat this check is defensive: it refuses an
+    /// MG that answers below it instead of assuming none does.
     pub(crate) fn destination_api_version(&self) -> MgApiVersion {
         match self {
             Self::PeerBadge { .. } => GUARDIAN_TRANSFER_V2_API_VERSION,
@@ -600,9 +603,10 @@ where
                 )
                 .await
             {
-                // The MG refuses a replay of the quote that used the grant
-                // with that seat, so these refusals created no seat: the code
-                // was used by another quote or revoked, or the MG is full.
+                // A replay of a quote the MG already accepted returns the
+                // existing seat, so these refusals mean no seat was created:
+                // the code was used by another quote or revoked, or the MG is
+                // full.
                 Err(FaError::Mg(failure))
                     if purchase.admission.seat_grant().is_some()
                         && matches!(
