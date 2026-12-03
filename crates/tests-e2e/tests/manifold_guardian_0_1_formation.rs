@@ -73,7 +73,7 @@ const WALLETV2_PEGIN_BLOCKS: &str = "8";
 /// is built from: `fedimintdMetricVersion` and `fedimintSourceRev` in
 /// `flake.nix`.
 const FEDIMINTD_VERSION: &str = "0.13.1";
-const FEDIMINTD_SOURCE_REV: &str = "778617d1823875dcbcdadb4f18c31f4c986d041d";
+const FEDIMINTD_SOURCE_REV: &str = "74d59b6b95256199975e937c84fc2b8ca8222b24";
 const REPLAY_WALLET_DIR_ENV: &str = "MG_E2E_REPLAY_WALLET_DIR";
 const GATEWAY_CLI_BIN_ENV: &str = "FLIP_E2E_GATEWAY_CLI_BIN";
 /// fa-cli's local-E2E routes from advertised MG endpoint ids to loopback
@@ -497,6 +497,10 @@ async fn run_single_process_formation() -> anyhow::Result<()> {
         hosts.push(host);
     }
     wait_for_every_guardian_in_session(&fedimint_cli, GUARDIAN_COUNT).await?;
+    for index in 0..GUARDIAN_COUNT {
+        let first_seat_base = port_base + u16::try_from(index)? * MG_PORT_STRIDE;
+        assert_seats_host_seat_metrics(first_seat_base + 3).await?;
+    }
 
     // A host that dies ends its seat; the seat loop starts a new host, and
     // the guardian rejoins consensus from its own database.
@@ -526,6 +530,37 @@ async fn run_single_process_formation() -> anyhow::Result<()> {
     shutdown_daemons(daemons).await?;
     defe.release(bitcoind_lease.handle_id).await?;
     std::fs::remove_dir_all(&temp)?;
+    Ok(())
+}
+
+/// A hosted seat's metrics port serves its guardian's own registry, whose
+/// consensus families a seats host keeps out of the process registry, and
+/// names each family once although it also serves the process registry.
+async fn assert_seats_host_seat_metrics(metrics_port: u16) -> anyhow::Result<()> {
+    let body = reqwest::get(format!("http://127.0.0.1:{metrics_port}/metrics"))
+        .await
+        .with_context(|| format!("scrape seat metrics port {metrics_port}"))?
+        .error_for_status()?
+        .text()
+        .await?;
+    let mut families = BTreeSet::new();
+    for family in body.lines().filter_map(|line| line.strip_prefix("# TYPE ")) {
+        let name = family.split(' ').next().unwrap_or_default();
+        anyhow::ensure!(
+            families.insert(name.to_owned()),
+            "seat metrics port {metrics_port} names {name} twice"
+        );
+    }
+    for family in [
+        "fm_consensus_sessions_completed_total",
+        "fm_peer_send_duration_seconds",
+        "fm_walletv2_block_count",
+    ] {
+        anyhow::ensure!(
+            families.contains(family),
+            "seat metrics port {metrics_port} does not serve its guardian's {family}"
+        );
+    }
     Ok(())
 }
 
