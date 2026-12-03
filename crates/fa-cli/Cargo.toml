@@ -42,7 +42,6 @@ lightning-invoice = "0.34.2"
 locked-payments = { path = "../locked-payments" }
 nostr-sdk = "0.44"
 rand = "0.8"
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
 secp256k1 = { version = "0.30", features = ["rand"] }
 serde.workspace = true
 serde_json.workspace = true
