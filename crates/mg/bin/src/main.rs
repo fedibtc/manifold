@@ -337,6 +337,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         })
         .transpose()?;
     init_daemon_logging(args.data_dir.join("safe-events").join("fman"))?;
+    // Created first, so that a first start measures its filesystem.
+    tokio::fs::create_dir_all(&args.data_dir).await?;
     // Measured once: the disk seat limit divides the size by the kind's
     // per-seat figure, and the resource sample reports both.
     let data_filesystem_kind = mg_core::seat_capacity::FilesystemKind::of(&args.data_dir);
@@ -345,21 +347,29 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             tracing::warn!(%error, "cannot measure the data filesystem; no disk seat limit");
         })
         .ok();
-    // Before any database opens, so that their new files take the attribute.
+    // Before any seat runs, so that its new files take the attribute.
     #[cfg(target_os = "linux")]
     if data_filesystem_kind == mg_core::seat_capacity::FilesystemKind::BTRFS {
-        let data_dir = args.data_dir.clone();
-        match tokio::task::spawn_blocking(move || mg_core::nocow::disable_copy_on_write(&data_dir))
+        let seats_dir = args.data_dir.join("seats");
+        tokio::fs::create_dir_all(&seats_dir).await?;
+        match tokio::task::spawn_blocking(move || mg_core::nocow::disable_copy_on_write(&seats_dir))
             .await?
         {
-            Ok(changed) => {
+            Ok(mg_core::nocow::Outcome::Walked { changed, failed }) => {
                 tracing::info!(
                     changed,
-                    "turned off btrfs copy-on-write in the data directory"
+                    failed,
+                    "turned off btrfs copy-on-write for the seats"
+                );
+            }
+            Ok(mg_core::nocow::Outcome::MultiDevice { devices }) => {
+                tracing::info!(
+                    devices,
+                    "kept btrfs copy-on-write for the seats: the filesystem spans several devices, whose copies only copy-on-write data can be repaired from"
                 );
             }
             Err(error) => {
-                tracing::warn!(%error, "cannot turn off btrfs copy-on-write in the data directory");
+                tracing::warn!(%error, "cannot turn off btrfs copy-on-write for the seats");
             }
         }
     }
@@ -412,7 +422,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
     // Phase one: complete operator onboarding before opening any fleet,
     // including restored guardian children.
-    tokio::fs::create_dir_all(&args.data_dir).await?;
     let db = mg_core::db::Db::open(&args.data_dir).await?;
     #[cfg(target_os = "linux")]
     heap_profile::spawn();
