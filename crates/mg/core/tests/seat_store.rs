@@ -481,7 +481,7 @@ async fn prepare_seats_moves_every_seat_and_deletes_an_unused_shared_store() {
     )
     .await
     .unwrap();
-    assert!(!shared_path.exists());
+    assert!(!root.path().join("seats/shared").exists());
     assert_eq!(per_seat_pairs(&formed).await, pairs);
 }
 
@@ -743,7 +743,7 @@ async fn an_interrupted_shared_store_deletion_is_finished() {
     let root = tempfile::tempdir().unwrap();
     let process = process(root.path());
     let shared_path = shared_database_path(&process);
-    let deleting = deleting_path(&shared_path);
+    let deleting = deleting_path(&process);
     std::fs::create_dir_all(&deleting).unwrap();
     std::fs::write(deleting.join("CURRENT"), "half deleted").unwrap();
     prepare_seats(&process, &[], SeatStore::PerSeat)
@@ -758,6 +758,7 @@ async fn an_interrupted_shared_store_deletion_is_finished() {
         .await
         .unwrap();
     assert!(!shared_path.exists());
+    assert!(!root.path().join("seats/shared").exists());
     assert!(!deleting.exists());
 }
 
@@ -1022,6 +1023,7 @@ async fn a_reverse_copy_that_fails_midway_keeps_the_seat_on_its_shared_data() {
         );
         assert_eq!(stuck.marker().unwrap(), SeatStoreMarker::PerSeat);
         assert_eq!(per_seat_pairs(&stuck).await, seed(0));
-        assert!(!shared_database_path(&process).exists());
+        // The check the downgrade procedure gives operators.
+        assert!(!root.path().join("seats/shared").exists());
     }
 }

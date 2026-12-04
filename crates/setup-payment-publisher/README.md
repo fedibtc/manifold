@@ -88,6 +88,8 @@ that does not know the value runs its seats per process; one before
 set another value and let the MGs switch before downgrading. A switch can
 leave a seat in the shared store, when its move back fails (for example on a
 full disk); the MG then runs it from there and tries again at its next start.
+If putting it back fails too, for example because its directory cannot be
+written, that seat does not start until a later start moves it.
 Downgrade an MG only once `<data dir>/seats/shared` no longer exists: the MG
 deletes it, and logs `Deleted the shared seat store: no seat uses it`, when
 every seat is back on its own database.

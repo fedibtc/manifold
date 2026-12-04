@@ -369,7 +369,7 @@ impl SeatStorage {
 
 /// The MG's shared RocksDB.
 pub fn shared_database_path(process: &SeatProcessConfig) -> PathBuf {
-    process.data_root.join("seats").join("shared").join(DB_FILE)
+    shared_dir(process).join(DB_FILE)
 }
 
 /// Move every stopped seat in `seats` to `to`, finishing whatever a crash
@@ -389,7 +389,7 @@ pub async fn prepare_seats(
     to: SeatStore,
 ) -> Result<bool, SeatStoreError> {
     let shared_path = shared_database_path(process);
-    let deleting = deleting_path(&shared_path);
+    let deleting = deleting_path(process);
     // A deletion a crash interrupted: nothing in it is authoritative.
     remove_any(&deleting).await?;
     let marked = marked_seats(process).await?;
@@ -409,7 +409,7 @@ pub async fn prepare_seats(
         }
     }
     if to == SeatStore::PerSeat && marked.is_empty() {
-        delete_shared_store(&shared_path).await?;
+        delete_shared_store(process).await?;
         return Ok(false);
     }
     {
@@ -437,7 +437,7 @@ pub async fn prepare_seats(
     }
     let shared_in_use = !marked_seats(process).await?.is_empty();
     if to == SeatStore::PerSeat && !shared_in_use {
-        delete_shared_store(&shared_path).await?;
+        delete_shared_store(process).await?;
     }
     Ok(shared_in_use)
 }
@@ -506,27 +506,33 @@ async fn put_back(seat: &SeatStorage, shared: &SharedStore) -> Result<(), SeatSt
     seat.migrate(shared, back).await
 }
 
-/// Delete the shared store, which no seat names. Renamed away first, so a
-/// crash midway never leaves a half-deleted store at its path for the next
-/// start to open.
-async fn delete_shared_store(shared_path: &Path) -> Result<(), SeatStoreError> {
-    if kind(shared_path).await? != PathKind::Absent {
-        let deleting = deleting_path(shared_path);
-        tokio::fs::rename(shared_path, &deleting)
+/// Delete the shared store, which no seat names, with the `seats/shared`
+/// directory that holds it: its absence is what an operator checks before
+/// a downgrade. Renamed away first, so a crash midway never leaves a
+/// half-deleted store at its path for the next start to open.
+async fn delete_shared_store(process: &SeatProcessConfig) -> Result<(), SeatStoreError> {
+    let shared_dir = shared_dir(process);
+    if kind(&shared_dir).await? != PathKind::Absent {
+        let deleting = deleting_path(process);
+        tokio::fs::rename(&shared_dir, &deleting)
             .await
-            .map_err(|source| SeatStoreError::io("rename", shared_path.to_owned(), source))?;
-        if let Some(parent) = shared_path.parent() {
-            sync_dir(parent).await?;
-        }
+            .map_err(|source| SeatStoreError::io("rename", shared_dir.clone(), source))?;
+        sync_dir(&process.data_root.join("seats")).await?;
         remove_any(&deleting).await?;
         tracing::info!("Deleted the shared seat store: no seat uses it");
     }
-    remove_any(&rocksdb_lock_path(shared_path)).await
+    Ok(())
 }
 
-/// Where the shared store goes while it is deleted.
-fn deleting_path(shared_path: &Path) -> PathBuf {
-    shared_path.with_file_name("database-deleting")
+/// `seats/shared`, which holds the shared store and its lock and nothing
+/// else.
+fn shared_dir(process: &SeatProcessConfig) -> PathBuf {
+    process.data_root.join("seats").join("shared")
+}
+
+/// Where `seats/shared` goes while it is deleted.
+fn deleting_path(process: &SeatProcessConfig) -> PathBuf {
+    process.data_root.join("seats").join("shared-deleting")
 }
 
 /// The marker of every seat directory whose marker is anything but
