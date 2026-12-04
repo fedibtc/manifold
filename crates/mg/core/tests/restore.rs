@@ -428,7 +428,9 @@ async fn a_recovered_backup_rebuilds_the_fleet() {
     let temp = TempDir::new().unwrap();
     let process = process(&temp);
     let db = test_db(&temp).await;
-    let before_install = std::time::SystemTime::now();
+    // Stored in whole milliseconds.
+    let before_install = std::time::UNIX_EPOCH
+        + std::time::Duration::from_millis(crate::db::now_ms().try_into().unwrap());
     install(&db, &process, &identity, &recovered).await.unwrap();
 
     // The install now *is* the MG the backup described.

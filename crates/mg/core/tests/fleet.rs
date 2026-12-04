@@ -1822,7 +1822,9 @@ async fn an_unlock_clock_started_before_credible_time_starts_again() {
     .await
     .unwrap();
     let credible_from = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
-    let before = std::time::SystemTime::now();
+    // Stored in whole milliseconds.
+    let before =
+        std::time::UNIX_EPOCH + Duration::from_millis(crate::db::now_ms().try_into().unwrap());
     for _restart in 0..2 {
         let (_publish, receiver) = tokio::sync::watch::channel(None);
         let limits = crate::seat_capacity::start_with_credible_time(
