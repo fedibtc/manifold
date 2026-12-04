@@ -1352,8 +1352,9 @@ async fn runtime_limits_divide_the_data_budget_by_the_published_data_per_seat() 
         .unwrap();
     let (publish, policies) =
         tokio::sync::watch::channel(Some(policy(r#","seat_monthly_data_gb":60"#)));
-    let task =
-        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), policies, None, None).await;
+    let task = crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), policies, None, None)
+        .await
+        .unwrap();
     let data_max_seats = || async { fleet.availability_snapshot().await.limits.data_max_seats() };
     let wait_for = |seats: u32, why: &'static str| {
         let data_max_seats = &data_max_seats;
@@ -1569,7 +1570,8 @@ async fn runtime_seat_limits_divide_the_total_iterations_by_the_published_budget
     let (policy, receiver) = tokio::sync::watch::channel(cpu_budget_policy(Some(500)));
     let limits =
         crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, Some(cpu), None)
-            .await;
+            .await
+            .unwrap();
     cpu_limit_becomes(&fleet, Some(8)).await;
     // A newer publication without a budget lifts the limit.
     policy.send_replace(cpu_budget_policy(None));
@@ -1588,7 +1590,9 @@ async fn runtime_seat_limits_divide_the_total_iterations_by_the_published_budget
     cpu_limit_becomes(&fleet, Some(3)).await;
     let (_policy, receiver) = tokio::sync::watch::channel(cpu_budget_policy(Some(500)));
     let limits =
-        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None).await;
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
     cpu_limit_becomes(&fleet, None).await;
     limits.abort();
     fleet.shutdown().await;
@@ -1644,7 +1648,8 @@ async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_fi
     let (publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 160))));
     let limits =
         crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, Some(ext4))
-            .await;
+            .await
+            .unwrap();
     disk_limit_becomes(&fleet, Some(6)).await;
     publish.send_replace(policy(None));
     disk_limit_becomes(&fleet, Some(12)).await;
@@ -1659,7 +1664,8 @@ async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_fi
     let (publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 40))));
     let limits =
         crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, Some(btrfs))
-            .await;
+            .await
+            .unwrap();
     disk_limit_becomes(&fleet, Some(6)).await;
     publish.send_replace(policy(Some(("seat_disk_gb_btrfs", 240))));
     disk_limit_becomes(&fleet, Some(4)).await;
@@ -1668,7 +1674,9 @@ async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_fi
     // Without a measurement there is no disk limit: it clears a stored one.
     let (_publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 160))));
     let limits =
-        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None).await;
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
     disk_limit_becomes(&fleet, None).await;
     limits.abort();
     fleet.shutdown().await;
@@ -1745,7 +1753,8 @@ async fn runtime_seat_limits_unlock_the_published_rate_each_week() {
         None,
         std::time::SystemTime::UNIX_EPOCH,
     )
-    .await;
+    .await
+    .unwrap();
     unlock_limit_becomes(&fleet, 3 + 3 * weeks).await;
     publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 5})));
     unlock_limit_becomes(&fleet, 5 + 3 * weeks).await;
@@ -1785,7 +1794,9 @@ async fn runtime_seat_limits_apply_the_retained_policy_before_returning() {
         serde_json::json!({"seat_unlock_start_seats": 0}),
     ));
     let limits =
-        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None).await;
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
     // Nothing else may write the limits from here on.
     limits.abort();
 
@@ -1796,6 +1807,81 @@ async fn runtime_seat_limits_apply_the_retained_policy_before_returning() {
     );
     // Taking the last slot retired the quoted epoch, so that quote is refused.
     assert_ne!(fleet.db.offer_epoch().await.unwrap(), quoted);
+    fleet.shutdown().await;
+}
+
+/// A first limits write that does not commit fails the start, so the
+/// daemon does not serve seats under the migration's default allowance.
+#[tokio::test]
+async fn runtime_seat_limits_fail_to_start_without_a_first_write() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_limits BEFORE UPDATE OF unlock_max_seats ON offer_state \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(fleet.db.pool())
+    .await
+    .unwrap();
+    let (_publish, receiver) = tokio::sync::watch::channel(unlock_policy(
+        serde_json::json!({"seat_unlock_start_seats": 0}),
+    ));
+    assert!(
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .is_err()
+    );
+    fleet.shutdown().await;
+}
+
+/// When the restarted start does not commit, the old start still counts no
+/// week: a 1970 start does not unlock the whole ramp.
+#[tokio::test]
+async fn an_unlock_clock_that_cannot_restart_counts_no_week() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    sqlx::raw_sql(
+        "UPDATE offer_state SET seat_unlock_started_at_ms = 1000, seat_unlock_base_seats = 2 \
+         WHERE id = 1; \
+         CREATE TRIGGER refuse_restart BEFORE UPDATE OF seat_unlock_started_at_ms \
+         ON offer_state BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(fleet.db.pool())
+    .await
+    .unwrap();
+    let (_publish, receiver) = tokio::sync::watch::channel(None);
+    let limits = crate::seat_capacity::start_with_credible_time(
+        fleet.clone(),
+        receiver,
+        None,
+        None,
+        std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60),
+    )
+    .await
+    .unwrap();
+    limits.abort();
+    assert_eq!(
+        fleet.availability_snapshot().await.limits.unlock_max_seats,
+        5
+    );
+    assert_eq!(
+        fleet.db.seat_unlock_clock().await.unwrap().started_at,
+        std::time::UNIX_EPOCH + Duration::from_secs(1)
+    );
     fleet.shutdown().await;
 }
 
@@ -1834,7 +1920,8 @@ async fn an_unlock_clock_started_before_credible_time_starts_again() {
             None,
             credible_from,
         )
-        .await;
+        .await
+        .unwrap();
         limits.abort();
         assert_eq!(
             fleet.availability_snapshot().await.limits.unlock_max_seats,
@@ -1859,7 +1946,8 @@ async fn an_unlock_clock_started_before_credible_time_starts_again() {
         None,
         std::time::SystemTime::now() - Duration::from_secs(365 * 24 * 60 * 60),
     )
-    .await;
+    .await
+    .unwrap();
     limits.abort();
     assert_eq!(
         fleet.availability_snapshot().await.limits.unlock_max_seats,

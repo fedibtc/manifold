@@ -30,21 +30,72 @@ fn unlock_limit_adds_the_rate_for_each_whole_week_since_the_clock_started() {
     };
     let at = |secs: u64| started_at + Duration::from_secs(secs);
     let week = WEEK.as_secs();
-    assert_eq!(clock(0).max_seats(unlock, at(0)), 3);
-    assert_eq!(clock(0).max_seats(unlock, at(week - 1)), 3);
-    assert_eq!(clock(0).max_seats(unlock, at(week)), 6);
-    assert_eq!(clock(0).max_seats(unlock, at(3 * week - 1)), 9);
-    assert_eq!(clock(0).max_seats(unlock, at(3 * week)), 12);
+    assert_eq!(clock(0).max_seats(unlock, at(0), SystemTime::UNIX_EPOCH), 3);
     assert_eq!(
-        clock(0).max_seats(unlock, started_at - Duration::from_secs(week)),
+        clock(0).max_seats(unlock, at(week - 1), SystemTime::UNIX_EPOCH),
+        3
+    );
+    assert_eq!(
+        clock(0).max_seats(unlock, at(week), SystemTime::UNIX_EPOCH),
+        6
+    );
+    assert_eq!(
+        clock(0).max_seats(unlock, at(3 * week - 1), SystemTime::UNIX_EPOCH),
+        9
+    );
+    assert_eq!(
+        clock(0).max_seats(unlock, at(3 * week), SystemTime::UNIX_EPOCH),
+        12
+    );
+    assert_eq!(
+        clock(0).max_seats(
+            unlock,
+            started_at - Duration::from_secs(week),
+            SystemTime::UNIX_EPOCH
+        ),
         3
     );
     // An MG that upgraded with 5 seats keeps them, gets the start on top,
     // and grows from there.
-    assert_eq!(clock(5).max_seats(unlock, at(0)), 8);
-    assert_eq!(clock(5).max_seats(unlock, at(2 * week)), 14);
+    assert_eq!(clock(5).max_seats(unlock, at(0), SystemTime::UNIX_EPOCH), 8);
+    assert_eq!(
+        clock(5).max_seats(unlock, at(2 * week), SystemTime::UNIX_EPOCH),
+        14
+    );
     // A week is 7 days of 86,400 seconds, not a calendar week.
     assert_eq!(week, 604_800);
+}
+
+/// A start before credible time counts no week, however far the host's
+/// clock moves, before or after credible time, until it starts again.
+#[test]
+fn unlock_limit_counts_no_week_from_a_start_before_credible_time() {
+    let credible_from = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_342_400);
+    let unlock = SeatUnlock {
+        start_seats: 3,
+        per_week: 3,
+    };
+    let in_1970 = SeatUnlockClock {
+        started_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+        base_seats: 2,
+    };
+    // The clock jumped to 2000, still before credible time.
+    let in_2000 = SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+    assert_eq!(in_1970.max_seats(unlock, in_2000, credible_from), 5);
+    // Credible time, but the start was not written again.
+    assert_eq!(
+        in_1970.max_seats(unlock, credible_from + 10 * WEEK, credible_from),
+        5
+    );
+    // A start at credible time counts its weeks.
+    let restarted = SeatUnlockClock {
+        started_at: credible_from,
+        ..in_1970
+    };
+    assert_eq!(
+        restarted.max_seats(unlock, credible_from + 10 * WEEK, credible_from),
+        35
+    );
 }
 
 #[test]

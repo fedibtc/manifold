@@ -627,7 +627,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         cpu_capacity,
         disk_seat_limit_filesystem,
     )
-    .await;
+    .await?;
     // Construct the RPC only after the Nostr policy watch exists, so policy is
     // ordinary constructor-owned state rather than a late-bound service mode.
     let rpc = ManifoldGuardianRpc::new(

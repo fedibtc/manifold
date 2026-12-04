@@ -64,8 +64,18 @@ pub(crate) struct SeatUnlockClock {
 
 impl SeatUnlockClock {
     /// The runtime limit from the seats unlocked by `now`. A clock set back
-    /// before the start counts no week.
-    pub(crate) fn max_seats(self, unlock: SeatUnlock, now: SystemTime) -> u32 {
+    /// before the start counts no week, and so does a start before
+    /// `credible_from`, which no correct clock recorded: its weeks count only
+    /// once it starts again at a credible time.
+    pub(crate) fn max_seats(
+        self,
+        unlock: SeatUnlock,
+        now: SystemTime,
+        credible_from: SystemTime,
+    ) -> u32 {
+        if self.started_at < credible_from {
+            return unlock.max_seats(self.base_seats, 0);
+        }
         let elapsed = now.duration_since(self.started_at).unwrap_or_default();
         let whole_weeks = elapsed.as_secs() / WEEK.as_secs();
         unlock.max_seats(self.base_seats, whole_weeks)
@@ -216,12 +226,16 @@ impl Smoothed {
 /// limit divides `cpu`, measured once at start; without a measurement (local
 /// E2E) there is no CPU limit. The disk limit divides `data_filesystem`, also
 /// measured once at start, and is likewise absent without it.
+///
+/// Fails when the unlock clock cannot be read or the first write does not
+/// commit: serving seats then could sell under limits the publication does
+/// not allow. Later writes that fail log and keep the stored limits.
 pub async fn start_runtime_seat_limits(
     fleet: Arc<Fleet>,
     policy: watch::Receiver<Option<AdmittedFeaturePolicy>>,
     cpu: Option<CpuCapacity>,
     data_filesystem: Option<DataFilesystem>,
-) -> tokio::task::JoinHandle<()> {
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     start_with_credible_time(fleet, policy, cpu, data_filesystem, credible_time()).await
 }
 
@@ -233,7 +247,7 @@ pub(crate) async fn start_with_credible_time(
     cpu: Option<CpuCapacity>,
     data_filesystem: Option<DataFilesystem>,
     credible_from: SystemTime,
-) -> tokio::task::JoinHandle<()> {
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     let mut limits = RuntimeLimits {
         smoothed: Smoothed::starting_at(
             fleet.availability_snapshot().await.limits.memory_max_seats,
@@ -245,17 +259,17 @@ pub(crate) async fn start_with_credible_time(
             .db()
             .seat_unlock_clock()
             .await
-            .inspect_err(|error| {
-                tracing::warn!(%error, "cannot read the seat unlock clock; the unlock limit stays");
-            })
-            .ok(),
+            .context("read the seat unlock clock")?,
         credible_from,
         fleet,
         cpu,
         data_filesystem,
     };
-    limits.write(&mut policy).await;
-    tokio::spawn(async move {
+    limits
+        .write(&mut policy)
+        .await
+        .context("write the runtime seat limits before serving seats")?;
+    Ok(tokio::spawn(async move {
         loop {
             tokio::select! {
                 changed = policy.changed() => {
@@ -266,9 +280,11 @@ pub(crate) async fn start_with_credible_time(
                 }
                 () = tokio::time::sleep(SAMPLE_INTERVAL) => {}
             }
-            limits.write(&mut policy).await;
+            if let Err(error) = limits.write(&mut policy).await {
+                tracing::warn!(%error, "failed to record the runtime seat limits");
+            }
         }
-    })
+    }))
 }
 
 /// The wall-clock time before which this host's clock cannot be right: this
@@ -284,12 +300,15 @@ struct RuntimeLimits {
     data_filesystem: Option<DataFilesystem>,
     smoothed: Smoothed,
     sample_memory: bool,
-    unlock_clock: Option<SeatUnlockClock>,
+    unlock_clock: SeatUnlockClock,
     credible_from: SystemTime,
 }
 
 impl RuntimeLimits {
-    async fn write(&mut self, policy: &mut watch::Receiver<Option<AdmittedFeaturePolicy>>) {
+    async fn write(
+        &mut self,
+        policy: &mut watch::Receiver<Option<AdmittedFeaturePolicy>>,
+    ) -> anyhow::Result<()> {
         let (
             policy_max_seats,
             budget_mib,
@@ -322,9 +341,11 @@ impl RuntimeLimits {
         );
         let now = SystemTime::now();
         self.restart_unlock_clock_at_credible_time(now).await;
-        let unlock_max_seats = self
-            .unlock_clock
-            .map(|clock| clock.max_seats(seat_unlock, now));
+        let unlock_max_seats = Some(self.unlock_clock.max_seats(
+            seat_unlock,
+            now,
+            self.credible_from,
+        ));
         let mut memory_limit = None;
         if self.sample_memory {
             match detect_available_ram_bytes() {
@@ -357,31 +378,30 @@ impl RuntimeLimits {
             policy_seat_monthly_data_gb: Some(seat_monthly_data_gb),
             ..SeatsConfigUpdate::default()
         };
-        if let Err(error) = self.fleet.update_seats_config(update).await {
-            tracing::warn!(%error, "failed to record the runtime seat limits");
-        }
+        self.fleet.update_seats_config(update).await?;
+        Ok(())
     }
 
     /// A clock that started before [`Self::credible_from`] started while the
     /// host's clock was wrong. Once the host's clock is credible, start it
     /// again now with the same seats, so correcting the clock credits no
     /// week the host never ran.
+    /// Until that write commits, [`SeatUnlockClock::max_seats`] counts no
+    /// week from the old start.
     async fn restart_unlock_clock_at_credible_time(&mut self, now: SystemTime) {
-        let Some(clock) = self.unlock_clock else {
-            return;
-        };
+        let clock = self.unlock_clock;
         if clock.started_at >= self.credible_from || now < self.credible_from {
             return;
         }
         match self.fleet.db().restart_seat_unlock_clock(now).await {
             Ok(()) => {
-                self.unlock_clock = Some(SeatUnlockClock {
+                self.unlock_clock = SeatUnlockClock {
                     started_at: now,
                     ..clock
-                });
+                };
             }
             Err(error) => {
-                tracing::warn!(%error, "cannot restart the seat unlock clock; it keeps its start");
+                tracing::warn!(%error, "cannot restart the seat unlock clock; it counts no week yet");
             }
         }
     }

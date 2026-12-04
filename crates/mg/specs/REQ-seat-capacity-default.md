@@ -110,7 +110,8 @@ can be restored. The migration replaces the offer epoch, because the first
 memory value of 4 can take the last free slot.
 
 The MG writes the runtime limits and the publication's inputs at start,
-from the publication it retained, before it serves any seat request; then on
+from the publication it retained, before it serves any seat request, and
+does not start if that write fails; then on
 each newly admitted publication, and every 5 minutes. The CPU and disk
 limits change only with the publication, the unlock limit also with each
 whole week. The memory limit falls at once and rises
@@ -134,8 +135,8 @@ is those seats plus the publication's `seat_unlock_start_seats`, plus
 clock started. A clock set back before the start counts no week. A host
 without a real-time clock can start near 1970 until NTP sets its time, so a
 clock that started before the release's build date started at no credible
-time: the MG starts it again, with the same seats, once its own time is past
-that date. Correcting the time then credits no week the host never ran. The clock
+time. It counts no week until the MG has stored a new start, with the same
+seats, once its own time is past that date. Correcting the time then credits no week the host never ran. The clock
 starts at the first start of the release that brings the limit, so an MG
 that upgraded with seats keeps them and can sell the start figure more at
 once, so no operator sees sales stop at the upgrade; a new MG starts at the
