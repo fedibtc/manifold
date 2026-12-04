@@ -619,6 +619,15 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     );
 
     fleet.bind_feature_policy(nostr.subscribe_features());
+    // The retained policy's limits are in force before any seat RPC is
+    // served, so no quote settles under limits it does not allow.
+    let runtime_seat_limits = mg_core::seat_capacity::start_runtime_seat_limits(
+        fleet.clone(),
+        nostr.subscribe_features(),
+        cpu_capacity,
+        disk_seat_limit_filesystem,
+    )
+    .await?;
     // Construct the RPC only after the Nostr policy watch exists, so policy is
     // ordinary constructor-owned state rather than a late-bound service mode.
     let rpc = ManifoldGuardianRpc::new(
@@ -690,12 +699,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         router.endpoint().id().to_string(),
         telemetry_registration_keys,
         nostr.subscribe_setup_payment_federations(),
-    );
-    let runtime_seat_limits = mg_core::seat_capacity::spawn_runtime_seat_limits(
-        fleet.clone(),
-        nostr.subscribe_features(),
-        cpu_capacity,
-        disk_seat_limit_filesystem,
     );
     let join_reconciler = mg_fedimint::setup_payment_policy::spawn_setup_payment_join_reconciler(
         fleet.wallet().clone(),

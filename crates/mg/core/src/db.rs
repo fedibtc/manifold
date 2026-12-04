@@ -36,6 +36,7 @@ use crate::host_pressure::{
 };
 use crate::identity::RootMnemonic;
 use crate::ordering_latency::{OrderingLatencyAverage, OrderingLatencyState};
+use crate::seat_capacity::SeatUnlockClock;
 use crate::seat_readiness::{Uptime, UptimeScores};
 use fedi_decentralized_service_manifold_guardian::SeatId;
 
@@ -589,14 +590,16 @@ impl Db {
         let limits = after.limits;
         sqlx::query(
             "UPDATE offer_state SET max_seats = ?, memory_max_seats = ?, policy_max_seats = ?, \
-             cpu_max_seats = ?, disk_max_seats = ?, monthly_data_budget = ?, \
-             policy_seat_monthly_data_gb = ?, ready_for_new_seats = ? WHERE id = 1",
+             cpu_max_seats = ?, disk_max_seats = ?, unlock_max_seats = ?, \
+             monthly_data_budget = ?, policy_seat_monthly_data_gb = ?, \
+             ready_for_new_seats = ? WHERE id = 1",
         )
         .bind(limits.max_seats.map(i64::from))
         .bind(i64::from(limits.memory_max_seats))
         .bind(i64::from(limits.policy_max_seats))
         .bind(limits.cpu_max_seats.map(i64::from))
         .bind(limits.disk_max_seats.map(i64::from))
+        .bind(i64::from(limits.unlock_max_seats))
         .bind(limits.monthly_data_budget.to_string())
         .bind(i64::from(limits.policy_seat_monthly_data_gb.get()))
         .bind(after.ready_for_new_seats)
@@ -841,6 +844,35 @@ impl Db {
         Ok(next)
     }
 
+    /// When this MG started unlocking seats, and with how many.
+    pub(crate) async fn seat_unlock_clock(&self) -> Result<SeatUnlockClock, DbError> {
+        let (started_at_ms, base_seats): (i64, i64) = sqlx::query_as(
+            "SELECT seat_unlock_started_at_ms, seat_unlock_base_seats FROM offer_state WHERE id = 1",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(SeatUnlockClock {
+            started_at: from_millis(started_at_ms),
+            base_seats: stored_max_seats(base_seats)?,
+        })
+    }
+
+    /// Start the unlock clock again at `started_at`, with the seats it
+    /// started with.
+    pub(crate) async fn restart_seat_unlock_clock(
+        &self,
+        started_at: SystemTime,
+    ) -> Result<(), DbError> {
+        let millis = started_at.duration_since(UNIX_EPOCH).map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
+        sqlx::query("UPDATE offer_state SET seat_unlock_started_at_ms = ? WHERE id = 1")
+            .bind(millis)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// The stored CPU measurement, or `None` before the first.
     pub(crate) async fn cpu_capacity(&self) -> Result<Option<CpuCapacity>, DbError> {
         let mut conn = self.pool.acquire().await?;
@@ -1004,8 +1036,18 @@ async fn uptime_row(conn: &mut sqlx::SqliteConnection) -> Result<Option<Uptime>,
 }
 
 /// `offer_state` as [`SeatLimits::read`] reads it: the operator, memory,
-/// policy, CPU and disk limits, the monthly data answer and the data per seat.
-type SeatLimitsRow = (Option<i64>, i64, i64, Option<i64>, Option<i64>, String, i64);
+/// policy, CPU, disk and unlock limits, the monthly data answer and the data
+/// per seat.
+type SeatLimitsRow = (
+    Option<i64>,
+    i64,
+    i64,
+    Option<i64>,
+    Option<i64>,
+    i64,
+    String,
+    i64,
+);
 
 async fn cpu_capacity_row(
     conn: &mut sqlx::SqliteConnection,
@@ -1146,6 +1188,9 @@ pub(crate) struct SeatsConfigUpdate {
     /// Runtime limit from the data filesystem's size and the publication's
     /// per-seat disk figure (`crate::seat_capacity`). `Some(None)` removes it.
     pub(crate) disk_max_seats: Option<Option<u32>>,
+    /// Runtime limit from the unlock clock and the publication's unlock
+    /// figures (`crate::seat_capacity`).
+    pub(crate) unlock_max_seats: Option<u32>,
     /// The operator's monthly data budget.
     pub(crate) monthly_data_budget: Option<MonthlyDataBudget>,
     /// The publication's per-seat monthly data, or its default.
@@ -1170,6 +1215,7 @@ impl SeatsConfig {
                 policy_max_seats: update.policy_max_seats.unwrap_or(limits.policy_max_seats),
                 cpu_max_seats: update.cpu_max_seats.unwrap_or(limits.cpu_max_seats),
                 disk_max_seats: update.disk_max_seats.unwrap_or(limits.disk_max_seats),
+                unlock_max_seats: update.unlock_max_seats.unwrap_or(limits.unlock_max_seats),
                 monthly_data_budget: update
                     .monthly_data_budget
                     .unwrap_or(limits.monthly_data_budget),
@@ -1200,6 +1246,9 @@ pub(crate) struct SeatLimits {
     /// Runtime limit from the data filesystem's size; `None` while the size
     /// is not measured (local E2E, or a failed measurement).
     pub(crate) disk_max_seats: Option<u32>,
+    /// Runtime limit from the seats unlocked since the unlock clock started
+    /// ([`Db::seat_unlock_clock`]).
+    pub(crate) unlock_max_seats: u32,
     /// The operator's monthly data budget, in GB per 30 days. Only
     /// [`MonthlyDataBudget::Gb`] is a data limit.
     pub(crate) monthly_data_budget: MonthlyDataBudget,
@@ -1210,11 +1259,11 @@ pub(crate) struct SeatLimits {
 
 impl SeatLimits {
     pub(super) async fn read(conn: &mut sqlx::SqliteConnection) -> Result<Self, DbError> {
-        let (max_seats, memory, policy, cpu, disk, budget, per_seat): SeatLimitsRow =
+        let (max_seats, memory, policy, cpu, disk, unlock, budget, per_seat): SeatLimitsRow =
             sqlx::query_as(
                 "SELECT max_seats, memory_max_seats, policy_max_seats, cpu_max_seats, \
-                 disk_max_seats, monthly_data_budget, policy_seat_monthly_data_gb \
-                 FROM offer_state WHERE id = 1",
+                 disk_max_seats, unlock_max_seats, monthly_data_budget, \
+                 policy_seat_monthly_data_gb FROM offer_state WHERE id = 1",
             )
             .fetch_one(conn)
             .await?;
@@ -1224,6 +1273,7 @@ impl SeatLimits {
             policy_max_seats: stored_max_seats(policy)?,
             cpu_max_seats: cpu.map(stored_max_seats).transpose()?,
             disk_max_seats: disk.map(stored_max_seats).transpose()?,
+            unlock_max_seats: stored_max_seats(unlock)?,
             monthly_data_budget: budget.parse().map_err(|_| DbError::CorruptRow {
                 table: "offer_state",
                 key: "1".into(),
@@ -1263,12 +1313,13 @@ impl SeatLimits {
             Some(self.policy_max_seats),
             self.cpu_max_seats,
             self.disk_max_seats,
+            Some(self.unlock_max_seats),
             self.data_max_seats(),
         ]
         .into_iter()
         .flatten()
         .min()
-        .expect("the memory and policy limits always bind")
+        .expect("the memory, policy and unlock limits always bind")
     }
 }
 

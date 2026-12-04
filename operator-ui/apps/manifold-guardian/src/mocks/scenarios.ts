@@ -248,6 +248,7 @@ const base = (): Pick<
   | 'maxSeats'
   | 'cpuMaxSeats'
   | 'diskMaxSeats'
+  | 'unlockMaxSeats'
   | 'monthlyDataBudget'
   | 'seatMonthlyDataGb'
   | 'readyForNewSeats'
@@ -265,6 +266,9 @@ const base = (): Pick<
   cpuMaxSeats: null,
   // As in local end-to-end tests, which do not measure the data filesystem.
   diskMaxSeats: null,
+  // A host that has run long enough to unlock more seats than any other
+  // limit allows.
+  unlockMaxSeats: 12,
   // An MG set up before the question, as every upgrade from 0.1.15 is.
   monthlyDataBudget: 'not_set',
   // The built-in default while the publication states no figure.
@@ -974,6 +978,15 @@ const builders = {
     onboarding: authorized,
     diskMaxSeats: 6
   }),
+  'unlock-limited': () => ({
+    ...base(),
+    maxSeats: null,
+    seats: [],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized,
+    unlockMaxSeats: 3
+  }),
   'uptime-low': () => ({
     ...base(),
     seats: [],
@@ -1310,6 +1323,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   },
   'disk-limited': {
     desc: "This host's data disk holds 6 seats at the setup-payment policy's disk per seat (a 512 GB drive at the default 80 GB), below memory's 9. The operator limit is automatic.",
+    affects: ['offer']
+  },
+  'unlock-limited': {
+    desc: "A new host that has unlocked 3 seats so far, below memory's 9; more unlock week by week. The operator limit is automatic.",
     affects: ['offer']
   },
   'ordering-latency-high': {

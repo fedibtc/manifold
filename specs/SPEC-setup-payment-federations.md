@@ -231,6 +231,15 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   0.1.19 apply `seat_disk_gb` on btrfs too;
 - `max_seats_per_mg_v2`, a limit on total seats for each MG, from 0 to 256.
   Optional: absent means 12;
+- `seat_unlock_start_seats` and `seat_unlock_per_week`, how fast an MG
+  unlocks seats: the seats it ran when its unlock clock started, plus the
+  start figure, plus the rate for each whole week since
+  ([REQ-seat-capacity-default](../crates/mg/specs/REQ-seat-capacity-default.md#unlock)).
+  Each from 0 to 256, and each optional: absent means 3. 0 is a figure, not
+  absence: a rate of 0 holds MGs at their start, and a start of 256 turns
+  the ramp off. The fields are new in 0.1.23. Consumers that admit unknown
+  fields but predate them, which includes every MG and FA release from 0.1.1
+  to 0.1.22, ignore them and apply no unlock limit;
 - `seat_memory_budget_mib` and `max_seats_per_mg`, the same two limits for
   MGs before 0.1.16, with the same ranges. Absent, those MGs use 1,229 MiB
   and 12 seats. MGs from 0.1.16 on ignore them and read only the newer
@@ -381,7 +390,8 @@ Admission performs all of these checks before the set influences policy:
     `seat_cpu_iterations_per_sec` outside 1 to 100,000, a
     `seat_monthly_data_gb` outside 1 to 10,000, a `seat_disk_gb` or
     `seat_disk_gb_btrfs` outside 1 to 100,000, a `max_seats_per_mg` or
-    `max_seats_per_mg_v2` above 256, or a `max_pressure_percent` window
+    `max_seats_per_mg_v2` above 256, a `seat_unlock_start_seats` or
+    `seat_unlock_per_week` above 256, or a `max_pressure_percent` window
     outside 1 to 100, where 0 would close every MG and no share of time
     exceeds 100;
 13. reject a `min_uptime_percent` window above 100, which no MG can reach;

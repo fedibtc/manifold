@@ -62,6 +62,8 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             seat_memory_budget_mib_v2: None,
             seat_memory_budget_mib_v3: None,
             max_seats_per_mg_v2: None,
+            seat_unlock_start_seats: None,
+            seat_unlock_per_week: None,
             max_pressure_percent: None,
             guardian_transfer_v2: None,
             guardian_link: None,
@@ -265,6 +267,8 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 seat_memory_budget_mib_v2: None,
                 seat_memory_budget_mib_v3: None,
                 max_seats_per_mg_v2: None,
+                seat_unlock_start_seats: None,
+                seat_unlock_per_week: None,
                 max_pressure_percent: None,
                 guardian_transfer_v2: None,
                 guardian_link: None,
@@ -716,6 +720,70 @@ fn max_seats_per_mg_comes_from_v2_only_and_both_fields_are_bounded() {
     }
 }
 
+/// Absent figures take the defaults, each on its own; 0 is a real figure, not
+/// absence, and both are bounded by the per-MG seat maximum.
+#[test]
+fn seat_unlock_defaults_each_figure_apart_and_is_bounded() {
+    let unlock = |fields: &str| parse_with_fields(fields).unwrap().features().seat_unlock();
+    let unlock_of = |start_seats, per_week| SeatUnlock {
+        start_seats,
+        per_week,
+    };
+    assert_eq!(unlock(""), unlock_of(3, 3));
+    assert_eq!(unlock(r#","seat_unlock_per_week":0"#), unlock_of(3, 0));
+    assert_eq!(unlock(r#","seat_unlock_start_seats":0"#), unlock_of(0, 3));
+    assert_eq!(
+        unlock(r#","seat_unlock_start_seats":5,"seat_unlock_per_week":7"#),
+        unlock_of(5, 7)
+    );
+    let most = SETUP_PAYMENT_MAX_SEATS_PER_MG;
+    assert_eq!(
+        unlock(&format!(
+            r#","seat_unlock_start_seats":{most},"seat_unlock_per_week":{most}"#
+        )),
+        unlock_of(most, most)
+    );
+    for field in ["seat_unlock_start_seats", "seat_unlock_per_week"] {
+        assert_eq!(
+            parse_with_fields(&format!(r#","{field}":{}"#, most + 1)),
+            Err(SetupPaymentFederationsContentError::SeatUnlockTooHigh),
+            "{field}"
+        );
+        assert_eq!(
+            parse_with_fields(&format!(r#","{field}":-1"#)),
+            Err(SetupPaymentFederationsContentError::MalformedContent),
+            "{field}"
+        );
+    }
+}
+
+/// The start adds to the seats running when the clock started, so an MG
+/// that upgrades with seats can still sell, and each whole week adds the
+/// rate.
+#[test]
+fn seat_unlock_grows_from_the_larger_of_the_start_and_the_base() {
+    let unlock = SeatUnlock {
+        start_seats: 3,
+        per_week: 2,
+    };
+    assert_eq!(unlock.max_seats(0, 0), 3);
+    assert_eq!(unlock.max_seats(1, 0), 4);
+    assert_eq!(unlock.max_seats(7, 0), 10);
+    assert_eq!(unlock.max_seats(0, 1), 5);
+    assert_eq!(unlock.max_seats(7, 4), 18);
+    let frozen = SeatUnlock {
+        start_seats: 3,
+        per_week: 0,
+    };
+    assert_eq!(frozen.max_seats(0, 1_000), 3);
+    assert_eq!(frozen.max_seats(5, 1_000), 8);
+    let most = SeatUnlock {
+        start_seats: 256,
+        per_week: 256,
+    };
+    assert_eq!(most.max_seats(u32::MAX, u64::MAX), u32::MAX);
+}
+
 #[test]
 fn omitted_max_pressure_defaults_per_window_and_must_be_bounded() {
     let raw = |field: &str| {
@@ -817,6 +885,7 @@ fn unset_seat_limits_stay_off_the_wire() {
     assert!(!encoded.contains("seat_cpu_iterations_per_sec"));
     assert!(!encoded.contains("seat_monthly_data_gb"));
     assert!(!encoded.contains("max_seats_per_mg"));
+    assert!(!encoded.contains("seat_unlock"));
     assert!(!encoded.contains("guardian_transfer_v2"));
     assert!(!encoded.contains("min_mg_version"));
     assert!(!encoded.contains("recommended_min_mg_version"));

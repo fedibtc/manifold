@@ -489,7 +489,14 @@ const dataMaxSeats = (budget: MonthlyDataBudget, perSeat: number): number | null
   budget === 'not_set' || budget === 'unlimited' ? null : Math.floor(Number(budget) / perSeat);
 
 const capacity = () => {
-  const { maxSeats, cpuMaxSeats, diskMaxSeats, monthlyDataBudget, seatMonthlyDataGb } = getState();
+  const {
+    maxSeats,
+    cpuMaxSeats,
+    diskMaxSeats,
+    unlockMaxSeats,
+    monthlyDataBudget,
+    seatMonthlyDataGb
+  } = getState();
   const dataLimit = dataMaxSeats(monthlyDataBudget, seatMonthlyDataGb);
   const limit = Math.min(
     maxSeats ?? Infinity,
@@ -497,6 +504,7 @@ const capacity = () => {
     MOCK_POLICY_MAX_SEATS,
     cpuMaxSeats ?? Infinity,
     diskMaxSeats ?? Infinity,
+    unlockMaxSeats,
     dataLimit ?? Infinity
   );
   return {
@@ -506,6 +514,7 @@ const capacity = () => {
     cpu_max_seats: cpuMaxSeats,
     cpu_benchmark: MOCK_CPU_BENCHMARK,
     disk_max_seats: diskMaxSeats,
+    unlock_max_seats: unlockMaxSeats,
     monthly_data_budget: monthlyDataBudget,
     seat_monthly_data_gb: seatMonthlyDataGb,
     data_max_seats: dataLimit,
