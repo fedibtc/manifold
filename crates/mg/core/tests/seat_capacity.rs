@@ -19,8 +19,7 @@ fn runtime_limit_counts_memory_the_seats_already_hold() {
 /// turn and not a second before; a clock set back counts no week.
 #[test]
 fn unlock_limit_adds_the_rate_for_each_whole_week_since_the_clock_started() {
-    let earliest = SystemTime::UNIX_EPOCH + EARLIEST_UNLOCK_START;
-    let started_at = earliest + Duration::from_secs(3_657_600);
+    let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let clock = |base_seats| SeatUnlockClock {
         started_at,
         base_seats,
@@ -46,31 +45,6 @@ fn unlock_limit_adds_the_rate_for_each_whole_week_since_the_clock_started() {
     assert_eq!(clock(5).max_seats(unlock, at(2 * week)), 14);
     // A week is 7 days of 86,400 seconds, not a calendar week.
     assert_eq!(week, 604_800);
-}
-
-/// A start recorded while the host's clock ran a year behind counts from
-/// the release date, so correcting the clock does not credit 52 weeks.
-#[test]
-fn unlock_limit_counts_a_start_before_the_release_from_the_release() {
-    let earliest = SystemTime::UNIX_EPOCH + EARLIEST_UNLOCK_START;
-    let week = WEEK.as_secs();
-    let clock = SeatUnlockClock {
-        started_at: earliest - Duration::from_secs(365 * 24 * 60 * 60),
-        base_seats: 2,
-    };
-    let unlock = SeatUnlock {
-        start_seats: 3,
-        per_week: 3,
-    };
-    let after = |secs: u64| earliest + Duration::from_secs(secs);
-    assert_eq!(clock.max_seats(unlock, after(0)), 5);
-    assert_eq!(clock.max_seats(unlock, after(week - 1)), 5);
-    assert_eq!(clock.max_seats(unlock, after(week)), 8);
-    // Still behind: no week counts.
-    assert_eq!(
-        clock.max_seats(unlock, earliest - Duration::from_secs(week)),
-        5
-    );
 }
 
 #[test]

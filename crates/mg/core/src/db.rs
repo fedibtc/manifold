@@ -857,6 +857,22 @@ impl Db {
         })
     }
 
+    /// Start the unlock clock again at `started_at`, with the seats it
+    /// started with.
+    pub(crate) async fn restart_seat_unlock_clock(
+        &self,
+        started_at: SystemTime,
+    ) -> Result<(), DbError> {
+        let millis = started_at.duration_since(UNIX_EPOCH).map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
+        sqlx::query("UPDATE offer_state SET seat_unlock_started_at_ms = ? WHERE id = 1")
+            .bind(millis)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// The stored CPU measurement, or `None` before the first.
     pub(crate) async fn cpu_capacity(&self) -> Result<Option<CpuCapacity>, DbError> {
         let mut conn = self.pool.acquire().await?;

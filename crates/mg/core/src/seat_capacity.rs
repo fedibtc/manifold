@@ -53,13 +53,6 @@ const RAISE_AFTER_SAMPLES: usize = 3;
 
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// No unlock clock started before this release was built: 2026-12-04 UTC, as
-/// time since the Unix epoch.
-/// A host whose clock ran behind when the clock started would otherwise
-/// credit every week it was behind once its clock is corrected, and could
-/// unlock every seat at once; it counts as if it upgraded on this date.
-pub(crate) const EARLIEST_UNLOCK_START: Duration = Duration::from_secs(1_796_342_400);
-
 /// When this MG started unlocking seats, and how many it ran then
 /// ([`crate::db::Db::seat_unlock_clock`]). The first start of the release
 /// that brings the unlock limit starts it, and a restore starts it again.
@@ -71,13 +64,9 @@ pub(crate) struct SeatUnlockClock {
 
 impl SeatUnlockClock {
     /// The runtime limit from the seats unlocked by `now`. A clock set back
-    /// before the start counts no week, and a start recorded before
-    /// [`EARLIEST_UNLOCK_START`] counts from it.
+    /// before the start counts no week.
     pub(crate) fn max_seats(self, unlock: SeatUnlock, now: SystemTime) -> u32 {
-        let started_at = self
-            .started_at
-            .max(SystemTime::UNIX_EPOCH + EARLIEST_UNLOCK_START);
-        let elapsed = now.duration_since(started_at).unwrap_or_default();
+        let elapsed = now.duration_since(self.started_at).unwrap_or_default();
         let whole_weeks = elapsed.as_secs() / WEEK.as_secs();
         unlock.max_seats(self.base_seats, whole_weeks)
     }
@@ -217,101 +206,57 @@ impl Smoothed {
     }
 }
 
-/// Write the runtime seat limits until the runtime shuts down: at once, on
-/// every newly admitted publication, and every [`SAMPLE_INTERVAL`], which
-/// also moves the unlock limit within that interval of a week's turn. On a host
-/// without procfs the memory limit keeps its stored value (4 seats until a
-/// first sample). The CPU limit divides `cpu`, measured once at start;
-/// without a measurement (local E2E) there is no CPU limit. The disk limit
-/// divides `data_filesystem`, also measured once at start, and is likewise
-/// absent without it.
-pub fn spawn_runtime_seat_limits(
+/// Write the runtime seat limits once, then keep writing them until the
+/// runtime shuts down: on every newly admitted publication, and every
+/// [`SAMPLE_INTERVAL`], which also moves the unlock limit within that interval
+/// of a week's turn. The first write completes before this returns, so a
+/// caller that awaits it before serving seat RPCs admits no quote under limits
+/// the retained publication does not allow. On a host without procfs the
+/// memory limit keeps its stored value (4 seats until a first sample). The CPU
+/// limit divides `cpu`, measured once at start; without a measurement (local
+/// E2E) there is no CPU limit. The disk limit divides `data_filesystem`, also
+/// measured once at start, and is likewise absent without it.
+pub async fn start_runtime_seat_limits(
+    fleet: Arc<Fleet>,
+    policy: watch::Receiver<Option<AdmittedFeaturePolicy>>,
+    cpu: Option<CpuCapacity>,
+    data_filesystem: Option<DataFilesystem>,
+) -> tokio::task::JoinHandle<()> {
+    start_with_credible_time(fleet, policy, cpu, data_filesystem, credible_time()).await
+}
+
+/// [`start_runtime_seat_limits`] with the earliest wall-clock time the unlock
+/// clock trusts.
+pub(crate) async fn start_with_credible_time(
     fleet: Arc<Fleet>,
     mut policy: watch::Receiver<Option<AdmittedFeaturePolicy>>,
     cpu: Option<CpuCapacity>,
     data_filesystem: Option<DataFilesystem>,
+    credible_from: SystemTime,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut smoothed =
-            Smoothed::starting_at(fleet.availability_snapshot().await.limits.memory_max_seats);
-        let mut sample_memory = true;
-        // The task starts after onboarding, a restore included, so the clock
-        // does not change while it runs.
-        let unlock_clock = fleet
+    let mut limits = RuntimeLimits {
+        smoothed: Smoothed::starting_at(
+            fleet.availability_snapshot().await.limits.memory_max_seats,
+        ),
+        sample_memory: true,
+        // The limits start after onboarding, a restore included, so only the
+        // credible-time restart below changes the clock while they run.
+        unlock_clock: fleet
             .db()
             .seat_unlock_clock()
             .await
             .inspect_err(|error| {
                 tracing::warn!(%error, "cannot read the seat unlock clock; the unlock limit stays");
             })
-            .ok();
+            .ok(),
+        credible_from,
+        fleet,
+        cpu,
+        data_filesystem,
+    };
+    limits.write(&mut policy).await;
+    tokio::spawn(async move {
         loop {
-            let (
-                policy_max_seats,
-                budget_mib,
-                cpu_budget,
-                seat_monthly_data_gb,
-                seat_disk_gb,
-                seat_disk_gb_btrfs,
-                seat_unlock,
-            ) = policy.borrow_and_update().as_ref().map_or(
-                (
-                    DEFAULT_MAX_SEATS_PER_MG,
-                    DEFAULT_SEAT_MEMORY_BUDGET_MIB,
-                    None,
-                    DEFAULT_SEAT_MONTHLY_DATA,
-                    DEFAULT_SEAT_DISK,
-                    DEFAULT_SEAT_DISK_BTRFS,
-                    SeatUnlock::default(),
-                ),
-                |policy| {
-                    (
-                        policy.max_seats_per_mg(),
-                        policy.seat_memory_budget_mib(),
-                        policy.seat_cpu_iterations_per_sec(),
-                        policy.seat_monthly_data_gb(),
-                        policy.seat_disk_gb(),
-                        policy.seat_disk_gb_btrfs(),
-                        policy.seat_unlock(),
-                    )
-                },
-            );
-            let unlock_max_seats =
-                unlock_clock.map(|clock| clock.max_seats(seat_unlock, SystemTime::now()));
-            let mut memory_limit = None;
-            if sample_memory {
-                match detect_available_ram_bytes() {
-                    Ok(available) => {
-                        memory_limit = Some(smoothed.push(memory_max_seats(
-                            available,
-                            seat_process_bytes(),
-                            u64::from(budget_mib) * MIB,
-                        )));
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "cannot sample memory; the memory seat limit stays");
-                        sample_memory = false;
-                    }
-                }
-            }
-            let update = SeatsConfigUpdate {
-                memory_max_seats: memory_limit,
-                policy_max_seats: Some(policy_max_seats),
-                cpu_max_seats: Some(
-                    cpu.as_ref()
-                        .and_then(|cpu| cpu_max_seats(cpu.iterations_per_sec, cpu_budget)),
-                ),
-                disk_max_seats: Some(
-                    data_filesystem
-                        .map(|filesystem| filesystem.max_seats(seat_disk_gb, seat_disk_gb_btrfs)),
-                ),
-                unlock_max_seats,
-                policy_seat_monthly_data_gb: Some(seat_monthly_data_gb),
-                ..SeatsConfigUpdate::default()
-            };
-            if let Err(error) = fleet.update_seats_config(update).await {
-                tracing::warn!(%error, "failed to record the runtime seat limits");
-            }
             tokio::select! {
                 changed = policy.changed() => {
                     if changed.is_err() {
@@ -321,8 +266,125 @@ pub fn spawn_runtime_seat_limits(
                 }
                 () = tokio::time::sleep(SAMPLE_INTERVAL) => {}
             }
+            limits.write(&mut policy).await;
         }
     })
+}
+
+/// The wall-clock time before which this host's clock cannot be right: this
+/// release's build date, 2026-12-04 UTC. A host without a real-time clock can
+/// start near 1970 until NTP sets it.
+fn credible_time() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_342_400)
+}
+
+struct RuntimeLimits {
+    fleet: Arc<Fleet>,
+    cpu: Option<CpuCapacity>,
+    data_filesystem: Option<DataFilesystem>,
+    smoothed: Smoothed,
+    sample_memory: bool,
+    unlock_clock: Option<SeatUnlockClock>,
+    credible_from: SystemTime,
+}
+
+impl RuntimeLimits {
+    async fn write(&mut self, policy: &mut watch::Receiver<Option<AdmittedFeaturePolicy>>) {
+        let (
+            policy_max_seats,
+            budget_mib,
+            cpu_budget,
+            seat_monthly_data_gb,
+            seat_disk_gb,
+            seat_disk_gb_btrfs,
+            seat_unlock,
+        ) = policy.borrow_and_update().as_ref().map_or(
+            (
+                DEFAULT_MAX_SEATS_PER_MG,
+                DEFAULT_SEAT_MEMORY_BUDGET_MIB,
+                None,
+                DEFAULT_SEAT_MONTHLY_DATA,
+                DEFAULT_SEAT_DISK,
+                DEFAULT_SEAT_DISK_BTRFS,
+                SeatUnlock::default(),
+            ),
+            |policy| {
+                (
+                    policy.max_seats_per_mg(),
+                    policy.seat_memory_budget_mib(),
+                    policy.seat_cpu_iterations_per_sec(),
+                    policy.seat_monthly_data_gb(),
+                    policy.seat_disk_gb(),
+                    policy.seat_disk_gb_btrfs(),
+                    policy.seat_unlock(),
+                )
+            },
+        );
+        let now = SystemTime::now();
+        self.restart_unlock_clock_at_credible_time(now).await;
+        let unlock_max_seats = self
+            .unlock_clock
+            .map(|clock| clock.max_seats(seat_unlock, now));
+        let mut memory_limit = None;
+        if self.sample_memory {
+            match detect_available_ram_bytes() {
+                Ok(available) => {
+                    memory_limit = Some(self.smoothed.push(memory_max_seats(
+                        available,
+                        seat_process_bytes(),
+                        u64::from(budget_mib) * MIB,
+                    )));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "cannot sample memory; the memory seat limit stays");
+                    self.sample_memory = false;
+                }
+            }
+        }
+        let update = SeatsConfigUpdate {
+            memory_max_seats: memory_limit,
+            policy_max_seats: Some(policy_max_seats),
+            cpu_max_seats: Some(
+                self.cpu
+                    .as_ref()
+                    .and_then(|cpu| cpu_max_seats(cpu.iterations_per_sec, cpu_budget)),
+            ),
+            disk_max_seats: Some(
+                self.data_filesystem
+                    .map(|filesystem| filesystem.max_seats(seat_disk_gb, seat_disk_gb_btrfs)),
+            ),
+            unlock_max_seats,
+            policy_seat_monthly_data_gb: Some(seat_monthly_data_gb),
+            ..SeatsConfigUpdate::default()
+        };
+        if let Err(error) = self.fleet.update_seats_config(update).await {
+            tracing::warn!(%error, "failed to record the runtime seat limits");
+        }
+    }
+
+    /// A clock that started before [`Self::credible_from`] started while the
+    /// host's clock was wrong. Once the host's clock is credible, start it
+    /// again now with the same seats, so correcting the clock credits no
+    /// week the host never ran.
+    async fn restart_unlock_clock_at_credible_time(&mut self, now: SystemTime) {
+        let Some(clock) = self.unlock_clock else {
+            return;
+        };
+        if clock.started_at >= self.credible_from || now < self.credible_from {
+            return;
+        }
+        match self.fleet.db().restart_seat_unlock_clock(now).await {
+            Ok(()) => {
+                self.unlock_clock = Some(SeatUnlockClock {
+                    started_at: now,
+                    ..clock
+                });
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cannot restart the seat unlock clock; it keeps its start");
+            }
+        }
+    }
 }
 
 /// Available (not total) RAM: other services share the host, and the limit
