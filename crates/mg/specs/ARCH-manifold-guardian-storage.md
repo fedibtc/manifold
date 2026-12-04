@@ -149,8 +149,8 @@ before any seat runs: to the shared store when the feature policy's
 `seat_runtime` is `single_process_shared_db`, and to its per-seat store
 under any other runtime. Only the seats host can serve the shared store,
 because one process holds the shared RocksDB. Once no seat uses the shared
-store, the daemon renames it away and deletes it, so an interrupted
-deletion never leaves a half-deleted store at its path.
+store, the daemon renames `seats/shared` away and deletes it, so an
+interrupted deletion never leaves a half-deleted store at its path.
 
 A seat that cannot move stays where its data is, and the other seats still
 move and start. Before its first marker write, a move checks that the
@@ -163,7 +163,10 @@ policy, does the same. A read error in a store that opened (RocksDB's scan
 panics on it) fails only that seat's move. A seat left in the shared store
 under a runtime without it still runs: the daemon then runs every seat in
 the seats host and has it open the shared store, and the next start tries
-the move again. Before a fence makes a seat depend on the shared store, the
+the move again. If even putting the seat back fails, for example because
+its directory cannot be written, its marker still says it was moving: the
+seat then does not start, its launch fails with that error, and the other
+seats run. Before a fence makes a seat depend on the shared store, the
 directories leading to it are synced, so that a power loss cannot lose them.
 
 A seat that has left its per-seat store keeps `data/database` as a regular

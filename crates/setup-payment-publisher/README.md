@@ -86,7 +86,9 @@ that does not know the value runs its seats per process; one before
 `"single_process_shared_db"` cannot start a seat whose database it moved, so
 set another value and restart before downgrading. One restart can leave a seat
 in the shared store, when its move back fails (for example on a full disk); the
-MG then runs it from there and tries again at its next start. Downgrade an MG
+MG then runs it from there and tries again at its next start. If putting it
+back fails too, for example because its directory cannot be written, that seat
+does not start until a later start moves it. Downgrade an MG
 only once `<data dir>/seats/shared` no longer exists: the MG deletes it, and
 logs `Deleted the shared seat store: no seat uses it`, when every seat is back
 on its own database.
