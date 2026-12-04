@@ -352,24 +352,26 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     if data_filesystem_kind == mg_core::seat_capacity::FilesystemKind::BTRFS {
         let seats_dir = args.data_dir.join("seats");
         tokio::fs::create_dir_all(&seats_dir).await?;
-        match tokio::task::spawn_blocking(move || mg_core::nocow::disable_copy_on_write(&seats_dir))
-            .await?
+        match tokio::task::spawn_blocking(move || {
+            mg_core::nocow::set_seats_copy_on_write(&seats_dir)
+        })
+        .await?
         {
-            Ok(mg_core::nocow::Outcome::Walked { changed, failed }) => {
-                tracing::info!(
-                    changed,
-                    failed,
-                    "turned off btrfs copy-on-write for the seats"
-                );
-            }
-            Ok(mg_core::nocow::Outcome::MultiDevice { devices }) => {
-                tracing::info!(
-                    devices,
-                    "kept btrfs copy-on-write for the seats: the filesystem spans several devices, whose copies only copy-on-write data can be repaired from"
-                );
-            }
+            Ok(outcome) if outcome.no_cow() => tracing::info!(
+                changed = outcome.changed,
+                failed = outcome.failed,
+                other_mounts = outcome.other_mounts,
+                "turned off btrfs copy-on-write for the seats' new files"
+            ),
+            Ok(outcome) => tracing::info!(
+                devices = outcome.devices,
+                changed = outcome.changed,
+                failed = outcome.failed,
+                other_mounts = outcome.other_mounts,
+                "kept btrfs copy-on-write on for the seats' new files: the filesystem spans several devices, and only copy-on-write data is checksummed and repaired from a mirror. Files written while it had one device stay without until rewritten"
+            ),
             Err(error) => {
-                tracing::warn!(%error, "cannot turn off btrfs copy-on-write for the seats");
+                tracing::warn!(%error, "cannot set btrfs copy-on-write for the seats; left as it was");
             }
         }
     }

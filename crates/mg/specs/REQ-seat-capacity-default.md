@@ -155,8 +155,9 @@ pattern, so the same drive wears out many times sooner. On a btrfs on one
 device, the MG turns off copy-on-write for the seats' new files
 (`mg_core::nocow`); turning it off for the whole data directory halved what
 the seats wrote in the lab. On several devices (RAID1 or RAID10) it keeps
-copy-on-write, since btrfs repairs only copy-on-write data from a mirror,
-and a seat database's log replay stops silently at a bad record. The figure
+copy-on-write, and turns it back on for new files if the filesystem gained
+a device, since btrfs repairs only copy-on-write data from a mirror, and a
+seat database's log replay stops silently at a bad record. The figure
 stays until Fedi's fleet measurements move it. StartOS formats or converts
 every data volume to btrfs, so its hosts cannot choose another filesystem. Every other kind, including one the MG cannot name, takes the
 general figure. The MG names the kind by its `statfs` magic, read at daemon

@@ -2,10 +2,14 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
 
-/// The tests need btrfs, which CI does not have. `MG_TEST_BTRFS_DIR` names
-/// a directory on a single-device btrfs, writable by a user that is not
-/// root (root ignores the unreadable directory below);
-/// `MG_TEST_BTRFS_MULTI_DIR` one on a btrfs spanning two devices.
+/// The tests need btrfs, which CI does not have:
+/// - `MG_TEST_BTRFS_DIR` names a directory on a single-device btrfs,
+///   writable by a user that is not root (root ignores the unreadable
+///   directory below);
+/// - `MG_TEST_BTRFS_MULTI_DIR` one on a btrfs spanning two devices;
+/// - `MG_TEST_BTRFS_NESTED_DIR` an empty directory on a single-device
+///   btrfs with two mounts in it: `mirror` a btrfs spanning two devices,
+///   and `bind` a bind mount of a directory on the first filesystem.
 fn btrfs_dir(var: &str) -> Option<PathBuf> {
     let dir = std::env::var_os(var).map(PathBuf::from);
     if dir.is_none() {
@@ -48,10 +52,12 @@ fn new_files_below_existing_seat_directories_are_written_in_place() {
 
     // seats, 0, 0/data, 0/data/database, 2 and 2/data; 1 fails.
     assert_eq!(
-        disable_copy_on_write(&seats).unwrap(),
-        Outcome::Walked {
+        set_seats_copy_on_write(&seats).unwrap(),
+        Outcome {
+            devices: 1,
             changed: 6,
-            failed: 1
+            failed: 1,
+            other_mounts: 0
         }
     );
     std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -77,25 +83,82 @@ fn new_files_below_existing_seat_directories_are_written_in_place() {
     assert!(nocow(&seats.join("3")));
     // The next start changes only what the last one could not.
     assert_eq!(
-        disable_copy_on_write(&seats).unwrap(),
-        Outcome::Walked {
+        set_seats_copy_on_write(&seats).unwrap(),
+        Outcome {
+            devices: 1,
             changed: 2,
-            failed: 0
+            failed: 0,
+            other_mounts: 0
         }
     );
 }
 
+fn set_nocow(path: &Path) {
+    let file = std::fs::File::open(path).unwrap();
+    let flags = rustix::fs::ioctl_getflags(&file).unwrap();
+    rustix::fs::ioctl_setflags(&file, flags | IFlags::NOCOW).unwrap();
+}
+
+/// A filesystem that gained a device since an earlier start: the
+/// directories lose `No_COW`, so new files are checksummed again.
 #[test]
-fn a_filesystem_on_two_devices_keeps_copy_on_write() {
+fn a_filesystem_on_two_devices_gets_copy_on_write_back() {
     let Some(root) = btrfs_dir("MG_TEST_BTRFS_MULTI_DIR") else {
         return;
     };
     let seats = tempfile::tempdir_in(root).unwrap();
-    std::fs::create_dir(seats.path().join("0")).unwrap();
+    let seats = seats.path();
+    let database = seats.join("0/data/database");
+    std::fs::create_dir_all(&database).unwrap();
+    std::fs::create_dir(seats.join("1")).unwrap();
+    for dir in [seats, &seats.join("0"), &seats.join("0/data"), &database] {
+        set_nocow(dir);
+    }
+    std::fs::write(database.join("000001.log"), b"written without").unwrap();
+    assert!(nocow(&database.join("000001.log")));
+
     assert_eq!(
-        disable_copy_on_write(seats.path()).unwrap(),
-        Outcome::MultiDevice { devices: 2 }
+        set_seats_copy_on_write(seats).unwrap(),
+        Outcome {
+            devices: 2,
+            changed: 4,
+            failed: 0,
+            other_mounts: 0
+        }
     );
-    assert!(!nocow(seats.path()));
-    assert!(!nocow(&seats.path().join("0")));
+    for dir in ["", "0", "0/data", "0/data/database", "1"] {
+        assert!(!nocow(&seats.join(dir)), "{dir:?} keeps No_COW");
+    }
+    std::fs::write(database.join("000002.log"), b"written with").unwrap();
+    assert!(!nocow(&database.join("000002.log")));
+    // A file written without copy-on-write stays so until rewritten.
+    assert!(nocow(&database.join("000001.log")));
+}
+
+/// A mount below `seats/`, such as a seat on its own mirrored filesystem
+/// or a bind mount of an unrelated directory, is left alone.
+#[test]
+fn mounts_below_the_seats_directory_are_left_alone() {
+    let Some(seats) = btrfs_dir("MG_TEST_BTRFS_NESTED_DIR") else {
+        return;
+    };
+    let mirror = seats.join("mirror");
+    let bind = seats.join("bind");
+    std::fs::create_dir_all(mirror.join("data")).unwrap();
+    std::fs::create_dir_all(bind.join("data")).unwrap();
+    std::fs::create_dir_all(seats.join("0/data")).unwrap();
+
+    assert_eq!(
+        set_seats_copy_on_write(&seats).unwrap(),
+        Outcome {
+            devices: 1,
+            changed: 3,
+            failed: 0,
+            other_mounts: 2
+        }
+    );
+    assert!(nocow(&seats) && nocow(&seats.join("0")) && nocow(&seats.join("0/data")));
+    for dir in [&mirror, &mirror.join("data"), &bind, &bind.join("data")] {
+        assert!(!nocow(dir), "{} changed", dir.display());
+    }
 }
