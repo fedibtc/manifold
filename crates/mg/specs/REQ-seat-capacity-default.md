@@ -23,7 +23,9 @@ Admission sells up to the lowest of six limits on total seats:
   automatic: no operator cap, so the other limits decide. Setup leaves
   it automatic;
 - a memory limit: available RAM plus the anonymous resident memory of the
-  MG's seat processes, divided by the budget. Running seats count toward
+  MG's seat processes (the seats host's, when seats run in one,
+  [ARCH-manifold-guardian-seat-processes](ARCH-manifold-guardian-seat-processes.md)),
+  divided by the budget. Running seats count toward
   their own budget, so they do not lower the limit as they grow. Until the
   first sample it is 4;
 - a policy limit, the effective feature policy's `max_seats_per_mg_v2`

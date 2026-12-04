@@ -558,8 +558,54 @@ impl Fleet {
         let transfer_wake = crate::transfer_worker::TransferWake::default();
         let fedimintd_features =
             crate::fedimintd_features::follow_policy(config.fedimintd_features_policy.clone());
+        let seat_records = db.list_seats().await?;
+        // How seats run is fixed for this daemon's lifetime: read once, with
+        // every seat stopped, before the first one starts.
+        let seat_runtime = config
+            .fedimintd_features_policy
+            .borrow()
+            .as_ref()
+            .map(fedi_decentralized_domain::AdmittedFeaturePolicy::seat_runtime)
+            .unwrap_or_default();
+        let seat_nos: Vec<_> = seat_records
+            .iter()
+            .map(|record| record.facts.seat_no)
+            .collect();
+        // Only the bundled binary can host seats; a test spawner runs them
+        // per process, on per-seat stores.
+        let seat_runtime = if matches!(config.process_spawner, SeatProcessSpawner::Bundled) {
+            seat_runtime
+        } else {
+            fedi_decentralized_domain::SeatRuntime::PerProcess
+        };
+        let shared_in_use = crate::seat_store::prepare_seats(
+            &config.process,
+            &seat_nos,
+            crate::seat_store::SeatStore::of_runtime(seat_runtime),
+        )
+        .await?;
+        let placement = crate::seat_store::SeatPlacement::new(seat_runtime, shared_in_use);
+        if shared_in_use && placement.new_seats == crate::seat_store::SeatStore::PerSeat {
+            tracing::warn!(
+                ?seat_runtime,
+                "Seats whose stores could not move back run in the seats host from the shared store"
+            );
+        }
+        let mut config = config;
+        if placement.hosted {
+            config.process_spawner = SeatProcessSpawner::Hosted(crate::seats_host::SeatsHost::new(
+                config.process.clone(),
+                crate::seats_host::HostLaunch::new(&config.process, placement.open_shared),
+                placement.new_seats,
+                fedimintd_features.subscribe(),
+            ));
+        }
+        tracing::info!(
+            ?seat_runtime,
+            "seats run as configured by the feature policy"
+        );
         let mut map = HashMap::new();
-        for seat in db.list_seats().await? {
+        for seat in seat_records {
             let SeatRecord {
                 facts,
                 decommissioned_at_ms,
@@ -778,6 +824,14 @@ impl Fleet {
             .collect::<Vec<_>>();
         journals.sort();
         journals.insert(0, SafeEventJournal::Mg);
+        // Listed once a seats host has written it, and kept after the MG
+        // returns to a process per seat so its tail can still be collected.
+        if self
+            .safe_event_journal_dir(&SafeEventJournal::SeatsHost)
+            .is_some()
+        {
+            journals.push(SafeEventJournal::SeatsHost);
+        }
         journals
     }
 
@@ -787,6 +841,10 @@ impl Fleet {
             SafeEventJournal::Seat { seat_id } => self.seat_by_id(seat_id).map(|seat| {
                 crate::seat_process::safe_event_dir(&self.config.process, seat.facts().seat_no)
             }),
+            SafeEventJournal::SeatsHost => Some(crate::seat_process::seats_host_safe_event_dir(
+                &self.config.process,
+            ))
+            .filter(|directory| directory.is_dir()),
         }
     }
 

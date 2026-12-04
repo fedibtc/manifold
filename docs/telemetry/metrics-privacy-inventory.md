@@ -9,7 +9,8 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`420bf77791f8cc3c1069742b41fe90a181af6787` (tag `v0.13.1-fedi3`). The machine-checked
+`778617d1823875dcbcdadb4f18c31f4c986d041d` (branch `roboman/fedimintd-guardian-library`:
+`v0.13.1-fedi3` plus a commit that registers no metrics). The machine-checked
 [`fedimint-metrics-v0.13.1-fedi3.tsv`](./fedimint-metrics-v0.13.1-fedi3.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or

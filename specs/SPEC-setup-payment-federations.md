@@ -295,7 +295,9 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   fedimint 0.12 did, so publishing `true` is the rollback of that behaviour.
   `iroh_legacy_timeouts` starts each seat's fedimintd with 0.12's iroh QUIC
   timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1;
-  a seat takes a change when its fedimintd next starts.
+  a seat takes a change when its fedimintd next starts, or, under
+  `seat_runtime` = `single_process`, when the seat next starts in its
+  seats host.
   `walletv2_legacy_vote_delay` makes each seat vote the walletv2 block count
   one block further behind the chain tip, as 0.12 does; MGs apply a change
   to their running seats without restarting them. Guardians with a switch
@@ -311,6 +313,22 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   Optional: absent means off in every environment. MGs whose fedimintd reads
   one message at a time anyway ignore it, as do FAs that admit unknown
   fields;
+- `seat_runtime`, how MGs run their seats' guardians
+  ([ARCH-manifold-guardian-seat-processes](../crates/mg/specs/ARCH-manifold-guardian-seat-processes.md)):
+  `per_process`, each seat's fedimintd as its own process;
+  `single_process`, every seat in one seats-host process with its own
+  database; or `single_process_shared_db`, every seat in one seats-host
+  process with its database in a partition of the MG's one shared RocksDB
+  ([ARCH-manifold-guardian-storage](../crates/mg/specs/ARCH-manifold-guardian-storage.md)).
+  Under the other two runtimes, an MG moves every seat back to its own
+  database at startup, so publishing one of them is the rollback; MG
+  0.1.22 and earlier cannot start a seat still in the shared store, so an
+  MG is downgraded only once its `seats/shared` directory is gone. An MG
+  reads it once when it starts, before any seat runs, so a
+  change reaches an MG at its next restart. Optional: absent means
+  `per_process`. A value an MG does not know also means `per_process`, so a
+  later runtime never makes an older MG refuse the policy; MGs before the
+  setting and FAs ignore it;
 - `ecash_payouts_disabled`, a boolean that stops MGs from starting new ecash
   payouts ([SPEC-admin-socket](../crates/mg/specs/SPEC-admin-socket.md)).
   Optional: absent, `null` or `false` means ecash payouts are on. A running
