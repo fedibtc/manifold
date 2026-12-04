@@ -47,7 +47,9 @@ pub use discovery::{
     MG_ADVERTISEMENT_MAX_HOLDER_AUTHORIZATIONS, MG_DISCOVERY_TIMEOUT, MgCandidateRequirements,
     MgDiscovery, MgDiscoveryOptions, MgRegistryQuery, RejectedAdvertisement,
 };
-pub use eligibility::{ReplacementCandidate, ReplacementCheck, ReplacementReason};
+pub use eligibility::{
+    ReplacementAdvice, ReplacementCandidate, ReplacementCheck, ReplacementReason,
+};
 pub use error::{
     AbandonUnavailableReason, Capability, FaError, FaErrorCode, FaResult, FailureDisposition,
     FormationFailure, GuardianTransferRole, MgCause, MgFailure, MgOperation, NewCodeReason,

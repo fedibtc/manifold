@@ -785,6 +785,15 @@ invite, as every read of the formed federation does. A policy refresh timeout
 can use an authenticated retained publication; invalid or missing policy fails. The policy's absence duration and weekly/monthly score floors are
 shared through [SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md).
 
+Each candidate also carries advice, replace or wait, judged against the
+policy's separate `replacement_advice` thresholds rather than the flag's: a
+revoked holder, an absence of at least the advised duration, or a weekly or
+monthly score below the advised floor advises replacing, naming the
+strongest such evidence. A score counts only once f+1 other reporters
+observed at least a quarter of its window, so fresh scores after formation
+or a guardian transfer advise waiting; anything else, including disconnection without a
+last-seen time, advises waiting. Advice never blocks replacement.
+
 `run_replacement_checks` is a consumer-driven future whose timing belongs to
 `fa-client`: each start/resume checks immediately when fully formed and ready,
 then hourly. Becoming ready or changing federation triggers a check; repeated

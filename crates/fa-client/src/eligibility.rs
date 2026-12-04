@@ -10,7 +10,9 @@ use fedi_decentralized_domain::{
 use fedi_decentralized_nostr_clients::FaNostrClient;
 use fedi_decentralized_peer_badge_verifier::PeerBadgeVerificationError;
 use fedi_decentralized_service_manifold_guardian::ManifoldGuardianService;
-use fedimint_core::peer_availability::merge_peer_availability;
+use fedimint_core::peer_availability::{
+    PEER_AVAILABILITY_WINDOWS_SECS, PeerAvailability, merge_peer_availability,
+};
 use fedimint_core::runtime::timeout;
 use fedimint_core::{NumPeersExt as _, PeerId};
 use futures::future::join_all;
@@ -43,6 +45,21 @@ pub enum ReplacementReason {
     HolderRevoked,
 }
 
+/// Whether to replace a flagged guardian now or wait for it to come back,
+/// judged against the policy's [`fedi_decentralized_domain::ReplacementAdvice`].
+/// Advice only; a waiting guardian can still be replaced.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplacementAdvice {
+    /// The evidence fits a short outage.
+    Wait,
+    /// `reason` is the strongest evidence that crossed an advice threshold,
+    /// never [`ReplacementReason::Disconnected`], which has no duration. Its
+    /// value need not be among the candidate's `reasons`, which use the
+    /// flag's own thresholds.
+    Replace { reason: ReplacementReason },
+}
+
 /// A guardian that met at least one replacement condition.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ReplacementCandidate {
@@ -50,6 +67,32 @@ pub struct ReplacementCandidate {
     pub mg_id: nostr_sdk::PublicKey,
     pub seat_id: SeatId,
     pub reasons: Vec<ReplacementReason>,
+    pub advice: ReplacementAdvice,
+}
+
+/// What the peer reports say about one guardian.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct PeerAssessment {
+    reasons: Vec<ReplacementReason>,
+    /// The strongest evidence crossing an advice threshold, if any.
+    replace: Option<ReplacementReason>,
+}
+
+impl PeerAssessment {
+    /// Add confirmed holder revocation, which outranks every report.
+    fn revoked(mut self) -> Self {
+        self.reasons.push(ReplacementReason::HolderRevoked);
+        self.replace = Some(ReplacementReason::HolderRevoked);
+        self
+    }
+
+    fn advice(&self) -> ReplacementAdvice {
+        self.replace
+            .clone()
+            .map_or(ReplacementAdvice::Wait, |reason| {
+                ReplacementAdvice::Replace { reason }
+            })
+    }
 }
 
 /// One complete check. An empty list does not assert that every guardian is healthy.
@@ -117,25 +160,26 @@ where
             availability: BTreeMap::new(),
         });
         let now = now_secs()?;
-        let reasons = replacement_reasons(&reports, &policy, now);
+        let assessments = replacement_reasons(&reports, &policy, now);
         let candidates = authority
             .seats
             .iter()
             .zip(revoked)
             .filter_map(|(seat, revoked)| {
-                let mut reasons = seat_peers
+                let mut assessment = seat_peers
                     .get(&seat.index)
-                    .and_then(|peer| reasons.get(peer))
+                    .and_then(|peer| assessments.get(peer))
                     .cloned()
                     .unwrap_or_default();
                 if revoked {
-                    reasons.push(ReplacementReason::HolderRevoked);
+                    assessment = assessment.revoked();
                 }
-                (!reasons.is_empty()).then(|| ReplacementCandidate {
+                (!assessment.reasons.is_empty()).then(|| ReplacementCandidate {
                     seat_index: seat.index,
                     mg_id: seat.mg_id,
                     seat_id: seat.seat_id.clone(),
-                    reasons,
+                    advice: assessment.advice(),
+                    reasons: assessment.reasons,
                 })
             })
             .collect();
@@ -257,11 +301,46 @@ where
     }
 }
 
+/// Share of a score window, in basis points, that the reporters must have
+/// observed before a low score advises replacing: about 2 days of the week's
+/// window and 8.6 days of the month's. Below it, as just after a guardian
+/// transfer resets the moved peer or soon after formation, a score reflects
+/// minutes or hours and advises waiting. The flag itself is unaffected.
+const MIN_ADVICE_COVERAGE_BPS: u16 = 2_500;
+
+/// How much of window `index` the reporters other than `peer` observed for
+/// it: the [`NumPeers::one_honest`]-th highest coverage, so that `f` lying
+/// reporters cannot raise it above every honest one. Coverage since the
+/// peer's reset replaces the shared coverage. `None` with fewer reports.
+fn observed_coverage(
+    availability: &BTreeMap<PeerId, PeerAvailability>,
+    index: usize,
+    peer: PeerId,
+    one_honest: usize,
+) -> Option<u16> {
+    let mut coverages = availability
+        .iter()
+        .filter(|(reporter, _)| **reporter != peer)
+        .filter_map(|(_, report)| report.windows.get(index))
+        .filter(|window| Some(&window.window_secs) == PEER_AVAILABILITY_WINDOWS_SECS.get(index))
+        .map(|window| {
+            window
+                .peer_coverage_bps
+                .get(&peer)
+                .copied()
+                .unwrap_or(window.coverage_bps)
+        })
+        .filter(|coverage| *coverage <= 10_000)
+        .collect::<Vec<_>>();
+    coverages.sort_unstable_by(|a, b| b.cmp(a));
+    coverages.get(one_honest.checked_sub(1)?).copied()
+}
+
 fn replacement_reasons(
     reports: &GuardianReports,
     policy: &AdmittedFeaturePolicy,
     now: u64,
-) -> BTreeMap<PeerId, Vec<ReplacementReason>> {
+) -> BTreeMap<PeerId, PeerAssessment> {
     let num_peers = reports.peers.to_num_peers();
     let mut availability = reports.availability.clone();
     availability.retain(|reporter, _| reports.peers.contains(reporter));
@@ -280,20 +359,29 @@ fn replacement_reasons(
     }
     let merged = merge_peer_availability(&availability, num_peers);
     let min = policy.min_uptime_percent();
+    let advice = policy.replacement_advice();
     reports
         .peers
         .iter()
         .map(|peer| {
             let mut reasons = Vec::new();
+            // Strongest first: absence, then the week's score, then the month's.
+            let mut replace = Vec::new();
             if let Some(last_seen) = merged.last_seen_secs.get(peer) {
-                if now.saturating_sub(*last_seen) > policy.max_guardian_offline_secs() {
-                    reasons.push(ReplacementReason::Offline {
-                        last_seen_secs: *last_seen,
-                    });
+                let offline = ReplacementReason::Offline {
+                    last_seen_secs: *last_seen,
+                };
+                let absent = now.saturating_sub(*last_seen);
+                if absent >= advice.offline_secs {
+                    replace.push(offline.clone());
+                }
+                if absent > policy.max_guardian_offline_secs() {
+                    reasons.push(offline);
                 }
             } else {
                 // Unknown history is not itself evidence. Without a last-seen
                 // time, f+1 other peers must explicitly report disconnection now.
+                // It says nothing about duration, so it never advises replacing.
                 let disconnected = reports
                     .disconnected
                     .iter()
@@ -307,25 +395,42 @@ fn replacement_reasons(
                     reasons.push(ReplacementReason::Disconnected);
                 }
             }
-            for (index, minimum) in [(0, min.week), (1, min.month)] {
-                if let Some(score) = merged
+            for (index, minimum, advised) in
+                [(0, min.week, advice.week), (1, min.month, advice.month)]
+            {
+                let Some(score) = merged
                     .windows
                     .get(index)
                     .and_then(|scores| scores.get(peer))
-                    && *score < u16::from(minimum) * 100
+                else {
+                    continue;
+                };
+                let reason = if index == 0 {
+                    ReplacementReason::LowWeekScore {
+                        basis_points: *score,
+                    }
+                } else {
+                    ReplacementReason::LowMonthScore {
+                        basis_points: *score,
+                    }
+                };
+                if *score < u16::from(advised) * 100
+                    && observed_coverage(&availability, index, *peer, num_peers.one_honest())
+                        .is_some_and(|coverage| coverage >= MIN_ADVICE_COVERAGE_BPS)
                 {
-                    reasons.push(if index == 0 {
-                        ReplacementReason::LowWeekScore {
-                            basis_points: *score,
-                        }
-                    } else {
-                        ReplacementReason::LowMonthScore {
-                            basis_points: *score,
-                        }
-                    });
+                    replace.push(reason.clone());
+                }
+                if *score < u16::from(minimum) * 100 {
+                    reasons.push(reason);
                 }
             }
-            (*peer, reasons)
+            (
+                *peer,
+                PeerAssessment {
+                    reasons,
+                    replace: replace.into_iter().next(),
+                },
+            )
         })
         .collect()
 }

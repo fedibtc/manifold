@@ -29,6 +29,7 @@ fn content(invites: &[&str]) -> String {
             mg_version: "0.1.0".parse().expect("valid MG version"),
             min_uptime_percent: None,
             max_guardian_offline_secs: None,
+            replacement_advice: None,
             support_nostr_pubkey: None,
             seat_memory_budget_mib: None,
             seat_cpu_iterations_per_sec: None,
