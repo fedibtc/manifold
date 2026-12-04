@@ -327,7 +327,8 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   ([ARCH-manifold-guardian-storage](../crates/mg/specs/ARCH-manifold-guardian-storage.md)).
   Under the other two runtimes, an MG moves every seat back to its own
   database, so publishing one of them is the rollback; MG 0.1.22 and
-  earlier cannot start a seat still in the shared store. An MG switches
+  earlier cannot start a seat still in the shared store, so an MG is
+  downgraded only once its `seats/shared` directory is gone. An MG switches
   when it admits a policy that changes the runtime, without restarting
   itself: it stops every seat's guardian, moves the seats' databases, and
   starts the guardians again under the new runtime. It waits, retrying

@@ -85,7 +85,12 @@ it stops its seats' guardians, moves each seat's database between its own
 RocksDB and the shared one as needed, and starts them again. An MG release
 that does not know the value runs its seats per process; one before
 `"single_process_shared_db"` cannot start a seat whose database it moved, so
-set another value and let the MGs switch before downgrading.
+set another value and let the MGs switch before downgrading. A switch can
+leave a seat in the shared store, when its move back fails (for example on a
+full disk); the MG then runs it from there and tries again at its next start.
+Downgrade an MG only once `<data dir>/seats/shared` no longer exists: the MG
+deletes it, and logs `Deleted the shared seat store: no seat uses it`, when
+every seat is back on its own database.
 
 To run the seat runtime on a share of MGs, give it a schedule under
 `"rollout"`, for example
