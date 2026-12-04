@@ -170,7 +170,11 @@ A seat that has left its per-seat store keeps `data/database` as a regular
 file, the fence. RocksDB refuses to open it, so a release from before the
 shared store fails to start the seat instead of running it from an empty
 database. This downgrade refusal is deliberate: such a release cannot read
-the shared store. A forward move deletes the per-seat store's
+the shared store. Before a downgrade, a runtime other than
+`single_process_shared_db` must have moved every seat back. One startup
+may not be enough, because a seat whose move fails stays shared. An
+operator checks that `seats/shared` is gone: the daemon deletes it only
+once no seat names it. A forward move deletes the per-seat store's
 `db_checkpoints` with it, since checkpoints hard-link its files.
 
 Until the fence stands, a directory at `data/database` always wins over the

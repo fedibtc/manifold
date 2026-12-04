@@ -916,3 +916,112 @@ async fn a_seat_that_cannot_move_back_runs_from_the_shared_store_in_the_host() {
         }
     );
 }
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A reverse copy that fails partway, after its marker and first batch,
+/// from a readable shared source, as a full disk would. If putting the seat
+/// back succeeds, it runs from the shared store in the seats host under
+/// either per-seat runtime. If that fails too, its launch refuses the
+/// transitional marker instead of running from either store, and the next
+/// startup without the failure moves it. The sibling moves back either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reverse_copy_that_fails_midway_keeps_the_seat_on_its_shared_data() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for put_back_fails in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let process = process(root.path());
+        let stuck = SeatStorage::new(&process, SeatNo(0));
+        let healthy = SeatStorage::new(&process, SeatNo(1));
+        seed_per_seat(&stuck, &seed(0)).await;
+        seed_per_seat(&healthy, &seed(1)).await;
+        let seats = [SeatNo(0), SeatNo(1)];
+        prepare_seats(&process, &seats, SeatStore::Shared)
+            .await
+            .unwrap();
+
+        // The copy fails after the marker and the first batch. To make
+        // putting the seat back fail too, the hook makes the seat directory,
+        // which holds the marker, read-only, so no marker can be written.
+        let armed = Arc::new(AtomicBool::new(true));
+        let failing = armed.clone();
+        let stuck_root = stuck.root.clone();
+        let mut marker_written = false;
+        inject_hook(&stuck, move |step| {
+            if !failing.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            match step {
+                Step::MarkerWritten => {
+                    marker_written = true;
+                    Ok(())
+                }
+                Step::BatchWritten if marker_written => {
+                    failing.store(false, Ordering::SeqCst);
+                    if put_back_fails {
+                        set_mode(&stuck_root, 0o555);
+                    }
+                    Err(SeatStoreError::Injected)
+                }
+                _ => Ok(()),
+            }
+        });
+
+        let shared_in_use = prepare_seats(&process, &seats, SeatStore::PerSeat)
+            .await
+            .unwrap();
+
+        assert!(shared_in_use, "put_back_fails: {put_back_fails}");
+        assert_eq!(healthy.marker().unwrap(), SeatStoreMarker::PerSeat);
+        assert_eq!(per_seat_pairs(&healthy).await, seed(1));
+        assert_eq!(
+            healthy.store_for_launch(SeatStore::PerSeat).await.unwrap(),
+            SeatStore::PerSeat
+        );
+        assert_eq!(kind(&stuck.database_path()).await.unwrap(), PathKind::File);
+        for runtime in [SeatRuntime::PerProcess, SeatRuntime::SingleProcess] {
+            assert_eq!(
+                SeatPlacement::new(runtime, shared_in_use),
+                SeatPlacement {
+                    new_seats: SeatStore::PerSeat,
+                    hosted: true,
+                    open_shared: true,
+                },
+                "{runtime:?}"
+            );
+        }
+        {
+            let (_global, shared) = open_shared(root.path()).await;
+            assert_eq!(read_pairs(&shared.partition(SeatNo(0))).await, seed(0));
+        }
+        if put_back_fails {
+            assert_eq!(stuck.marker().unwrap(), SeatStoreMarker::CopyingToPerSeat);
+            assert!(matches!(
+                stuck.store_for_launch(SeatStore::PerSeat).await,
+                Err(SeatStoreError::Inconsistent(_))
+            ));
+        } else {
+            assert_eq!(stuck.marker().unwrap(), SeatStoreMarker::Shared);
+            assert_eq!(
+                stuck.store_for_launch(SeatStore::PerSeat).await.unwrap(),
+                SeatStore::Shared
+            );
+        }
+
+        assert!(!armed.load(Ordering::SeqCst), "the copy failed once");
+        set_mode(&stuck.root, 0o755);
+        assert!(
+            !prepare_seats(&process, &seats, SeatStore::PerSeat)
+                .await
+                .unwrap()
+        );
+        assert_eq!(stuck.marker().unwrap(), SeatStoreMarker::PerSeat);
+        assert_eq!(per_seat_pairs(&stuck).await, seed(0));
+        assert!(!shared_database_path(&process).exists());
+    }
+}

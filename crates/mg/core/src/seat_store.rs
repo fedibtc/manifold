@@ -573,6 +573,41 @@ struct Run<'a> {
 
 type Hook<'a> = dyn FnMut(Step) -> Result<(), SeatStoreError> + Send + 'a;
 
+/// Step hooks a test injects into every run of one seat, by its directory,
+/// so that a failure lands inside [`prepare_seats`].
+#[cfg(test)]
+type InjectedHook =
+    std::sync::Arc<std::sync::Mutex<dyn FnMut(Step) -> Result<(), SeatStoreError> + Send>>;
+
+#[cfg(test)]
+static INJECTED_HOOKS: std::sync::Mutex<Vec<(PathBuf, InjectedHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn inject_hook(
+    seat: &SeatStorage,
+    hook: impl FnMut(Step) -> Result<(), SeatStoreError> + Send + 'static,
+) {
+    INJECTED_HOOKS.lock().unwrap().push((
+        seat.root.clone(),
+        std::sync::Arc::new(std::sync::Mutex::new(hook)),
+    ));
+}
+
+#[cfg(test)]
+fn injected_hook<'a>(seat: &SeatStorage) -> Box<Hook<'a>> {
+    let injected = INJECTED_HOOKS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(root, _)| *root == seat.root)
+        .map(|(_, hook)| hook.clone());
+    match injected {
+        Some(hook) => Box::new(move |step| (hook.lock().unwrap())(step)),
+        None => Box::new(|_| Ok(())),
+    }
+}
+
 /// A durable effect of a settle or migration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {
@@ -586,10 +621,14 @@ enum Step {
 
 impl<'a> Run<'a> {
     fn new(seat: &'a SeatStorage, shared: &SharedStore) -> Self {
+        #[cfg(test)]
+        let hook: Box<Hook<'a>> = injected_hook(seat);
+        #[cfg(not(test))]
+        let hook: Box<Hook<'a>> = Box::new(|_| Ok(()));
         Self {
             seat,
             partition: shared.partition(seat.seat_no),
-            hook: Box::new(|_| Ok(())),
+            hook,
             batch_entries: BATCH_ENTRIES,
         }
     }
