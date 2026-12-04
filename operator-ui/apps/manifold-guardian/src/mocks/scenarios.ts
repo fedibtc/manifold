@@ -1326,7 +1326,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['offer']
   },
   'unlock-limited': {
-    desc: 'A new host that has unlocked 3 seats so far, below memory\'s 9; more unlock week by week. The operator limit is automatic.',
+    desc: "A new host that has unlocked 3 seats so far, below memory's 9; more unlock week by week. The operator limit is automatic.",
     affects: ['offer']
   },
   'ordering-latency-high': {
