@@ -821,7 +821,7 @@ async fn seat_grant_revocation_outcomes() {
     assert!(db.is_seat_grant_refused(&nonce(3)).await.unwrap());
 }
 
-const MIGRATIONS_BEFORE_SEAT_UNLOCK: [&str; 22] = [
+const MIGRATIONS_BEFORE_SEAT_UNLOCK: [&str; 23] = [
     include_str!("../migrations/0001_initial.sql"),
     include_str!("../migrations/0002_wallet_origin.sql"),
     include_str!("../migrations/0003_payout_destination_cap.sql"),
@@ -844,6 +844,7 @@ const MIGRATIONS_BEFORE_SEAT_UNLOCK: [&str; 22] = [
     include_str!("../migrations/0020_ecash_payouts.sql"),
     include_str!("../migrations/0021_payout_operation_ids.sql"),
     include_str!("../migrations/0022_seat_grants.sql"),
+    include_str!("../migrations/0023_guardian_link_device.sql"),
 ];
 
 /// The upgrade starts the unlock clock now with the active seats, and
@@ -891,7 +892,7 @@ async fn seat_unlock_migration_starts_the_clock_with_the_active_seats() {
             .unwrap();
         let before_ms = now_ms() / 1000 * 1000;
 
-        sqlx::raw_sql(include_str!("../migrations/0023_seat_unlock.sql"))
+        sqlx::raw_sql(include_str!("../migrations/0024_seat_unlock.sql"))
             .execute(&pool)
             .await
             .unwrap();
