@@ -36,7 +36,7 @@ use anyhow::Context as _;
 use clap::{Parser, ValueEnum};
 use fedi_decentralized_manifold_environment::{ManifoldEnvironment, ManifoldEnvironmentProfile};
 use fedi_decentralized_service_manifold_guardian::{
-    GUARDIAN_LINK_ALPN, GUARDIAN_TELEMETRY_ALPN, GuardianLinkServiceServer,
+    GUARDIAN_LINK_ALPN, GUARDIAN_LINK_MAX_RESPONSE_BYTES, GUARDIAN_TELEMETRY_ALPN,
     GuardianTelemetryApiServer, Locator, MANIFOLD_GUARDIAN_ALPN, MG_E2E_ENDPOINT_ADDRS_ENV,
     ManifoldGuardianServiceServer, parse_endpoint_addr_pairs,
 };
@@ -45,7 +45,7 @@ use fedi_social_server::FediSocialInit;
 use mg_core::admin;
 use mg_core::admin_http::{self, AdminHttpAuth};
 use mg_core::bundled_fedimintd;
-use mg_core::guardian_link::GuardianLinkRpc;
+use mg_core::guardian_link::GuardianLinkHandler;
 
 use fedimint_core::Amount;
 use fedimint_core::util::SafeUrl;
@@ -661,13 +661,17 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         )
         .accept(
             GUARDIAN_LINK_ALPN,
-            // One phone makes one `link_device` call; with its hook URL it
-            // fits in a few kilobytes.
-            IrohProtocol::with_limits_and_request_read_timeout(
-                GuardianLinkServiceServer::new(GuardianLinkRpc::new(fleet.clone())),
+            // Every request fits in a few kilobytes: `link_device` with its
+            // hook URL is the largest. A response carries at most a member's
+            // recovery video, which a phone behind a relay takes a while to
+            // read.
+            IrohProtocol::with_resource_limits(
+                GuardianLinkHandler::new(fleet.clone()),
                 8 * 1024,
+                GUARDIAN_LINK_MAX_RESPONSE_BYTES,
                 4,
                 std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(120),
             ),
         )
         .spawn();

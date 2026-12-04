@@ -16,8 +16,9 @@ use crate::fedimint_api::FedimintApi;
 use crate::fedimintd_features::Features;
 use crate::seat::SeatPhase;
 use crate::seat_process::fake::{
-    FAKE_LNV2_INSTANCE_ID, FAKE_META_INSTANCE_ID, FakeApiState, FakeDkgStep, FakeSeatChildHandle,
-    FakeSeatProcessSpawner, block_forever, reserved_port_base, write_fake_fedimintd,
+    FAKE_FEDI_SOCIAL_INSTANCE_ID, FAKE_LNV2_INSTANCE_ID, FAKE_META_INSTANCE_ID, FakeApiState,
+    FakeDkgStep, FakeSeatChildHandle, FakeSeatProcessSpawner, block_forever, reserved_port_base,
+    write_fake_fedimintd,
 };
 use crate::seat_process::{BitcoindConfig, seat_data_dir};
 use crate::seat_readiness::{
@@ -4185,6 +4186,122 @@ async fn peer_attestation_binds_this_seats_own_config_hash_and_peer() {
     assert_eq!(binding.federation.federation_id(), expected.federation_id());
     assert_eq!(binding.seat.peer_id.0, "2");
     assert_eq!(binding.seat.guardian_identity.0, FIXTURE_GUARDIAN_KEYS[2]);
+    fleet.shutdown().await;
+}
+
+/// The fixture federation formed with Fedi's social-recovery module.
+fn fixture_client_config_with_fedi_social() -> fedimint_core::config::ClientConfig {
+    use fedimint_core::config::ClientModuleConfig;
+    use fedimint_core::encoding::DynRawFallback;
+    use fedimint_core::module::ModuleConsensusVersion;
+
+    let mut config = fixture_client_config();
+    config.modules.insert(
+        FAKE_FEDI_SOCIAL_INSTANCE_ID,
+        ClientModuleConfig {
+            kind: fedi_social_server::common::KIND,
+            version: ModuleConsensusVersion::new(0, 0),
+            config: DynRawFallback::Raw {
+                module_instance_id: FAKE_FEDI_SOCIAL_INSTANCE_ID,
+                raw: vec![0x03],
+            },
+        },
+    );
+    config
+}
+
+/// The linked device's social-recovery verbs ask each running seat's own
+/// fedimintd, with that seat's API password, and act only on the seat whose
+/// federation holds the recovery.
+#[tokio::test]
+async fn social_recovery_is_found_and_approved_only_on_the_seat_holding_it() {
+    use fedi_decentralized_service_manifold_guardian::GuardianLinkError;
+    use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
+
+    let temp = TempDir::new().unwrap();
+    let fleet = open_fleet(
+        config(&temp, 2, reserved_port_base(2)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
+    let recovery = |byte: u8| {
+        RecoveryId(
+            fedimint_core::secp256k1::SecretKey::from_slice(&[byte; 32])
+                .unwrap()
+                .public_key(fedimint_core::secp256k1::SECP256K1),
+        )
+    };
+    let id = recovery(7);
+    let id_json = serde_json::to_value(id).unwrap();
+    let video = b"a member reads the sentence".to_vec();
+    let held = std::collections::BTreeMap::from([(
+        id_json.as_str().unwrap().to_owned(),
+        serde_json::to_value(VerificationDocument::from_raw(&video)).unwrap(),
+    )]);
+    // A federation without the module is never asked, even if its child
+    // would answer: the module is what holds recoveries.
+    let (_, plain_seat) = create_free_seat(&fleet, 150).await;
+    let plain = fleet
+        .form_fake_child(
+            &plain_seat,
+            FakeApiState {
+                social_recoveries: held.clone(),
+                ..running_federation(0, None)
+            },
+        )
+        .await;
+    let (_, holder_seat) = create_free_seat(&fleet, 151).await;
+    let holder_config = fixture_client_config_with_fedi_social();
+    let holder = fleet
+        .form_fake_child(
+            &holder_seat,
+            FakeApiState {
+                client_config: Some(serde_json::to_value(&holder_config).unwrap()),
+                social_recoveries: held,
+                ..running_federation(1, None)
+            },
+        )
+        .await;
+    let holder_auth = Some(fleet.identity().derive_seat_keys(&holder_seat).api_auth);
+
+    assert_eq!(fleet.social_recovery_video(id).await.unwrap(), video);
+    assert_eq!(
+        fleet.social_recovery_video(recovery(8)).await.unwrap_err(),
+        GuardianLinkError::RecoveryNotFound
+    );
+    fleet.approve_social_recovery(id).await.unwrap();
+    assert_eq!(
+        fleet
+            .approve_social_recovery(recovery(8))
+            .await
+            .unwrap_err(),
+        GuardianLinkError::RecoveryNotFound
+    );
+
+    let plain_state = plain.state();
+    assert!(plain_state.social_verification_requests.is_empty());
+    assert!(plain_state.social_approvals.is_empty());
+    let holder_state = holder.state();
+    assert!(
+        holder_state
+            .social_verification_requests
+            .iter()
+            .all(|(_, auth)| *auth == holder_auth)
+    );
+    assert_eq!(holder_state.social_approvals, vec![(id_json, holder_auth)]);
+
+    // A seat that could hold it but does not answer makes not-found unknown.
+    holder.modify_state(|state| state.api_cut = true);
+    assert_eq!(
+        fleet.social_recovery_video(recovery(8)).await.unwrap_err(),
+        GuardianLinkError::RecoveryUnavailable
+    );
+    assert_eq!(
+        fleet.approve_social_recovery(id).await.unwrap_err(),
+        GuardianLinkError::RecoveryUnavailable
+    );
+    assert_eq!(holder.state().social_approvals.len(), 1);
     fleet.shutdown().await;
 }
 
