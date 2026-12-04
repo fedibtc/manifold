@@ -129,6 +129,8 @@ fn report_cgroup(data_filesystem: FilesystemKind, data_filesystem_bytes: Option<
         data_filesystem_bytes,
         netns_rx_bytes = network.as_ref().map(|network| network.rx_bytes),
         netns_tx_bytes = network.as_ref().map(|network| network.tx_bytes),
+        netns_rx_packets = network.as_ref().map(|network| network.rx_packets),
+        netns_tx_packets = network.as_ref().map(|network| network.tx_packets),
         "cgroup resource sample"
     );
 }
@@ -286,7 +288,7 @@ impl CgroupBlockIo {
     }
 }
 
-/// Bytes received and sent on every interface of this process's network
+/// Bytes and packets received and sent on every interface of this process's network
 /// namespace except loopback.
 ///
 /// The daemon and its seats share one namespace, and the kernel does not split
@@ -300,12 +302,15 @@ impl CgroupBlockIo {
 struct NetnsTraffic {
     rx_bytes: u64,
     tx_bytes: u64,
+    /// With the bytes, the per-packet header overhead can be estimated.
+    rx_packets: u64,
+    tx_packets: u64,
 }
 
 impl NetnsTraffic {
     /// Parse `/proc/<pid>/net/dev`: two header lines, then one
     /// `name: <8 receive counters> <8 transmit counters>` line per interface,
-    /// where the first counter of each group is bytes.
+    /// where the first two counters of each group are bytes and packets.
     fn parse(dev: &str) -> Option<Self> {
         let mut lines = dev.lines();
         for _ in 0..2 {
@@ -314,6 +319,8 @@ impl NetnsTraffic {
         let mut traffic = Self {
             rx_bytes: 0,
             tx_bytes: 0,
+            rx_packets: 0,
+            tx_packets: 0,
         };
         for line in lines {
             let (name, counters) = line.split_once(':')?;
@@ -321,7 +328,20 @@ impl NetnsTraffic {
                 .split_ascii_whitespace()
                 .map(|counter| counter.parse::<u64>().ok())
                 .collect::<Option<Vec<_>>>()?;
-            let [rx_bytes, _, _, _, _, _, _, _, tx_bytes, ..] = counters[..] else {
+            let [
+                rx_bytes,
+                rx_packets,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                tx_bytes,
+                tx_packets,
+                ..,
+            ] = counters[..]
+            else {
                 return None;
             };
             if name.trim() == "lo" {
@@ -329,6 +349,8 @@ impl NetnsTraffic {
             }
             traffic.rx_bytes = traffic.rx_bytes.checked_add(rx_bytes)?;
             traffic.tx_bytes = traffic.tx_bytes.checked_add(tx_bytes)?;
+            traffic.rx_packets = traffic.rx_packets.checked_add(rx_packets)?;
+            traffic.tx_packets = traffic.tx_packets.checked_add(tx_packets)?;
         }
         Some(traffic)
     }
@@ -490,6 +512,8 @@ mod tests {
                 // eth0 + wg0, without lo; the receive sum exceeds u32.
                 rx_bytes: 5_000_812_345,
                 tx_bytes: 8_791_234_567,
+                rx_packets: 816_745,
+                tx_packets: 39_790,
             })
         );
     }
@@ -525,6 +549,8 @@ mod tests {
             Some(NetnsTraffic {
                 rx_bytes: 0,
                 tx_bytes: 0,
+                rx_packets: 0,
+                tx_packets: 0,
             })
         );
     }
