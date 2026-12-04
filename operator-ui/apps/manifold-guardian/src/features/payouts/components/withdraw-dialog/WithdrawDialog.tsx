@@ -283,6 +283,7 @@ interface FeePoolProps {
  */
 const FeePool = ({ seatId, poolMsat, isPrimary }: FeePoolProps) => {
   const collect = useCollectGuardianFees(seatId);
+  const handleCollect = () => collect.mutate();
   if (!poolMsat && !collect.isSuccess) return null;
 
   return (
@@ -303,7 +304,7 @@ const FeePool = ({ seatId, poolMsat, isPrimary }: FeePoolProps) => {
               size="small"
               variant={isPrimary ? 'primary' : 'secondary'}
               loading={collect.isPending}
-              onClick={() => collect.mutate()}
+              onClick={handleCollect}
             >
               Collect {formatSats(poolMsat)}
             </Button>

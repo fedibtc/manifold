@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args as ClapArgs, Subcommand};
 use fedi_decentralized_service_manifold_guardian::{FederationId, MonthlyDataBudget, SeatId};
-use mg_core::admin::{self, AdminRequest};
+use mg_core::admin::{self, AdminError, AdminErrorKind, AdminRequest};
 use tracing_subscriber::prelude::*;
 
 #[derive(Debug, Subcommand)]
@@ -486,7 +486,11 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
         },
     };
 
-    match admin::request(&admin::socket_path(data_dir), &request).await? {
+    let socket = admin::socket_path(data_dir);
+    if sends_ecash(&request) {
+        ensure_ecash_payouts(admin::request(&socket, &AdminRequest::ListPayouts).await?)?;
+    }
+    match admin::request(&socket, &request).await? {
         Ok(value) => {
             println!("{}", serde_json::to_string_pretty(&value)?);
             if let Some(warning) = data_budget_warning(&value) {
@@ -510,6 +514,39 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
             eprintln!("error: {}", error.message);
             std::process::exit(1);
         }
+    }
+}
+
+/// Whether the request starts an ecash payout.
+fn sends_ecash(request: &AdminRequest) -> bool {
+    matches!(
+        request,
+        AdminRequest::SweepPaymentFees {
+            method: mg_core::wallet::PayoutRail::Ecash,
+            ..
+        } | AdminRequest::SweepGuardianFees {
+            method: mg_core::wallet::PayoutRail::Ecash,
+            ..
+        }
+    )
+}
+
+/// Refuse an ecash payout when the daemon predates ecash payouts. Such a
+/// daemon ignores the `method` it does not know and would pay over Lightning
+/// instead, so the CLI first asks for `ListPayouts`, which came with ecash
+/// payouts: a daemon that cannot parse it cannot pay ecash either. This
+/// happens when the CLI is newer than the running daemon, such as after an
+/// upgrade before the daemon restarts.
+fn ensure_ecash_payouts(probe: Result<serde_json::Value, AdminError>) -> anyhow::Result<()> {
+    match probe {
+        Err(AdminError {
+            kind: AdminErrorKind::UnparsableRequest,
+            ..
+        }) => anyhow::bail!(
+            "the running daemon predates ecash payouts and would pay over Lightning instead; \
+             restart it on this release first"
+        ),
+        Ok(_) | Err(_) => Ok(()),
     }
 }
 

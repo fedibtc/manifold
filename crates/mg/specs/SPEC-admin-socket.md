@@ -267,13 +267,17 @@ the fleet.
   anything else. `PayoutStatus` never starts work; it reports a pending job when
   no native commit exists. `AwaitPayout` also links, then requires and
   awaits the exact committed operation. Fedimint caches a payment's outcome
-  only when something drains its updates, so `PayoutStatus` drains them, for at
-  most 10 seconds, for a Lightning payout whose state machines have stopped
-  with no cached outcome; a payout nobody awaited otherwise reads `unknown`
-  forever. Both verbs use `request_id`, so a lost
+  only when something drains its updates, so `PayoutStatus` and `ListPayouts`
+  drain them, for at most 10 seconds, for a Lightning payout whose state
+  machines have stopped with no cached outcome; a payout nobody awaited
+  otherwise reads `unknown` forever. A cached outcome that reads `unknown` (an
+  unexpected error) is final and is not replayed. Both verbs use `request_id`, so a lost
   response is recovered without another invoice or outgoing payment. A job left
   started but unlinked by a release before ledger-named operation ids is
-  treated as never started.
+  treated as never started: if its payment did happen, a retry under that
+  request id pays what is left again, and the first payment is not in the
+  ledger. This is an approved exception to GATE-production-compatibility
+  (maintainer approval on 2026-11-30, recorded in fedibtc/manifold#398).
 - `ListSeats` returns durable summary facts for every accepted seat, including
   decommissioned records, sorted by creation time. Expired or otherwise
   refused quotes never create seats. Each summary carries a sanitized
@@ -373,7 +377,10 @@ the fleet.
   separate guardian-client scope; stability-pool staged, locked, and idle
   balances remain separate fields and are not ordinary ecash.
 - Both sweeps take an optional `method`: `lightning`, the default and what a
-  request without the field means, or `ecash`. An ecash sweep needs no payout
+  request without the field means, or `ecash`. A daemon from before ecash
+  payouts ignores the field and pays over Lightning, so the CLI sends
+  `ListPayouts` before an ecash sweep and refuses the sweep when the daemon
+  answers `unparsable_request`. An ecash sweep needs no payout
   destination and spends every note the scope's wallet holds into one bearer
   ecash token with the federation invite, through the pinned client's own
   out-of-band spend (mint v1 or mint v2, whichever is the wallet's primary
