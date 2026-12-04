@@ -1724,22 +1724,30 @@ async fn runtime_seat_limits_unlock_the_published_rate_each_week() {
         .await
         .unwrap();
 
-    // Without a publication: 3 + 2 weeks of 3.
+    // The weeks the task counts: from the recorded start, or from the
+    // release date when that is later, as it is for two weeks after it.
+    let counted_from_ms = started_at_ms
+        .max(i64::try_from(crate::seat_capacity::EARLIEST_UNLOCK_START.as_millis()).unwrap());
+    let weeks =
+        u32::try_from((crate::db::now_ms() - counted_from_ms) / (7 * 24 * 60 * 60 * 1000)).unwrap();
+
+    // Without a publication: 3 + 3 a week.
     let (publish, receiver) = tokio::sync::watch::channel(None);
     let limits =
         crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, None);
-    unlock_limit_becomes(&fleet, 9).await;
+    unlock_limit_becomes(&fleet, 3 + 3 * weeks).await;
     publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 5})));
-    unlock_limit_becomes(&fleet, 11).await;
+    unlock_limit_becomes(&fleet, 5 + 3 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_per_week": 2})));
+    unlock_limit_becomes(&fleet, 3 + 2 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 256})));
+    unlock_limit_becomes(&fleet, 256 + 3 * weeks).await;
+    // Each step differs from the one before, whatever the weeks.
     publish.send_replace(policy(serde_json::json!({
         "seat_unlock_start_seats": 5,
         "seat_unlock_per_week": 0,
     })));
     unlock_limit_becomes(&fleet, 5).await;
-    publish.send_replace(policy(serde_json::json!({"seat_unlock_per_week": 2})));
-    unlock_limit_becomes(&fleet, 7).await;
-    publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 256})));
-    unlock_limit_becomes(&fleet, 262).await;
     limits.abort();
     fleet.shutdown().await;
 }

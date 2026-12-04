@@ -53,6 +53,13 @@ const RAISE_AFTER_SAMPLES: usize = 3;
 
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// No unlock clock started before this release was built: 2026-12-04 UTC, as
+/// time since the Unix epoch.
+/// A host whose clock ran behind when the clock started would otherwise
+/// credit every week it was behind once its clock is corrected, and could
+/// unlock every seat at once; it counts as if it upgraded on this date.
+pub(crate) const EARLIEST_UNLOCK_START: Duration = Duration::from_secs(1_796_342_400);
+
 /// When this MG started unlocking seats, and how many it ran then
 /// ([`crate::db::Db::seat_unlock_clock`]). The first start of the release
 /// that brings the unlock limit starts it, and a restore starts it again.
@@ -64,9 +71,13 @@ pub(crate) struct SeatUnlockClock {
 
 impl SeatUnlockClock {
     /// The runtime limit from the seats unlocked by `now`. A clock set back
-    /// before the start counts no week.
+    /// before the start counts no week, and a start recorded before
+    /// [`EARLIEST_UNLOCK_START`] counts from it.
     pub(crate) fn max_seats(self, unlock: SeatUnlock, now: SystemTime) -> u32 {
-        let elapsed = now.duration_since(self.started_at).unwrap_or_default();
+        let started_at = self
+            .started_at
+            .max(SystemTime::UNIX_EPOCH + EARLIEST_UNLOCK_START);
+        let elapsed = now.duration_since(started_at).unwrap_or_default();
         let whole_weeks = elapsed.as_secs() / WEEK.as_secs();
         unlock.max_seats(self.base_seats, whole_weeks)
     }
@@ -224,6 +235,16 @@ pub fn spawn_runtime_seat_limits(
         let mut smoothed =
             Smoothed::starting_at(fleet.availability_snapshot().await.limits.memory_max_seats);
         let mut sample_memory = true;
+        // The task starts after onboarding, a restore included, so the clock
+        // does not change while it runs.
+        let unlock_clock = fleet
+            .db()
+            .seat_unlock_clock()
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(%error, "cannot read the seat unlock clock; the unlock limit stays");
+            })
+            .ok();
         loop {
             let (
                 policy_max_seats,
@@ -255,14 +276,8 @@ pub fn spawn_runtime_seat_limits(
                     )
                 },
             );
-            // Read each time: a restore during onboarding starts it again.
-            let unlock_max_seats = match fleet.db().seat_unlock_clock().await {
-                Ok(clock) => Some(clock.max_seats(seat_unlock, SystemTime::now())),
-                Err(error) => {
-                    tracing::warn!(%error, "cannot read the seat unlock clock; the unlock limit stays");
-                    None
-                }
-            };
+            let unlock_max_seats =
+                unlock_clock.map(|clock| clock.max_seats(seat_unlock, SystemTime::now()));
             let mut memory_limit = None;
             if sample_memory {
                 match detect_available_ram_bytes() {

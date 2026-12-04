@@ -130,7 +130,10 @@ The MG keeps an unlock clock: when it started and the seats that were
 active (not decommissioned and not transferred out) then. The unlock limit
 is those seats plus the publication's `seat_unlock_start_seats`, plus
 `seat_unlock_per_week` for each whole week (7 × 86,400 seconds) since the
-clock started. A clock set back before the start counts no week. The clock
+clock started. A clock set back before the start counts no week, and a
+start recorded before the release's build date counts from that date, so a
+host whose clock ran behind at the upgrade does not unlock every week it was
+behind once its clock is corrected. The clock
 starts at the first start of the release that brings the limit, so an MG
 that upgraded with seats keeps them and can sell the start figure more at
 once, so no operator sees sales stop at the upgrade; a new MG starts at the
