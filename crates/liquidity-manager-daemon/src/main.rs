@@ -11,7 +11,8 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Prefers the post-quantum hybrid key exchange.
+    let _ = fedimint_core::rustls::crypto_provider().install_default();
     init_tracing();
 
     match parse_cli() {
