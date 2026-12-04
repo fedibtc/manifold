@@ -14,8 +14,10 @@ policy. Recovery assumes the latest published
 backup is returned and stale local snapshots are never restarted, as specified
 below; this implementation does not establish freshness against hostile rollback.
 A source seat that came from a SeatGrant admits the destination the FA names
-without a PeerBadge or a holder-authorization proof, from MG API version 3;
-no FA moves such a seat yet.
+without a PeerBadge or a holder-authorization proof, from MG API version 3.
+`fa-client` moves such a seat onto a seat from another SeatGrant
+([ARCH-fa-client](../../fa-client/specs/ARCH-fa-client.md#replacement-from-a-guardian-code));
+the Fedi app does not drive it yet.
 
 ## Record justification
 

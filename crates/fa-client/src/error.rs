@@ -130,6 +130,11 @@ pub enum SeatGrantError {
         /// Position of the first code for this guardian.
         index: u16,
     },
+    /// The code is for a guardian that hosts, or once hosted, a guardian of
+    /// the federation a replacement is for. A guardian cannot take a second
+    /// seat of one federation: ask another operator for a code.
+    #[error("the guardian already hosts or hosted a guardian of this federation")]
+    AlreadyInFederation,
     /// The guardian's software cannot serve this formation, or it runs
     /// another Fedimint release line than the other guardians. Its operator
     /// must update it.
