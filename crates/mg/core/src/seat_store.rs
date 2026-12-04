@@ -405,6 +405,9 @@ pub async fn prepare_seats(
             ));
         }
         if to == SeatStore::PerSeat {
+            // A first creation that stopped before the database leaves an
+            // empty `seats/shared`, which the downgrade check waits on.
+            delete_shared_store(process).await?;
             return Ok(false);
         }
     }

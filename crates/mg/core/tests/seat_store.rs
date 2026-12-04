@@ -765,6 +765,28 @@ async fn an_interrupted_shared_store_deletion_is_finished() {
 /// A move that failed after its source was replaced or before its fence
 /// stood is put back on the per-seat store at `data/database`, which wins
 /// over the marker, and the seat launches from it.
+/// A first creation of the shared store interrupted before its database
+/// leaves an empty `seats/shared`; a start that needs no shared store
+/// deletes it, so that the downgrade check can pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_shared_directory_is_deleted_once_no_seat_needs_it() {
+    let root = tempfile::tempdir().unwrap();
+    let process = process(root.path());
+    let seat = SeatStorage::new(&process, SeatNo(0));
+    let pairs = seed(0);
+    seed_per_seat(&seat, &pairs).await;
+    seat.write_marker(SeatStoreMarker::PerSeat).await.unwrap();
+    std::fs::create_dir_all(root.path().join("seats/shared")).unwrap();
+    assert!(!shared_database_path(&process).exists());
+
+    let shared_in_use = prepare_seats(&process, &[SeatNo(0)], SeatStore::PerSeat)
+        .await
+        .unwrap();
+    assert!(!shared_in_use);
+    assert!(!root.path().join("seats/shared").exists());
+    assert_eq!(per_seat_pairs(&seat).await, pairs);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_move_is_put_back_on_a_per_seat_store_that_wins() {
     // (a) Toward shared, failed after the `shared` flip (step 5), before
