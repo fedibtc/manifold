@@ -346,6 +346,10 @@ async fn run_stuck_seat() -> anyhow::Result<()> {
         shutdown_daemons(daemons).await?;
         std::fs::write(stuck.join("store"), "copying-to-per-seat\n")?;
         set_mode(&stuck, 0o555)?;
+        // What the operator sees: the MG's log from this start on.
+        std::fs::write(first.join(INFO_LOG_FILE_ENABLE), "")?;
+        let log = first.with_extension("log");
+        let log_start = std::fs::metadata(&log).map_or(0, |metadata| metadata.len());
         daemons = mgs.restart(Vec::new()).await?;
         wait_for_federations(&clients, true).await?;
         anyhow::ensure!(
@@ -357,10 +361,18 @@ async fn run_stuck_seat() -> anyhow::Result<()> {
             "{runtime}: the stuck seat's shared store is gone"
         );
         assert_seat_layout(&sibling, SeatStoreLayout::PerSeat)?;
-        let log = first.with_extension("log");
-        if log.exists() {
-            wait_for_log(&log, "seat launched before its store was settled").await?;
-        }
+        let stuck_no = stuck
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("seat directory name")?;
+        wait_for_log(
+            &log,
+            log_start,
+            &format!(
+                "seat {stuck_no} store: seat store inconsistent: seat launched before its store was settled"
+            ),
+        )
+        .await?;
 
         // Writable again: the next start moves the seat back.
         set_mode(&stuck, 0o755)?;
@@ -477,10 +489,16 @@ async fn session_counts(client: &FedimintCli<'_>, guardian_count: usize) -> Vec<
     counts
 }
 
-async fn wait_for_log(log: &Path, needle: &str) -> anyhow::Result<()> {
+/// Wait until `log`, from byte `start` on, holds `needle`.
+async fn wait_for_log(log: &Path, start: u64, needle: &str) -> anyhow::Result<()> {
+    let start = usize::try_from(start)?;
     tokio::time::timeout(Duration::from_secs(120), async {
         loop {
-            if std::fs::read_to_string(log).is_ok_and(|text| text.contains(needle)) {
+            if std::fs::read(log).is_ok_and(|bytes| {
+                bytes
+                    .get(start..)
+                    .is_some_and(|new| String::from_utf8_lossy(new).contains(needle))
+            }) {
                 return;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;

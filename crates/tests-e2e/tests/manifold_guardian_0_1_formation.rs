@@ -86,6 +86,10 @@ const PAYOUT_CRASH_SEAM_REACHED: &str = "payout-crash-seam-reached";
 /// While this file is in an MG's data dir, federations it leads form with
 /// Fedimint's v1 modules.
 const LEGACY_MODULES_ENABLE: &str = "enable-legacy-modules";
+/// While this file is in an MG's data dir, the MG logs at INFO into
+/// `<data dir>.log`, as with [`MG_E2E_LOG_FILES_ENV`], so that a test can
+/// read what the operator sees.
+const INFO_LOG_FILE_ENABLE: &str = "enable-info-log-file";
 /// A certificate beside the MG data dirs. When a test writes it, the MGs it
 /// starts trust it for HTTPS, so they reach a loopback telemetry collector
 /// that serves it.
@@ -6543,7 +6547,8 @@ fn spawn_routed_manifold_guardian(
         .kill_on_drop(true);
     // Seven fedimintd children emit tens of MiB at INFO, which would swamp
     // the test's own output, so INFO goes to a file or not at all.
-    if env::var_os(MG_E2E_LOG_FILES_ENV).is_some() {
+    if env::var_os(MG_E2E_LOG_FILES_ENV).is_some() || data_dir.join(INFO_LOG_FILE_ENABLE).is_file()
+    {
         command
             .env("RUST_LOG", "info")
             .env("NO_COLOR", "1")
