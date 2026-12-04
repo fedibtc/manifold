@@ -345,6 +345,24 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             tracing::warn!(%error, "cannot measure the data filesystem; no disk seat limit");
         })
         .ok();
+    // Before any database opens, so that their new files take the attribute.
+    #[cfg(target_os = "linux")]
+    if data_filesystem_kind == mg_core::seat_capacity::FilesystemKind::BTRFS {
+        let data_dir = args.data_dir.clone();
+        match tokio::task::spawn_blocking(move || mg_core::nocow::disable_copy_on_write(&data_dir))
+            .await?
+        {
+            Ok(changed) => {
+                tracing::info!(
+                    changed,
+                    "turned off btrfs copy-on-write in the data directory"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cannot turn off btrfs copy-on-write in the data directory");
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     resource_report::spawn(resource_report::Role::Daemon {
         data_filesystem: data_filesystem_kind,

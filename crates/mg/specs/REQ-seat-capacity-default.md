@@ -151,9 +151,11 @@ figure, `seat_disk_gb_btrfs`, by default twice the general one: 160 GB, 12
 seats on the 2 TB drive of a StartOS server. btrfs copies its metadata tree
 on every sync, about 90 KB however little the seat stores, against about
 5 KB on ext4 and 6 KB on ZFS in a lab measurement of the seats' sync
-pattern, so the same drive wears out many times sooner. StartOS formats or
-converts every data volume to btrfs, so its hosts cannot choose another
-filesystem. Every other kind, including one the MG cannot name, takes the
+pattern, so the same drive wears out many times sooner. The MG turns off
+copy-on-write for the files it creates in its data directory on btrfs
+(`mg_core::nocow`), which halved what a seat writes in the lab; the figure
+stays until Fedi's fleet measurements move it. StartOS formats or converts
+every data volume to btrfs, so its hosts cannot choose another filesystem. Every other kind, including one the MG cannot name, takes the
 general figure. The MG names the kind by its `statfs` magic, read at daemon
 start with the size.
 
