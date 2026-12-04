@@ -10,6 +10,7 @@
 
 mod payout;
 mod seat_grant;
+mod social_recovery;
 mod transfer;
 
 pub use seat_grant::{IssuedSeatGrant, IssuedSeatGrantStatus};

@@ -3,10 +3,12 @@
 //! ([`SPEC-guardian-link`](../../mg/specs/SPEC-guardian-link.md)).
 //!
 //! This is its own Iroh ALPN beside the FI-facing service and the telemetry
-//! service: the caller is the operator's phone, not an FI, and nothing here
-//! grants seat authority. The phone makes one call, `link_device`, authorized
-//! by the one-time secret the dashboard shows as a QR code; nothing after
-//! that, so the phone holds no key for this MG.
+//! service: the caller is the operator's phone, not an FI. The phone links
+//! with `link_device`, authorized by the one-time secret the dashboard shows
+//! as a QR code; the MG then holds the Iroh endpoint id the phone dialed from
+//! as its device key. Every later call must come over a connection from that
+//! endpoint: the social-recovery verbs, through which the operator reviews and
+//! approves a member's recovery on the seat that holds it.
 
 use fedi_decentralized_services::domain::ProtocolV1;
 use fedi_iroh_rpc::service;
@@ -16,6 +18,12 @@ use crate::DkgCompletionCallback;
 
 /// Dedicated Iroh ALPN for the operator's app to reach its own MG.
 pub const GUARDIAN_LINK_ALPN: &[u8] = b"fedi/fman/guardian-link/1";
+
+/// Largest encoded response of the guardian-link service, which both the MG
+/// and the app's client allow: a social-recovery verification video and its
+/// framing. A member's request to `fedimintd` carries the video hex-encoded
+/// in a JSON body of at most 10 MiB, so the raw video is below 5 MiB.
+pub const GUARDIAN_LINK_MAX_RESPONSE_BYTES: usize = 6 * 1024 * 1024;
 
 /// Longest device label accepted, in characters.
 pub const DEVICE_LABEL_MAX_CHARS: usize = 64;
@@ -179,6 +187,71 @@ pub struct LinkDeviceResponse {
     pub version: ProtocolV1,
 }
 
+/// A member's social-recovery id, as their recovery QR code carries it: the
+/// public key of their recovery signing key. It names one recovery in one
+/// federation, since the key derives from the member's secret for that
+/// federation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct SocialRecoveryId(pub secp256k1::PublicKey);
+
+impl core::fmt::Display for SocialRecoveryId {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl core::str::FromStr for SocialRecoveryId {
+    type Err = secp256k1::Error;
+
+    /// The hex form the member's recovery QR code carries.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
+/// Fetch the verification video of a member's social recovery from the seat
+/// whose federation holds it.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetSocialRecoveryVideoRequest {
+    pub version: ProtocolV1,
+    pub recovery_id: SocialRecoveryId,
+}
+
+#[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetSocialRecoveryVideoResponse {
+    pub version: ProtocolV1,
+    /// The video the member recorded at backup, as they uploaded it. The
+    /// guardian's `fedimintd` checked it against the backup's commitment.
+    #[serde(with = "serde_bytes")]
+    pub video: Vec<u8>,
+}
+
+impl core::fmt::Debug for GetSocialRecoveryVideoResponse {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("GetSocialRecoveryVideoResponse")
+            .field("video_bytes", &self.video.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Approve a member's social recovery: the seat whose federation holds it
+/// releases its decryption share to the member.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveSocialRecoveryRequest {
+    pub version: ProtocolV1,
+    pub recovery_id: SocialRecoveryId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveSocialRecoveryResponse {
+    pub version: ProtocolV1,
+}
+
 /// Service failures as the app sees them; transport failures fold in through
 /// [`From<fedi_iroh_rpc::RpcError>`].
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, thiserror::Error)]
@@ -193,6 +266,17 @@ pub enum GuardianLinkError {
     PushGatewayUnusable(String),
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
+    /// The caller is not the linked device: no phone is linked, another one
+    /// is, or this one linked before links held a device key. Link again
+    /// from the dashboard.
+    #[error("this device is not linked")]
+    NotLinked,
+    /// No federation this MG guards holds a recovery with this id.
+    #[error("no social recovery with this id")]
+    RecoveryNotFound,
+    /// A seat that may hold the recovery could not answer; try again later.
+    #[error("the guardian could not be reached")]
+    RecoveryUnavailable,
     #[error("transport: {0}")]
     Transport(String),
     #[error("internal error")]
@@ -216,6 +300,18 @@ pub trait GuardianLinkService {
         &self,
         request: LinkDeviceRequest,
     ) -> GuardianLinkResult<LinkDeviceResponse>;
+
+    /// The linked device fetches a member's recovery video to review it.
+    async fn get_social_recovery_video(
+        &self,
+        request: GetSocialRecoveryVideoRequest,
+    ) -> GuardianLinkResult<GetSocialRecoveryVideoResponse>;
+
+    /// The linked device approves a member's recovery after reviewing it.
+    async fn approve_social_recovery(
+        &self,
+        request: ApproveSocialRecoveryRequest,
+    ) -> GuardianLinkResult<ApproveSocialRecoveryResponse>;
 }
 
 #[cfg(test)]
