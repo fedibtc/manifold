@@ -6,7 +6,12 @@
 //! ([`crate::seat_process`]). Once its consensus starts it reads further sets
 //! over the driven control channel on its stdin, so a runtime switch changes
 //! on a running child without a restart. A switch fixed at process start,
-//! such as the iroh timeouts, takes a change when the child next starts.
+//! such as the iroh timeouts, needs a new child: a seat whose consensus runs
+//! on a child started with other start-time switches restarts it after a
+//! random delay ([`crate::seat_process::RespawnPolicy`]), so the guardians of
+//! one federation, whose MGs all poll the same policy, do not restart
+//! together. A change back before the restart cancels it. A child in a
+//! ceremony is not restarted; it is once its consensus runs.
 //!
 //! The admitted feature policy decides the switches; no policy means all off
 //! ([SPEC-setup-payment-federations](../../../../specs/SPEC-setup-payment-federations.md)).
@@ -39,6 +44,20 @@
 use fedi_decentralized_domain::AdmittedFeaturePolicy;
 pub use fedimint_server::config::driven::{FM_FEATURES_ENV, Features};
 use tokio::sync::watch;
+
+/// Whether a child started with `started` lacks a start-time switch of
+/// `current`. This is the one list of the switches a child reads only at
+/// process start: it names every field, so a new switch does not compile
+/// until it is classified here.
+pub(crate) fn start_time_switches_differ(started: &Features, current: &Features) -> bool {
+    let Features {
+        aleph_idle_round_delay_ms: _,
+        iroh_legacy_timeouts,
+        walletv2_legacy_vote_delay: _,
+        p2p_sequential_frame_reads: _,
+    } = current;
+    started.iroh_legacy_timeouts != *iroh_legacy_timeouts
+}
 
 /// The switches `policy` sets.
 fn features(policy: Option<&AdmittedFeaturePolicy>) -> Features {

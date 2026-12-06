@@ -6491,13 +6491,16 @@ async fn reopened_fleet_starts_its_seats_with_the_policy_switches() {
     reopened.shutdown().await;
 }
 
-/// A running child takes a policy change as a frame, without a restart; its
-/// replacement starts with the changed start-time switches.
+/// A running child takes a runtime switch change as a frame, without a
+/// restart, even once the start-time restart delay has passed; its
+/// replacement starts with the current set.
 #[tokio::test]
-async fn seats_take_start_time_switches_at_respawn() {
+async fn seats_take_runtime_switches_without_a_restart() {
     let temp = TempDir::new().unwrap();
     let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
+    config.respawn.start_switch_restart_after = Duration::ZERO;
+    config.respawn.start_switch_restart_spread = Duration::from_millis(20);
     let invite = fixture_invite_code(&fixture_client_config(), 0);
     let hello = vec![FakeDkgStep::Message(ChildMessage::Hello {
         proto: PROTOCOL_VERSION,
@@ -6521,66 +6524,200 @@ async fn seats_take_start_time_switches_at_respawn() {
         iroh_legacy_timeouts: true,
         ..Features::default()
     };
-    assert_eq!(spawner.start_features().last(), Some(&legacy_iroh));
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while fake.state().features.is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the seat sends the switches once consensus starts");
+    assert_eq!(spawner.start_features(), vec![legacy_iroh.clone()]);
+    feature_frames_reach(&fake, 1).await;
     assert_eq!(fake.state().features, vec![legacy_iroh.clone()]);
 
-    // A change reaches the running child as a frame and does not restart it;
-    // the child applies only the runtime switches from it.
-    let spawns = spawner.spawn_count();
+    // Each runtime switch reaches the running child as a frame and does not
+    // restart it.
     let vote_delay = Features {
         walletv2_legacy_vote_delay: true,
-        ..Features::default()
-    };
-    policy.send_replace(Some(feature_policy(
-        serde_json::json!({ "walletv2_legacy_vote_delay": true }),
-    )));
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while fake.state().features.len() < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the change reaches the running child");
-    assert_eq!(fake.state().features[1], vote_delay);
-    assert_eq!(spawner.spawn_count(), spawns);
-
-    // So does the sequential p2p reads kill switch.
-    let sequential_reads = Features {
-        walletv2_legacy_vote_delay: true,
-        p2p_sequential_frame_reads: true,
-        ..Features::default()
+        ..legacy_iroh.clone()
     };
     policy.send_replace(Some(feature_policy(serde_json::json!({
+        "iroh_legacy_timeouts": true,
+        "walletv2_legacy_vote_delay": true,
+    }))));
+    feature_frames_reach(&fake, 2).await;
+    assert_eq!(fake.state().features[1], vote_delay);
+    let sequential_reads = Features {
+        p2p_sequential_frame_reads: true,
+        aleph_idle_round_delay_ms: Some(700),
+        ..vote_delay.clone()
+    };
+    policy.send_replace(Some(feature_policy(serde_json::json!({
+        "iroh_legacy_timeouts": true,
         "walletv2_legacy_vote_delay": true,
         "p2p_sequential_frame_reads": true,
+        "aleph_idle_round_delay_ms": 700,
     }))));
+    feature_frames_reach(&fake, 3).await;
+    assert_eq!(fake.state().features[2], sequential_reads);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(spawner.spawn_count(), 1);
+
+    // The replacement child starts with the current set.
+    fake.exit(1);
+    spawns_reach(&spawner, 2).await;
+    assert_eq!(spawner.start_features().last(), Some(&sequential_reads));
+    fleet.shutdown().await;
+}
+
+/// Wait until the child has received `count` feature frames.
+async fn feature_frames_reach(fake: &FakeSeatChildHandle, count: usize) {
     tokio::time::timeout(Duration::from_secs(5), async {
-        while fake.state().features.len() < 3 {
+        while fake.state().features.len() < count {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the kill switch reaches the running child");
-    assert_eq!(fake.state().features[2], sequential_reads);
-    assert_eq!(spawner.spawn_count(), spawns);
+    .expect("the seat sends the switches");
+}
 
-    // The replacement child starts with the changed start-time switch.
-    fake.exit(1);
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while spawner.spawn_count() == spawns {
-            tokio::task::yield_now().await;
+/// Wait until the spawner has started `count` children.
+async fn spawns_reach(spawner: &FakeSeatProcessSpawner, count: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while spawner.spawn_count() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the exited child is replaced");
-    assert_eq!(spawner.start_features().last(), Some(&sequential_reads));
+    .expect("the seat starts another child");
+}
+
+/// A fleet with one seat whose formation child starts without a policy and
+/// whose replacement is configured; seats restart for start-time switches
+/// within `restart_after` plus `spread`.
+async fn start_switch_fleet(
+    temp: &TempDir,
+    quote: u8,
+    restart_after: Duration,
+    spread: Duration,
+) -> (
+    Fleet,
+    Arc<FakeSeatProcessSpawner>,
+    tokio::sync::watch::Sender<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
+    SeatId,
+) {
+    let mut config = config(temp, 1, reserved_port_base(1)).await;
+    config.respawn.initial_backoff = Duration::from_millis(10);
+    config.respawn.start_switch_restart_after = restart_after;
+    config.respawn.start_switch_restart_spread = spread;
+    let invite = fixture_invite_code(&fixture_client_config(), 0);
+    let hello = vec![FakeDkgStep::Message(ChildMessage::Hello {
+        proto: PROTOCOL_VERSION,
+        code_version: "fake-fedimintd".to_owned(),
+        state: ChildState::AlreadyConfigured {
+            invite_code: invite,
+        },
+    })];
+    let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![], hello]]));
+    config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
+    let (policy, policy_rx) = tokio::sync::watch::channel(None);
+    config.fedimintd_features_policy = policy_rx;
+    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    let (_, seat_id) = create_free_seat(&fleet, quote).await;
+    (fleet, spawner, policy, seat_id)
+}
+
+/// A running seat restarts its child once a start-time switch changes, and
+/// the replacement, started with the switch, is not restarted again.
+#[tokio::test]
+async fn running_seats_restart_for_a_start_time_switch() {
+    let temp = TempDir::new().unwrap();
+    let (fleet, spawner, policy, seat_id) = start_switch_fleet(
+        &temp,
+        152,
+        Duration::from_millis(100),
+        Duration::from_millis(100),
+    )
+    .await;
+    let fake = fleet
+        .form_fake_child(&seat_id, running_federation(0, None))
+        .await;
+    feature_frames_reach(&fake, 1).await;
+    assert_eq!(spawner.start_features(), vec![Features::default()]);
+
+    policy.send_replace(Some(feature_policy(
+        serde_json::json!({ "iroh_legacy_timeouts": true }),
+    )));
+    spawns_reach(&spawner, 2).await;
+    let legacy_iroh = Features {
+        iroh_legacy_timeouts: true,
+        ..Features::default()
+    };
+    assert_eq!(
+        spawner.start_features(),
+        vec![Features::default(), legacy_iroh.clone()]
+    );
+
+    // The replacement's frame is its consensus start; it is not restarted
+    // again once the delay has passed.
+    let replacement = spawner.child(&seat_id).await;
+    feature_frames_reach(&replacement, 1).await;
+    assert_eq!(replacement.state().features, vec![legacy_iroh]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(spawner.spawn_count(), 2);
+    fleet.shutdown().await;
+}
+
+/// A start-time switch that changes while the seat is still in its ceremony
+/// does not interrupt it: the child is restarted once its consensus runs.
+#[tokio::test]
+async fn seats_restart_for_a_start_time_switch_once_consensus_runs() {
+    let temp = TempDir::new().unwrap();
+    let (fleet, spawner, policy, seat_id) =
+        start_switch_fleet(&temp, 153, Duration::ZERO, Duration::from_millis(50)).await;
+    spawns_reach(&spawner, 1).await;
+    policy.send_replace(Some(feature_policy(
+        serde_json::json!({ "iroh_legacy_timeouts": true }),
+    )));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(spawner.spawn_count(), 1, "a parked child is not restarted");
+
+    let fake = fleet
+        .form_fake_child(&seat_id, running_federation(0, None))
+        .await;
+    feature_frames_reach(&fake, 1).await;
+    spawns_reach(&spawner, 2).await;
+    assert_eq!(
+        spawner.start_features(),
+        vec![
+            Features::default(),
+            Features {
+                iroh_legacy_timeouts: true,
+                ..Features::default()
+            }
+        ]
+    );
+    fleet.shutdown().await;
+}
+
+/// A start-time switch turned back before the seat's restart cancels it.
+#[tokio::test]
+async fn a_start_time_switch_turned_back_in_time_does_not_restart() {
+    let temp = TempDir::new().unwrap();
+    let (fleet, spawner, policy, seat_id) = start_switch_fleet(
+        &temp,
+        154,
+        Duration::from_millis(500),
+        Duration::from_millis(100),
+    )
+    .await;
+    let fake = fleet
+        .form_fake_child(&seat_id, running_federation(0, None))
+        .await;
+    feature_frames_reach(&fake, 1).await;
+
+    policy.send_replace(Some(feature_policy(
+        serde_json::json!({ "iroh_legacy_timeouts": true }),
+    )));
+    feature_frames_reach(&fake, 2).await;
+    policy.send_replace(Some(feature_policy(serde_json::json!({}))));
+    feature_frames_reach(&fake, 3).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(spawner.spawn_count(), 1);
+    assert_eq!(spawner.start_features(), vec![Features::default()]);
     fleet.shutdown().await;
 }
 #[path = "fleet/payout.rs"]

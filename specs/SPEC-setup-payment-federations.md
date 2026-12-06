@@ -303,8 +303,15 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   turn off a fedimint 0.13 behaviour in the MG's seats. Each restores what
   fedimint 0.12 did, so publishing `true` is the rollback of that behaviour.
   `iroh_legacy_timeouts` starts each seat's fedimintd with 0.12's iroh QUIC
-  timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1;
-  a seat takes a change when its fedimintd next starts.
+  timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1.
+  fedimintd fixes them at start, so MGs restart a running seat's fedimintd
+  to apply a change, each seat after its own random delay of up to 10
+  minutes so that the guardians of one federation do not restart together;
+  with the 15-minute policy poll, every running seat has the change within
+  25 minutes of its publication. A seat still in its formation ceremony is
+  restarted once its consensus runs, and a change reverted before a seat's
+  restart does not restart it. MGs released before this restart take a
+  change only when their seat's fedimintd next starts.
   `walletv2_legacy_vote_delay` makes each seat vote the walletv2 block count
   one block further behind the chain tip, as 0.12 does; MGs apply a change
   to their running seats without restarting them. Guardians with a switch

@@ -93,6 +93,15 @@ pub struct RespawnPolicy {
     /// long is killed and respawned. The API is local, so a long outage means
     /// the child is wedged rather than its peers being unreachable.
     pub unresponsive_restart_after: Duration,
+    /// A seat whose consensus runs on a child started with other start-time
+    /// switches restarts it after this delay plus a uniformly random part of
+    /// `start_switch_restart_spread` ([`crate::fedimintd_features`]). The
+    /// spread keeps the guardians of one federation, which all follow the
+    /// same policy, from restarting together; with no delay, a 10-minute
+    /// spread and the 15-minute policy poll, a published change reaches
+    /// every running seat within 25 minutes.
+    pub start_switch_restart_after: Duration,
+    pub start_switch_restart_spread: Duration,
 }
 
 impl Default for RespawnPolicy {
@@ -102,6 +111,8 @@ impl Default for RespawnPolicy {
             max_backoff: Duration::from_secs(60),
             backoff_reset_after: Duration::from_secs(60),
             unresponsive_restart_after: Duration::from_secs(15 * 60),
+            start_switch_restart_after: Duration::ZERO,
+            start_switch_restart_spread: Duration::from_secs(10 * 60),
         }
     }
 }

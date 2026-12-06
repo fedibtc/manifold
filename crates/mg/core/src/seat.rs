@@ -323,8 +323,11 @@ struct SeatLoop {
     transfer_wake: crate::transfer_worker::TransferWake,
     process_spawner: SeatProcessSpawner,
     child: ProcessSlot,
-    child_started: Option<tokio::time::Instant>,
+    child_started: Option<ChildStart>,
     respawn_at: Option<tokio::time::Instant>,
+    /// When to restart a child whose consensus runs with stale start-time
+    /// switches ([`crate::fedimintd_features`]).
+    start_switch_restart_at: Option<tokio::time::Instant>,
     watchdog_at: Option<tokio::time::Instant>,
     /// First failed watchdog probe of the current child since it last
     /// answered.
@@ -333,6 +336,12 @@ struct SeatLoop {
     /// The switches the child should run with. After the fleet's watch is
     /// gone it keeps the last set.
     fedimintd_features: watch::Receiver<Features>,
+}
+
+/// When the live child started, and the switches it started with.
+struct ChildStart {
+    at: tokio::time::Instant,
+    features: Features,
 }
 
 enum ProcessSlot {
@@ -696,6 +705,7 @@ impl Seat {
                 child: ProcessSlot::Empty,
                 child_started: None,
                 respawn_at: None,
+                start_switch_restart_at: None,
                 watchdog_at: None,
                 unresponsive_since: None,
                 backoff: policy.initial_backoff,
@@ -1189,7 +1199,73 @@ impl SeatLoop {
             other => other,
         };
         self.set_process_slot(slot);
+        self.apply_fedimintd_features().await;
+    }
+
+    /// Send the current switches to a child whose consensus runs, and plan
+    /// its restart if it lacks a start-time switch they set.
+    async fn apply_fedimintd_features(&mut self) {
         self.send_fedimintd_features().await;
+        self.plan_start_switch_restart();
+    }
+
+    /// Whether the child's consensus runs without a start-time switch of the
+    /// current set. A child in a ceremony, or one whose consensus has not yet
+    /// started, is left alone until its consensus runs.
+    fn start_switches_stale(&self) -> bool {
+        matches!(
+            self.child,
+            ProcessSlot::Configured {
+                control: ConfiguredControl::Running(_),
+                ..
+            }
+        ) && self.child_started.as_ref().is_some_and(|start| {
+            crate::fedimintd_features::start_time_switches_differ(
+                &start.features,
+                &self.fedimintd_features.borrow(),
+            )
+        })
+    }
+
+    /// Schedule a restart, at a random point of the policy's spread, of a
+    /// child with stale start-time switches; cancel a scheduled one whose
+    /// child is no longer stale. A pending restart keeps its time, so a
+    /// further change does not postpone it.
+    fn plan_start_switch_restart(&mut self) {
+        if !self.start_switches_stale() {
+            self.start_switch_restart_at = None;
+            return;
+        }
+        if self.start_switch_restart_at.is_some() {
+            return;
+        }
+        let delay = self.policy.start_switch_restart_after
+            + self
+                .policy
+                .start_switch_restart_spread
+                .mul_f64(rand::random::<f64>());
+        self.start_switch_restart_at = Some(tokio::time::Instant::now() + delay);
+        tracing::info!(
+            safe_to_share = true,
+            seat_id = %self.facts.seat_id,
+            delay_secs = delay.as_secs(),
+            "seat fedimintd restart scheduled for start-time features"
+        );
+    }
+
+    async fn restart_for_start_switches(&mut self) {
+        self.start_switch_restart_at = None;
+        if !self.start_switches_stale() {
+            return;
+        }
+        let iroh_legacy_timeouts = self.fedimintd_features.borrow().iroh_legacy_timeouts;
+        tracing::info!(
+            safe_to_share = true,
+            seat_id = %self.facts.seat_id,
+            iroh_legacy_timeouts,
+            "restarting seat fedimintd for start-time features"
+        );
+        self.restart_child().await;
     }
 
     /// Send the current switches to a child whose consensus runs. A failed
@@ -1240,14 +1316,20 @@ impl SeatLoop {
             unresponsive_secs = since.elapsed().as_secs(),
             "restarting unresponsive seat fedimintd"
         );
+        self.restart_child().await;
+    }
+
+    /// Kill the child and respawn it after backoff, which a long run resets.
+    async fn restart_child(&mut self) {
         if self
             .child_started
-            .is_some_and(|started| started.elapsed() >= self.policy.backoff_reset_after)
+            .as_ref()
+            .is_some_and(|started| started.at.elapsed() >= self.policy.backoff_reset_after)
         {
             self.backoff = self.policy.initial_backoff;
         }
         if let Err(error) = self.stop_child().await {
-            tracing::warn!(seat_id = %self.facts.seat_id, error = format_args!("{error:#}"), "failed to stop unresponsive seat fedimintd");
+            tracing::warn!(seat_id = %self.facts.seat_id, error = format_args!("{error:#}"), "failed to stop seat fedimintd for restart");
             return;
         }
         self.schedule_respawn();
@@ -1349,9 +1431,13 @@ impl SeatLoop {
                     self.watchdog_tick().await;
                     continue;
                 }
+                _ = async { tokio::time::sleep_until(self.start_switch_restart_at.expect("restart deadline is present")).await }, if self.start_switch_restart_at.is_some() => {
+                    self.restart_for_start_switches().await;
+                    continue;
+                }
                 changed = self.fedimintd_features.changed(), if self.fedimintd_features.has_changed().is_ok() => {
                     if changed.is_ok() {
-                        self.send_fedimintd_features().await;
+                        self.apply_fedimintd_features().await;
                     }
                     continue;
                 }
@@ -1597,10 +1683,11 @@ impl SeatLoop {
         if self.commit_session_boundary_exit(exit_code).await {
             return;
         }
+        self.start_switch_restart_at = None;
         if self
             .child_started
             .take()
-            .is_some_and(|started| started.elapsed() >= self.policy.backoff_reset_after)
+            .is_some_and(|started| started.at.elapsed() >= self.policy.backoff_reset_after)
         {
             self.backoff = self.policy.initial_backoff;
         }
@@ -1663,6 +1750,7 @@ impl SeatLoop {
             ProcessSlot::Empty => {}
         }
         self.child_started = None;
+        self.start_switch_restart_at = None;
         Ok(())
     }
 
@@ -1727,7 +1815,10 @@ impl SeatLoop {
                 control: ConfiguredControl::Setup(client),
             },
         });
-        self.child_started = Some(tokio::time::Instant::now());
+        self.child_started = Some(ChildStart {
+            at: tokio::time::Instant::now(),
+            features,
+        });
         self.unresponsive_since = None;
         if let Err(error) = self.handle_child_state(state).await {
             // Revalidation or a database read may fail before RunDkg begins.
