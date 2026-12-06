@@ -74,7 +74,8 @@ The bundled fedimintd's switches are optional and off when omitted
 the kill switches `"iroh_legacy_timeouts": true` and
 `"walletv2_legacy_vote_delay": true` restore fedimint 0.12 behaviour, and
 `"p2p_sequential_frame_reads": true` makes seats read one p2p message from a
-peer at a time again.
+peer at a time again. A running MG applies a change of any of them to its
+running seats at its next policy poll, without restarting them.
 
 To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
 in the policy file; set `false` or omit the field to allow them again. A running

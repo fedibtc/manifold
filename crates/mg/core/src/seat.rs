@@ -1209,6 +1209,7 @@ impl SeatLoop {
                 safe_to_share = true,
                 seat_id = %self.facts.seat_id,
                 aleph_idle_round_delay_ms = features.aleph_idle_round_delay_ms,
+                iroh_legacy_timeouts = features.iroh_legacy_timeouts,
                 walletv2_legacy_vote_delay = features.walletv2_legacy_vote_delay,
                 p2p_sequential_frame_reads = features.p2p_sequential_frame_reads,
                 "seat fedimintd features set"

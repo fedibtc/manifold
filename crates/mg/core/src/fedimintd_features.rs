@@ -4,9 +4,10 @@
 //! two ways. At process start it reads the complete set from
 //! [`FM_FEATURES_ENV`], which the seat process sets at spawn
 //! ([`crate::seat_process`]). Once its consensus starts it reads further sets
-//! over the driven control channel on its stdin, so a runtime switch changes
-//! on a running child without a restart. A switch fixed at process start,
-//! such as the iroh timeouts, takes a change when the child next starts.
+//! over the driven control channel on its stdin, and applies each one live, so
+//! every switch changes on a running child without a restart. The MG never
+//! restarts a seat for a switch: fedimintd owns its switches, and would
+//! restart itself if one could not be applied live.
 //!
 //! The admitted feature policy decides the switches; no policy means all off
 //! ([SPEC-setup-payment-federations](../../../../specs/SPEC-setup-payment-federations.md)).
@@ -22,10 +23,11 @@
 //!   to order, and when it or a peer is about to shut down. An idle
 //!   federation then exchanges a small fraction of the data it exchanges at
 //!   the normal pace. `None` keeps the normal pace.
-//! - `iroh_legacy_timeouts`, a kill switch fixed at process start: the
-//!   child's iroh API endpoints use fedimint 0.12's QUIC timeouts, 60s idle
-//!   and 30s keep-alive, instead of 0.13's 5s and 1s. Its guardian p2p
-//!   endpoint always uses 0.12's.
+//! - `iroh_legacy_timeouts`, a kill switch: the child's new iroh API and
+//!   client connections use fedimint 0.12's QUIC timeouts, 60s idle and 30s
+//!   keep-alive, instead of 0.13's 5s and 1s. Connections already open keep
+//!   theirs until they reconnect. Its guardian p2p endpoint always uses
+//!   0.12's.
 //! - `walletv2_legacy_vote_delay`, a kill switch: the child votes the
 //!   walletv2 block count one block further behind its backend's tip, as
 //!   fedimint 0.12 does.
