@@ -40,6 +40,8 @@ fn content(invites: &[&str]) -> String {
             seat_memory_budget_mib_v2: None,
             seat_memory_budget_mib_v3: None,
             max_seats_per_mg_v2: None,
+            seat_unlock_start_seats: None,
+            seat_unlock_per_week: None,
             max_pressure_percent: None,
             guardian_transfer_v2: None,
             guardian_link: None,

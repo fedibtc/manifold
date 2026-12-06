@@ -58,6 +58,7 @@ pub(crate) struct SeatCapacity {
     pub(crate) cpu_iterations_per_sec: Option<u32>,
     pub(crate) cpu_single_core_iterations_per_sec: Option<u32>,
     pub(crate) disk_max_seats: Option<u32>,
+    pub(crate) unlock_max_seats: Option<u32>,
     pub(crate) monthly_data_budget: Option<MonthlyDataBudget>,
     pub(crate) mg_version: Option<MgVersion>,
 }
@@ -71,7 +72,7 @@ impl TryFrom<SeatCapacityEvent> for SeatCapacity {
     type Error = &'static str;
 
     /// Every release states at least one limit, and free seats must not
-    /// exceed any of them, the CPU and disk limits included. Only the policy limit has an upper bound: the most
+    /// exceed any of them, the CPU, disk and unlock limits included. Only the policy limit has an upper bound: the most
     /// seats a setup-payment policy allows one MG. Releases before 0.1.4
     /// state only the operator limit, which has none.
     fn try_from(event: SeatCapacityEvent) -> Result<Self, Self::Error> {
@@ -86,6 +87,7 @@ impl TryFrom<SeatCapacityEvent> for SeatCapacity {
             cpu_iterations_per_sec,
             cpu_single_core_iterations_per_sec,
             disk_max_seats,
+            unlock_max_seats,
             monthly_data_budget,
             mg_version,
         } = event;
@@ -98,6 +100,7 @@ impl TryFrom<SeatCapacityEvent> for SeatCapacity {
             policy_max_seats,
             cpu_max_seats,
             disk_max_seats,
+            unlock_max_seats,
         ]
         .into_iter()
         .flatten()
@@ -118,6 +121,7 @@ impl TryFrom<SeatCapacityEvent> for SeatCapacity {
             cpu_iterations_per_sec,
             cpu_single_core_iterations_per_sec,
             disk_max_seats,
+            unlock_max_seats,
             monthly_data_budget,
             mg_version: mg_version.map(MgVersion::try_from).transpose()?,
         })

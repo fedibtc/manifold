@@ -6,6 +6,7 @@ use super::{Db, DbError, now_ms};
 use crate::facts::CompletionCallbackReason;
 use crate::guardian_link::AttentionReason;
 use fedi_decentralized_service_manifold_guardian::DkgCompletionCallback;
+use fedi_iroh_rpc::iroh::EndpointId;
 
 const LINK_ID: i64 = 1;
 
@@ -22,10 +23,14 @@ pub enum GuardianLinkDelivery {
     Terminal(CompletionCallbackReason),
 }
 
-/// The durable link. `callback` is `None` once delivery is terminal.
+/// The durable link. `callback` and `device_endpoint_id` are `None` once
+/// delivery is terminal.
 #[derive(Clone)]
 pub struct GuardianLinkRecord {
     pub device_label: String,
+    /// The Iroh endpoint the phone linked from, which alone may make the
+    /// link's later calls. `None` for a link made before links held one.
+    pub device_endpoint_id: Option<EndpointId>,
     pub callback: Option<DkgCompletionCallback>,
     pub linked_at_ms: i64,
     pub notification_seq: u64,
@@ -39,6 +44,7 @@ impl std::fmt::Debug for GuardianLinkRecord {
         formatter
             .debug_struct("GuardianLinkRecord")
             .field("device_label", &self.device_label)
+            .field("device_endpoint_id", &self.device_endpoint_id)
             .field("callback", &self.callback.as_ref().map(|_| "<redacted>"))
             .field("linked_at_ms", &self.linked_at_ms)
             .field("notification_seq", &self.notification_seq)
@@ -52,6 +58,7 @@ impl std::fmt::Debug for GuardianLinkRecord {
 #[derive(sqlx::FromRow)]
 struct GuardianLinkRow {
     device_label: String,
+    device_endpoint_id: Option<String>,
     callback: Option<String>,
     linked_at_ms: i64,
     notification_seq: i64,
@@ -79,6 +86,12 @@ impl TryFrom<GuardianLinkRow> for GuardianLinkRecord {
             .map(serde_json::from_str::<DkgCompletionCallback>)
             .transpose()
             .map_err(|_| corrupt("callback does not decode"))?;
+        let device_endpoint_id = row
+            .device_endpoint_id
+            .as_deref()
+            .map(str::parse::<EndpointId>)
+            .transpose()
+            .map_err(|_| corrupt("device_endpoint_id does not parse"))?;
         let notified_reasons = serde_json::from_str::<Vec<AttentionReason>>(&row.notified_reasons)
             .map_err(|_| corrupt("notified_reasons does not decode"))?;
         let delivery = match (row.delivery.as_str(), row.delivery_reason.as_deref()) {
@@ -97,8 +110,12 @@ impl TryFrom<GuardianLinkRow> for GuardianLinkRecord {
         if !matches!(delivery, GuardianLinkDelivery::Terminal(_)) && callback.is_none() {
             return Err(corrupt("live delivery without a callback"));
         }
+        if matches!(delivery, GuardianLinkDelivery::Terminal(_)) && device_endpoint_id.is_some() {
+            return Err(corrupt("terminal delivery with a device key"));
+        }
         Ok(Self {
             device_label: row.device_label,
+            device_endpoint_id,
             callback,
             linked_at_ms: row.linked_at_ms,
             notification_seq: u64::try_from(row.notification_seq)
@@ -122,7 +139,7 @@ impl Db {
     /// The linked device, if any.
     pub async fn guardian_link(&self) -> Result<Option<GuardianLinkRecord>, DbError> {
         sqlx::query_as::<_, GuardianLinkRow>(
-            "SELECT device_label, callback, linked_at_ms, \
+            "SELECT device_label, device_endpoint_id, callback, linked_at_ms, \
              notification_seq, notified_reasons, last_notified_at_ms, delivery, delivery_reason \
              FROM guardian_link WHERE id = ?",
         )
@@ -138,6 +155,7 @@ impl Db {
     pub async fn replace_guardian_link(
         &self,
         device_label: &str,
+        device_endpoint_id: EndpointId,
         callback: &DkgCompletionCallback,
     ) -> Result<(), DbError> {
         let linked_at_ms = now_ms();
@@ -147,11 +165,12 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "INSERT INTO guardian_link (id, device_label, callback, linked_at_ms) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT INTO guardian_link (id, device_label, device_endpoint_id, callback, \
+             linked_at_ms) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(LINK_ID)
         .bind(device_label)
+        .bind(device_endpoint_id.to_string())
         .bind(callback_json(callback))
         .bind(linked_at_ms)
         .execute(&mut *tx)
@@ -215,16 +234,17 @@ impl Db {
     }
 
     /// The gateway rejected the link's hook for good: clear the bearer and
-    /// keep the reason for the operator. Guarded on the link, so a rejection
-    /// of a replaced phone's hook leaves the new link alone.
+    /// the device key, so the link authorizes nothing more, and keep the
+    /// reason for the operator. Guarded on the link, so a rejection of a
+    /// replaced phone's hook leaves the new link alone.
     pub async fn record_guardian_link_terminal(
         &self,
         linked_at_ms: i64,
         reason: CompletionCallbackReason,
     ) -> Result<bool, DbError> {
         let result = sqlx::query(
-            "UPDATE guardian_link SET callback = NULL, delivery = 'terminal', \
-             delivery_reason = ? WHERE id = ? AND linked_at_ms = ? \
+            "UPDATE guardian_link SET callback = NULL, device_endpoint_id = NULL, \
+             delivery = 'terminal', delivery_reason = ? WHERE id = ? AND linked_at_ms = ? \
              AND delivery IN ('active', 'inactive')",
         )
         .bind(reason.as_str())

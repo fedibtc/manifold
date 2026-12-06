@@ -38,30 +38,33 @@ const seats = (count: number) => `${count} ${count === 1 ? 'seat' : 'seats'}`;
 /** What the runtime and data limits allow together. While a CPU, disk or
  *  data limit applies, it also names each applying limit's share side by
  *  side, so an operator sees why the host sells fewer seats than memory
- *  allows. */
+ *  allows. While the seats unlocked so far are fewer than the host allows,
+ *  it says so too. */
 export const describeAutomaticLimit = (capacity: CapacityResponse) => {
   const {
     memory_max_seats: memory,
     cpu_max_seats: cpu,
     disk_max_seats: disk,
+    unlock_max_seats: unlock,
     data_max_seats: data
   } = capacity;
-  const limit = Math.min(
+  const host = Math.min(
     capacity.policy_max_seats,
     memory,
     cpu ?? Number.POSITIVE_INFINITY,
     disk ?? Number.POSITIVE_INFINITY,
     data ?? Number.POSITIVE_INFINITY
   );
-  const head = `Up to ${seats(limit)} for this host now.`;
-  if (cpu === null && disk === null && data === null) return head;
+  const head = `Up to ${seats(Math.min(host, unlock))} for this host now.`;
+  const unlocking = unlock < host ? ` Seats unlock week by week: ${unlock} so far.` : '';
+  if (cpu === null && disk === null && data === null) return `${head}${unlocking}`;
   const shares = [
     `Memory allows ${seats(memory)}`,
     ...(cpu === null ? [] : [`CPU ${seats(cpu)}`]),
     ...(disk === null ? [] : [`disk ${seats(disk)}`]),
     ...(data === null ? [] : [`monthly data ${seats(data)}`])
   ];
-  return `${head} ${shares.join(', ')}.`;
+  return `${head} ${shares.join(', ')}.${unlocking}`;
 };
 
 /** Why a saved limit sells fewer seats than it says, when monthly data is
@@ -72,6 +75,7 @@ export const describeDataLimit = ({
   policy_max_seats,
   cpu_max_seats,
   disk_max_seats,
+  unlock_max_seats,
   data_max_seats
 }: CapacityResponse): string | null => {
   if (max_seats === null || data_max_seats === null) return null;
@@ -80,7 +84,8 @@ export const describeDataLimit = ({
     memory_max_seats,
     policy_max_seats,
     cpu_max_seats ?? Number.POSITIVE_INFINITY,
-    disk_max_seats ?? Number.POSITIVE_INFINITY
+    disk_max_seats ?? Number.POSITIVE_INFINITY,
+    unlock_max_seats
   );
   if (data_max_seats > runtime) return null;
   return `Your limit is ${seats(max_seats)}. Monthly data allows ${seats(data_max_seats)}.`;

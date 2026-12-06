@@ -18,6 +18,7 @@
 
 mod active_wallets;
 mod import;
+mod social_recovery;
 mod transfer;
 mod transfer_binding;
 
@@ -38,6 +39,7 @@ use fedi_decentralized_service_manifold_guardian::{
     FormationSeatBinding, GuardianCode, GuardianTelemetrySeatState, InviteCode, MetaConsensusBase,
     MetaFieldKey, MetaFieldValue, Plan, SeatHealth, SeatId, ServiceStatus,
 };
+use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
 use fedimint_core::base32::{self, FEDIMINT_PREFIX};
 use fedimint_core::config::ClientConfig;
 use fedimint_core::core::{ModuleInstanceId, ModuleKind};
@@ -555,6 +557,14 @@ enum SeatCommand {
     },
     FedimintStats {
         reply: oneshot::Sender<Result<FedimintStats, SeatVerbError>>,
+    },
+    SocialRecoveryDocument {
+        id: RecoveryId,
+        reply: oneshot::Sender<Result<Option<VerificationDocument>, SeatVerbError>>,
+    },
+    ApproveSocialRecovery {
+        id: RecoveryId,
+        reply: oneshot::Sender<Result<(), SeatVerbError>>,
     },
     GuardianFeePolicy {
         our_account_id: AccountId,
@@ -1448,6 +1458,14 @@ impl SeatLoop {
                 }
                 SeatCommand::FedimintStats { reply } => {
                     let result = self.fedimint_stats().await;
+                    let _ = reply.send(result);
+                }
+                SeatCommand::SocialRecoveryDocument { id, reply } => {
+                    let result = self.social_recovery_document(id).await;
+                    let _ = reply.send(result);
+                }
+                SeatCommand::ApproveSocialRecovery { id, reply } => {
+                    let result = self.approve_social_recovery(id).await;
                     let _ = reply.send(result);
                 }
                 SeatCommand::GuardianFeePolicy {
