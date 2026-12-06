@@ -99,7 +99,8 @@ pub struct FleetConfig {
         Arc<dyn crate::replacement_guardian::ReplacementGuardianVerifier>,
     /// The admitted feature policy the seats' fedimintd switches follow
     /// ([`crate::fedimintd_features`]). The fleet reads it before its first
-    /// seat starts, because some switches are fixed at process start.
+    /// seat starts, so each child starts with the current switches before it
+    /// builds its first iroh endpoint.
     pub fedimintd_features_policy:
         tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
 }

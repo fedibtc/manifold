@@ -6438,10 +6438,9 @@ fn feature_policy(fields: serde_json::Value) -> fedi_decentralized_domain::Admit
     .clone()
 }
 
-/// A restarted MG must start its seats with the retained policy's start-time
-/// switches, not the defaults: the iroh timeouts cannot change on a running
-/// child, so a seat started before the policy applied would keep the wrong
-/// ones until its next restart.
+/// A restarted MG must start its seats with the retained policy's switches,
+/// not the defaults, so a child builds its first iroh endpoint with the
+/// policy's timeouts.
 #[tokio::test]
 async fn reopened_fleet_starts_its_seats_with_the_policy_switches() {
     let temp = TempDir::new().unwrap();
@@ -6491,10 +6490,10 @@ async fn reopened_fleet_starts_its_seats_with_the_policy_switches() {
     reopened.shutdown().await;
 }
 
-/// A running child takes a policy change as a frame, without a restart; its
-/// replacement starts with the changed start-time switches.
+/// A running child takes every policy change as a frame, without a restart;
+/// its replacement starts with the changed switches.
 #[tokio::test]
-async fn seats_take_start_time_switches_at_respawn() {
+async fn seats_take_switches_live_and_start_with_them_at_respawn() {
     let temp = TempDir::new().unwrap();
     let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
@@ -6531,8 +6530,8 @@ async fn seats_take_start_time_switches_at_respawn() {
     .expect("the seat sends the switches once consensus starts");
     assert_eq!(fake.state().features, vec![legacy_iroh.clone()]);
 
-    // A change reaches the running child as a frame and does not restart it;
-    // the child applies only the runtime switches from it.
+    // A change, here turning the iroh timeouts off and the vote delay on,
+    // reaches the running child as a frame and does not restart it.
     let spawns = spawner.spawn_count();
     let vote_delay = Features {
         walletv2_legacy_vote_delay: true,
@@ -6571,7 +6570,7 @@ async fn seats_take_start_time_switches_at_respawn() {
     assert_eq!(fake.state().features[2], sequential_reads);
     assert_eq!(spawner.spawn_count(), spawns);
 
-    // The replacement child starts with the changed start-time switch.
+    // The replacement child starts with the changed switches.
     fake.exit(1);
     tokio::time::timeout(Duration::from_secs(1), async {
         while spawner.spawn_count() == spawns {

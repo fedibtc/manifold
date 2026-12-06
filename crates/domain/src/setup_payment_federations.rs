@@ -523,11 +523,12 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aleph_idle_round_delay_ms: Option<u64>,
 
-    /// Kill switch: MGs start their seats' fedimintd with 0.12's iroh QUIC
-    /// timeouts, 60s idle and 30s keep-alive, instead of 0.13's 5s and 1s
+    /// Kill switch: seats' fedimintd give new iroh API and client connections
+    /// 0.12's QUIC timeouts, 60s idle and 30s keep-alive, instead of 0.13's 5s
+    /// and 1s; the guardian p2p endpoint always has 0.12's
     /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
-    /// Optional on the wire: absent means off. A change reaches a seat when
-    /// its fedimintd next starts.
+    /// Optional on the wire: absent means off. A change reaches every running
+    /// seat without a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iroh_legacy_timeouts: Option<bool>,
 
