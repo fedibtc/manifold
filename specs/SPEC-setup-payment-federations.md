@@ -133,6 +133,12 @@ Only the old address can authorize `federations`, `telemetry_registration_url`, 
 For example, the feature key can stop MGs from taking new seats, but cannot lower
 the fee floor or redirect telemetry enrollment.
 
+Every feature flag and kill switch in this policy must take effect on running
+MGs without operator involvement within 30 minutes of its publication, since a
+switch that waits for an operator restart or update cannot be relied on in an
+incident. A field whose MG component reads it only at start therefore needs
+the MG to restart that component itself, as for `iroh_legacy_timeouts` below.
+
 The feature event follows the same signature, exact identifier, future-skew and
 NIP-01 replacement rules as the payment event, with its own 16 KiB content
 limit and independent durable high-water mark. Once admitted, the complete
