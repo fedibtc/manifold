@@ -303,8 +303,11 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   turn off a fedimint 0.13 behaviour in the MG's seats. Each restores what
   fedimint 0.12 did, so publishing `true` is the rollback of that behaviour.
   `iroh_legacy_timeouts` starts each seat's fedimintd with 0.12's iroh QUIC
-  timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1;
-  a seat takes a change when its fedimintd next starts.
+  timeouts on its API endpoints, 60 seconds idle and 30 seconds keep-alive
+  instead of 5 and 1; a seat takes a change when its fedimintd next starts.
+  The seats' guardian-to-guardian endpoint has 0.12's timeouts whatever the
+  switch says, because 0.13's 5 seconds cut guardians off from peers that
+  answer late.
   `walletv2_legacy_vote_delay` makes each seat vote the walletv2 block count
   one block further behind the chain tip, as 0.12 does; MGs apply a change
   to their running seats without restarting them. Guardians with a switch
