@@ -525,32 +525,50 @@ async fn run_single_process_formation() -> anyhow::Result<()> {
 /// A hosted seat's metrics port serves its guardian's own registry, whose
 /// consensus families a seats host keeps out of the process registry, and
 /// names each family once although it also serves the process registry.
+///
+/// A labelled family appears with its first series: the peer families once
+/// the seat has sent a p2p message, which can come seconds after it answers
+/// its session count. So the scrape repeats until every family is served.
 async fn assert_seats_host_seat_metrics(metrics_port: u16) -> anyhow::Result<()> {
-    let body = reqwest::get(format!("http://127.0.0.1:{metrics_port}/metrics"))
-        .await
-        .with_context(|| format!("scrape seat metrics port {metrics_port}"))?
-        .error_for_status()?
-        .text()
-        .await?;
-    let mut families = BTreeSet::new();
-    for family in body.lines().filter_map(|line| line.strip_prefix("# TYPE ")) {
-        let name = family.split(' ').next().unwrap_or_default();
-        anyhow::ensure!(
-            families.insert(name.to_owned()),
-            "seat metrics port {metrics_port} names {name} twice"
-        );
-    }
-    for family in [
+    const FAMILIES: [&str; 3] = [
         "fm_consensus_sessions_completed_total",
         "fm_peer_send_duration_seconds",
         "fm_walletv2_block_count",
-    ] {
-        anyhow::ensure!(
-            families.contains(family),
-            "seat metrics port {metrics_port} does not serve its guardian's {family}"
-        );
+    ];
+    let mut missing = Vec::new();
+    let served = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let body = reqwest::get(format!("http://127.0.0.1:{metrics_port}/metrics"))
+                .await
+                .with_context(|| format!("scrape seat metrics port {metrics_port}"))?
+                .error_for_status()?
+                .text()
+                .await?;
+            let mut families = BTreeSet::new();
+            for family in body.lines().filter_map(|line| line.strip_prefix("# TYPE ")) {
+                let name = family.split(' ').next().unwrap_or_default();
+                anyhow::ensure!(
+                    families.insert(name.to_owned()),
+                    "seat metrics port {metrics_port} names {name} twice"
+                );
+            }
+            missing = FAMILIES
+                .into_iter()
+                .filter(|family| !families.contains(*family))
+                .collect();
+            if missing.is_empty() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await;
+    match served {
+        Ok(result) => result,
+        Err(_) => anyhow::bail!(
+            "seat metrics port {metrics_port} does not serve its guardian's {missing:?}"
+        ),
     }
-    Ok(())
 }
 
 /// Wait until every guardian answers its session count and none trails the
