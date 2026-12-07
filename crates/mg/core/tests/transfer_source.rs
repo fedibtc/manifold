@@ -1037,3 +1037,66 @@ async fn pull_while_the_local_api_is_cut_asks_again_on_the_next_pull() {
     assert_eq!(s.spawner.spawn_count(), 1);
     s.fleet.shutdown().await;
 }
+
+
+/// A source whose guardian moved away has no child and never starts one,
+/// so a seat runtime switch stops it at once and starts nothing for it,
+/// whether its guardian data is kept (`Transferred`) or deleted (`Removed`).
+#[tokio::test]
+async fn a_transferred_or_removed_source_accepts_a_seat_runtime_switch() {
+    use fedi_decentralized_domain::SeatRuntime;
+
+    use crate::seat_runtime::Switched;
+    use crate::transfer_state::TransferPhase;
+    let s = running_source().await;
+    s.hand_over().await;
+    let spawns = s.spawner.spawn_count();
+    assert_eq!(
+        s.fleet
+            .switch_seat_runtime(SeatRuntime::SingleProcess)
+            .await
+            .unwrap(),
+        Switched::Done
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(s.spawner.spawn_count(), spawns, "a transferred seat never starts");
+    assert_eq!(
+        s.seat.transfer_phase(),
+        Some(TransferPhase::Outgoing(OutgoingTransfer::Stopped))
+    );
+    s.fleet.shutdown().await;
+
+    assert!(
+        s.fleet
+            .db
+            .record_transfer_removal(&s.grant.source_seat_id)
+            .await
+            .unwrap()
+    );
+    let reopened = Fleet::open_with_wallet(
+        s.fleet.db.clone(),
+        s.fleet.config.clone(),
+        async |_| Ok(Arc::new(NoWallet) as _),
+        async |_| Ok(s.sink.clone() as _),
+    )
+    .await
+    .unwrap();
+    let seat = reopened.seat_by_id(&s.grant.source_seat_id).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        seat.wait_for_transfer_phase_for_test(TransferPhase::Outgoing(OutgoingTransfer::Removed)),
+    )
+    .await
+    .unwrap();
+    let spawns = s.spawner.spawn_count();
+    assert_eq!(
+        reopened
+            .switch_seat_runtime(SeatRuntime::SingleProcess)
+            .await
+            .unwrap(),
+        Switched::Done
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(s.spawner.spawn_count(), spawns, "a removed seat never starts");
+    reopened.shutdown().await;
+}

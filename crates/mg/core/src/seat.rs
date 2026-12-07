@@ -595,7 +595,8 @@ pub(crate) enum SwitchRefused {
     /// Its distributed key generation runs; stopping would fail it.
     #[error("the seat's DKG is running")]
     Dkg,
-    /// A guardian transfer owns the seat's child.
+    /// The seat waits for a transferred guardian, whose child the transfer
+    /// worker starts.
     #[error("a guardian transfer is in progress")]
     Transfer,
     #[error("the child could not be stopped: {0:#}")]
@@ -1705,13 +1706,19 @@ impl SeatLoop {
     }
 
     /// Stop the child for a seat runtime switch, and start it again once
-    /// the fleet publishes the new spawner. A seat whose DKG runs or whose
-    /// guardian a transfer moves refuses, as stopping would break that.
+    /// the fleet publishes the new spawner. A seat whose DKG runs refuses,
+    /// as stopping would fail the ceremony; so does a destination seat
+    /// waiting for a transferred guardian, whose child the transfer worker
+    /// starts. A source whose guardian left (`Transferred` or `Removed`)
+    /// has no child and never starts one, so it stops at once. A source
+    /// still asking its guardian to stop at a session boundary stops like
+    /// any seat: the stop is not that boundary, so the restarted guardian
+    /// is asked again ([`SPEC-guardian-transfer`](../../specs/SPEC-guardian-transfer.md)).
     async fn stop_for_switch(&mut self) -> Result<(), SwitchRefused> {
         if matches!(self.child, ProcessSlot::DkgAcknowledged { .. }) {
             return Err(SwitchRefused::Dkg);
         }
-        if self.state.borrow().transfer_status().is_some() {
+        if self.state.borrow().transfer_phase == Some(TransferPhase::Waiting) {
             return Err(SwitchRefused::Transfer);
         }
         let wanted = self.child.is_live() || self.respawn_at.is_some() || self.awaiting_spawner;

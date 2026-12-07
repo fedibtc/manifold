@@ -349,7 +349,8 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   when it admits a policy that changes the runtime, without restarting
   itself: it stops every seat's guardian, moves the seats' databases, and
   starts the guardians again under the new runtime. It waits, retrying
-  every minute, while a seat's DKG runs or a transfer moves a seat.
+  every minute, while a seat's DKG runs or a seat waits for a guardian
+  that a transfer brings.
   Optional: absent means
   `per_process`. A value an MG does not know also means `per_process`, so a
   later runtime never makes an older MG refuse the policy; MGs before the

@@ -46,8 +46,11 @@ seats' stores ([ARCH-manifold-guardian-storage](ARCH-manifold-guardian-storage.m
 Last it publishes the new spawner, and each seat starts its child again
 at once. Each guardian thus restarts once, as at a daemon restart. A
 seat whose DKG runs refuses to stop, because stopping would fail the
-ceremony. So does a seat whose guardian a transfer moves, because the
-transfer owns its child. On a refusal, every seat runs on as before and
+ceremony. So does a destination seat waiting for a transferred guardian,
+because the transfer starts its child. A source seat whose guardian moved
+away has no child and stops at once, like a stopped seat; one still asking
+its guardian to stop at a session boundary stops like any other, and the
+restarted guardian is asked again. On a refusal, every seat runs on as before and
 the daemon tries again a minute later. A seat that receives a verb
 needing a new child while a switch runs answers with an error, and its
 caller retries. The MG retains the raw policy events and parses them again

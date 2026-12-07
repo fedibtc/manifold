@@ -863,3 +863,60 @@ async fn a_stored_incoming_transfer_resumes_without_a_policy_that_enables_transf
         .expect("source channel open");
     fleet.shutdown().await;
 }
+
+
+/// A seat waiting for its transferred guardian refuses a seat runtime
+/// switch, as the transfer starts its child; once the guardian is imported,
+/// the switch runs.
+#[tokio::test]
+async fn a_seat_awaiting_a_transfer_refuses_a_seat_runtime_switch_until_imported() {
+    use fedi_decentralized_domain::SeatRuntime;
+    use fedi_decentralized_service_manifold_guardian::{ManifoldGuardianService, PullSeatRequest};
+
+    use crate::seat_runtime::Switched;
+    let (source, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let d = destination_with_capabilities(
+        Arc::new(ControlledSource(source)),
+        Arc::new(crate::transfer_native::tests::CoreConfigValidator),
+    )
+    .await;
+    let rpc = crate::service::ManifoldGuardianRpc::new(
+        d.fleet.clone(),
+        tokio::sync::watch::channel(None).1,
+        transfer_policy(),
+    );
+    let request = PullSeatRequest {
+        ts: Timestamp((crate::db::now_ms() / 1000) as u64),
+        fa_id: d.grant.fa_id,
+        seat_id: d.grant.destination_seat_id.clone(),
+        grant: SignedRequest::create(&d.grant, &d.fa).unwrap(),
+        completion_callback: None,
+    };
+    rpc.pull_seat(SignedRequest::create(&request, &d.fa).unwrap())
+        .await
+        .unwrap();
+    wait_phase(&d.seat, TransferPhase::Waiting).await;
+    assert_eq!(
+        d.fleet
+            .switch_seat_runtime(SeatRuntime::SingleProcess)
+            .await
+            .unwrap(),
+        Switched::Refused
+    );
+    assert_eq!(d.fleet.placed.lock().await.runtime, SeatRuntime::PerProcess);
+
+    let call = tokio::time::timeout(Duration::from_secs(5), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    respond(&d, call);
+    wait_phase(&d.seat, TransferPhase::Imported).await;
+    assert_eq!(
+        d.fleet
+            .switch_seat_runtime(SeatRuntime::SingleProcess)
+            .await
+            .unwrap(),
+        Switched::Done
+    );
+    d.fleet.shutdown().await;
+}
