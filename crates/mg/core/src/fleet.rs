@@ -574,15 +574,32 @@ impl Fleet {
             .iter()
             .map(|record| record.facts.seat_no)
             .collect();
-        crate::seat_process::prepare_seat_databases(&config.process, &seat_nos, seat_runtime)
-            .await?;
+        // Only the bundled binary can host seats; a test spawner runs them
+        // per process, on per-seat stores.
+        let seat_runtime = if matches!(config.process_spawner, SeatProcessSpawner::Bundled) {
+            seat_runtime
+        } else {
+            fedi_decentralized_domain::SeatRuntime::PerProcess
+        };
+        let shared_in_use = crate::seat_store::prepare_seats(
+            &config.process,
+            &seat_nos,
+            crate::seat_store::SeatStore::of_runtime(seat_runtime),
+        )
+        .await?;
+        let placement = crate::seat_store::SeatPlacement::new(seat_runtime, shared_in_use);
+        if shared_in_use && placement.new_seats == crate::seat_store::SeatStore::PerSeat {
+            tracing::warn!(
+                ?seat_runtime,
+                "Seats whose stores could not move back run in the seats host from the shared store"
+            );
+        }
         let mut config = config;
-        if seat_runtime == fedi_decentralized_domain::SeatRuntime::SingleProcess
-            && matches!(config.process_spawner, SeatProcessSpawner::Bundled)
-        {
+        if placement.hosted {
             config.process_spawner = SeatProcessSpawner::Hosted(crate::seats_host::SeatsHost::new(
                 config.process.clone(),
-                crate::seats_host::HostLaunch::new(&config.process),
+                crate::seats_host::HostLaunch::new(&config.process, placement.open_shared),
+                placement.new_seats,
                 fedimintd_features.subscribe(),
             ));
         }

@@ -79,9 +79,20 @@ running seats at its next policy poll, without restarting them.
 
 `"seat_runtime"` chooses how MGs run their seats: `"per_process"` (the default
 when omitted) runs each seat's fedimintd as its own process, and
-`"single_process"` runs every seat in one seats-host process. An MG applies a
-change when it next starts. An MG release that does not know the value runs its
-seats per process.
+`"single_process"` runs every seat in one seats-host process, and
+`"single_process_shared_db"` also keeps every seat's database in one shared
+RocksDB. An MG applies a change when it next starts, moving each seat's
+database between its own RocksDB and the shared one as needed. An MG release
+that does not know the value runs its seats per process; one before
+`"single_process_shared_db"` cannot start a seat whose database it moved, so
+set another value and restart before downgrading. One restart can leave a seat
+in the shared store, when its move back fails (for example on a full disk); the
+MG then runs it from there and tries again at its next start. If putting it
+back fails too, for example because its directory cannot be written, that seat
+does not start until a later start moves it. Downgrade an MG
+only once `<data dir>/seats/shared` no longer exists: the MG deletes it, and
+logs `Deleted the shared seat store: no seat uses it`, when every seat is back
+on its own database.
 
 To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
 in the policy file; set `false` or omit the field to allow them again. A running

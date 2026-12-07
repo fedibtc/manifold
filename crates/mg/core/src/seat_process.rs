@@ -49,7 +49,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fedi_decentralized_domain::SeatRuntime;
 use fedi_decentralized_service_manifold_guardian::SeatId;
 use fedimint_core::envs::FM_IROH_DNS_ENV;
 use fedimint_core::util::SafeUrl;
@@ -68,6 +67,7 @@ use tracing::instrument::WithSubscriber;
 use crate::facts::{SeatNo, SeatPorts};
 use crate::fedimintd_features::{FM_FEATURES_ENV, Features};
 use crate::identity::SeatKeys;
+use crate::seat_store::{SeatStorage, SeatStore};
 use crate::seats_host::{HostedSeat, SeatDatabase, SeatLaunch, SeatsHost};
 
 #[cfg(target_os = "linux")]
@@ -165,6 +165,12 @@ pub enum SeatProcessError {
     Spawn {
         path: PathBuf,
         source: std::io::Error,
+    },
+
+    #[error("seat {} store: {source}", seat_no.0)]
+    SeatStore {
+        seat_no: SeatNo,
+        source: crate::seat_store::SeatStoreError,
     },
 
     #[error("locate own binary to spawn the bundled fedimintd: {source}")]
@@ -290,6 +296,15 @@ impl SeatProcess {
                 path: directory,
                 source,
             })?;
+        let storage = SeatStorage::new(config, seat_no);
+        let database = match storage
+            .store_for_launch(host.seat_store())
+            .await
+            .map_err(|source| SeatProcessError::SeatStore { seat_no, source })?
+        {
+            SeatStore::PerSeat => SeatDatabase::PerSeat,
+            SeatStore::Shared => SeatDatabase::Shared(storage),
+        };
         let iroh_bind_ip = iroh_bind_ip();
         let (seat, control) = host
             .start(SeatLaunch {
@@ -301,7 +316,7 @@ impl SeatProcess {
                 bind_ui: std::net::SocketAddr::new(LOOPBACK, ports.ui()),
                 bind_metrics: std::net::SocketAddr::new(LOOPBACK, ports.metrics()),
                 api_auth: api_auth.to_owned(),
-                database: SeatDatabase::PerSeat,
+                database,
             })
             .await?;
         Ok(Self {
@@ -813,20 +828,6 @@ async fn spawn_child(
     let (child, [stdout_pump, stderr_pump], control) =
         spawn_contained(command, program, LogSource::Seat(seat_id.clone())).await?;
     Ok((child, stdout_pump, stderr_pump, Some(control)))
-}
-
-/// Put every seat's database where `runtime` runs it, with every seat
-/// stopped, before the daemon starts any seat. Both runtimes this release
-/// knows keep each seat's own RocksDB, so nothing moves.
-#[allow(clippy::unused_async)]
-pub async fn prepare_seat_databases(
-    _config: &SeatProcessConfig,
-    _seats: &[SeatNo],
-    runtime: SeatRuntime,
-) -> anyhow::Result<()> {
-    match runtime {
-        SeatRuntime::PerProcess | SeatRuntime::SingleProcess => Ok(()),
-    }
 }
 
 /// Spawn the seats host ([`crate::seats_host`]) under the same containment

@@ -332,9 +332,16 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   fields;
 - `seat_runtime`, how MGs run their seats' guardians
   ([ARCH-manifold-guardian-seat-processes](../crates/mg/specs/ARCH-manifold-guardian-seat-processes.md)):
-  `per_process`, each seat's fedimintd as its own process, or
+  `per_process`, each seat's fedimintd as its own process;
   `single_process`, every seat in one seats-host process with its own
-  database. An MG reads it once when it starts, before any seat runs, so a
+  database; or `single_process_shared_db`, every seat in one seats-host
+  process with its database in a partition of the MG's one shared RocksDB
+  ([ARCH-manifold-guardian-storage](../crates/mg/specs/ARCH-manifold-guardian-storage.md)).
+  Under the other two runtimes, an MG moves every seat back to its own
+  database at startup, so publishing one of them is the rollback; MG
+  0.1.22 and earlier cannot start a seat still in the shared store, so an
+  MG is downgraded only once its `seats/shared` directory is gone. An MG
+  reads it once when it starts, before any seat runs, so a
   change reaches an MG at its next restart. Optional: absent means
   `per_process`. A value an MG does not know also means `per_process`, so a
   later runtime never makes an older MG refuse the policy; MGs before the

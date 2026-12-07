@@ -1116,10 +1116,14 @@ fn seats_run_per_process_unless_the_policy_names_a_known_runtime() {
         runtime(r#","seat_runtime":"single_process""#),
         Ok(SeatRuntime::SingleProcess)
     );
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process_shared_db""#),
+        Ok(SeatRuntime::SingleProcessSharedDb)
+    );
     // A runtime a later release adds must not make this one refuse the
     // policy, nor run anything but separate processes.
     assert_eq!(
-        runtime(r#","seat_runtime":"single_process_shared_db""#),
+        runtime(r#","seat_runtime":"single_process_shared_db_v2""#),
         Ok(SeatRuntime::PerProcess)
     );
     assert_eq!(
