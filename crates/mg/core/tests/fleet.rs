@@ -16,8 +16,9 @@ use crate::fedimint_api::FedimintApi;
 use crate::fedimintd_features::Features;
 use crate::seat::SeatPhase;
 use crate::seat_process::fake::{
-    FAKE_LNV2_INSTANCE_ID, FAKE_META_INSTANCE_ID, FakeApiState, FakeDkgStep, FakeSeatChildHandle,
-    FakeSeatProcessSpawner, block_forever, reserved_port_base, write_fake_fedimintd,
+    FAKE_FEDI_SOCIAL_INSTANCE_ID, FAKE_LNV2_INSTANCE_ID, FAKE_META_INSTANCE_ID, FakeApiState,
+    FakeDkgStep, FakeSeatChildHandle, FakeSeatProcessSpawner, block_forever, reserved_port_base,
+    write_fake_fedimintd,
 };
 use crate::seat_process::{BitcoindConfig, seat_data_dir};
 use crate::seat_readiness::{
@@ -1352,7 +1353,9 @@ async fn runtime_limits_divide_the_data_budget_by_the_published_data_per_seat() 
         .unwrap();
     let (publish, policies) =
         tokio::sync::watch::channel(Some(policy(r#","seat_monthly_data_gb":60"#)));
-    let task = crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), policies, None, None);
+    let task = crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), policies, None, None)
+        .await
+        .unwrap();
     let data_max_seats = || async { fleet.availability_snapshot().await.limits.data_max_seats() };
     let wait_for = |seats: u32, why: &'static str| {
         let data_max_seats = &data_max_seats;
@@ -1464,6 +1467,8 @@ async fn advertisement_cycle_shares_seat_capacity() {
             "cpu_iterations_per_sec": 2_600,
             "cpu_single_core_iterations_per_sec": 700,
             "disk_max_seats": 5,
+            // A fresh store has unlocked the default start of 3 seats.
+            "unlock_max_seats": 3,
             // A token, so the collector tells no cap from no answer.
             "monthly_data_budget": budget,
             "available_seats": available,
@@ -1490,6 +1495,7 @@ async fn advertisement_cycle_shares_seat_capacity() {
         cpu_iterations_per_sec: Some(2_600),
         cpu_single_core_iterations_per_sec: Some(700),
         disk_max_seats: Some(5),
+        unlock_max_seats: Some(3),
         monthly_data_budget: Some(budget),
         mg_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
     };
@@ -1564,7 +1570,9 @@ async fn runtime_seat_limits_divide_the_total_iterations_by_the_published_budget
     };
     let (policy, receiver) = tokio::sync::watch::channel(cpu_budget_policy(Some(500)));
     let limits =
-        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, Some(cpu), None);
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, Some(cpu), None)
+            .await
+            .unwrap();
     cpu_limit_becomes(&fleet, Some(8)).await;
     // A newer publication without a budget lifts the limit.
     policy.send_replace(cpu_budget_policy(None));
@@ -1583,7 +1591,9 @@ async fn runtime_seat_limits_divide_the_total_iterations_by_the_published_budget
     cpu_limit_becomes(&fleet, Some(3)).await;
     let (_policy, receiver) = tokio::sync::watch::channel(cpu_budget_policy(Some(500)));
     let limits =
-        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, None);
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
     cpu_limit_becomes(&fleet, None).await;
     limits.abort();
     fleet.shutdown().await;
@@ -1638,7 +1648,9 @@ async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_fi
     };
     let (publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 160))));
     let limits =
-        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, Some(ext4));
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, Some(ext4))
+            .await
+            .unwrap();
     disk_limit_becomes(&fleet, Some(6)).await;
     publish.send_replace(policy(None));
     disk_limit_becomes(&fleet, Some(12)).await;
@@ -1652,7 +1664,9 @@ async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_fi
     };
     let (publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 40))));
     let limits =
-        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, Some(btrfs));
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, Some(btrfs))
+            .await
+            .unwrap();
     disk_limit_becomes(&fleet, Some(6)).await;
     publish.send_replace(policy(Some(("seat_disk_gb_btrfs", 240))));
     disk_limit_becomes(&fleet, Some(4)).await;
@@ -1661,9 +1675,285 @@ async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_fi
     // Without a measurement there is no disk limit: it clears a stored one.
     let (_publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 160))));
     let limits =
-        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, None);
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
     disk_limit_becomes(&fleet, None).await;
     limits.abort();
+    fleet.shutdown().await;
+}
+
+/// A feature policy with `fields` beside the required ones.
+fn unlock_policy(
+    fields: serde_json::Value,
+) -> Option<fedi_decentralized_domain::AdmittedFeaturePolicy> {
+    let mut content = serde_json::json!({
+        "version": 1,
+        "fman_version": "0.1.0",
+        "federations": [],
+        "telemetry_registration_url": "https://push.fedi.example/v1/telemetry/registrations",
+    });
+    content
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    Some(
+        fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
+            content.to_string().as_bytes(),
+        )
+        .expect("test policy parses")
+        .features()
+        .clone(),
+    )
+}
+
+async fn unlock_limit_becomes(fleet: &Fleet, expected: u32) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fleet.availability_snapshot().await.limits.unlock_max_seats != expected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("the unlock seat limit did not become {expected}");
+    });
+}
+
+/// The unlock limit follows the publication's figures over the stored clock:
+/// absent figures take the default 3 and 3 a week, while a published rate of
+/// 0 holds the MG at its start.
+#[tokio::test]
+async fn runtime_seat_limits_unlock_the_published_rate_each_week() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    let policy = unlock_policy;
+    // The clock started two weeks and an hour ago, with no seat.
+    let started_at_ms = crate::db::now_ms() - (2 * 7 * 24 + 1) * 60 * 60 * 1000;
+    sqlx::query("UPDATE offer_state SET seat_unlock_started_at_ms = ? WHERE id = 1")
+        .bind(started_at_ms)
+        .execute(fleet.db.pool())
+        .await
+        .unwrap();
+
+    let weeks = 2;
+
+    // Without a publication: 3 + 3 a week. The clock trusts any time here, so
+    // the backdated start stands.
+    let (publish, receiver) = tokio::sync::watch::channel(None);
+    let limits = crate::seat_capacity::start_with_credible_time(
+        fleet.clone(),
+        receiver,
+        None,
+        None,
+        std::time::SystemTime::UNIX_EPOCH,
+    )
+    .await
+    .unwrap();
+    unlock_limit_becomes(&fleet, 3 + 3 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 5})));
+    unlock_limit_becomes(&fleet, 5 + 3 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_per_week": 2})));
+    unlock_limit_becomes(&fleet, 3 + 2 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 256})));
+    unlock_limit_becomes(&fleet, 256 + 3 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({
+        "seat_unlock_start_seats": 5,
+        "seat_unlock_per_week": 0,
+    })));
+    unlock_limit_becomes(&fleet, 5).await;
+    limits.abort();
+    fleet.shutdown().await;
+}
+
+/// The retained publication's unlock limit is written before the limits
+/// start returns, so the daemon, which awaits it before serving seat RPCs,
+/// settles no quote from before the upgrade under the migration's default.
+#[tokio::test]
+async fn runtime_seat_limits_apply_the_retained_policy_before_returning() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    fleet.set_offered_price(Some(Msats(0))).await.unwrap();
+    // A fresh store has unlocked 3 seats; a quote holds this epoch.
+    let quoted = fleet.db.offer_epoch().await.unwrap();
+    assert!(fleet.availability_snapshot().await.available_seats > 0);
+
+    let (_publish, receiver) = tokio::sync::watch::channel(unlock_policy(
+        serde_json::json!({"seat_unlock_start_seats": 0}),
+    ));
+    let limits =
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
+    // Nothing else may write the limits from here on.
+    limits.abort();
+
+    let snapshot = fleet.availability_snapshot().await;
+    assert_eq!(
+        (snapshot.limits.unlock_max_seats, snapshot.available_seats),
+        (0, 0)
+    );
+    // Taking the last slot retired the quoted epoch, so that quote is refused.
+    assert_ne!(fleet.db.offer_epoch().await.unwrap(), quoted);
+    fleet.shutdown().await;
+}
+
+/// A first limits write that does not commit fails the start, so the
+/// daemon does not serve seats under the migration's default allowance.
+#[tokio::test]
+async fn runtime_seat_limits_fail_to_start_without_a_first_write() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_limits BEFORE UPDATE OF unlock_max_seats ON offer_state \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(fleet.db.pool())
+    .await
+    .unwrap();
+    let (_publish, receiver) = tokio::sync::watch::channel(unlock_policy(
+        serde_json::json!({"seat_unlock_start_seats": 0}),
+    ));
+    assert!(
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .is_err()
+    );
+    fleet.shutdown().await;
+}
+
+/// When the restarted start does not commit, the old start still counts no
+/// week: a 1970 start does not unlock the whole ramp.
+#[tokio::test]
+async fn an_unlock_clock_that_cannot_restart_counts_no_week() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    sqlx::raw_sql(
+        "UPDATE offer_state SET seat_unlock_started_at_ms = 1000, seat_unlock_base_seats = 2 \
+         WHERE id = 1; \
+         CREATE TRIGGER refuse_restart BEFORE UPDATE OF seat_unlock_started_at_ms \
+         ON offer_state BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(fleet.db.pool())
+    .await
+    .unwrap();
+    let (_publish, receiver) = tokio::sync::watch::channel(None);
+    let limits = crate::seat_capacity::start_with_credible_time(
+        fleet.clone(),
+        receiver,
+        None,
+        None,
+        std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60),
+    )
+    .await
+    .unwrap();
+    limits.abort();
+    assert_eq!(
+        fleet.availability_snapshot().await.limits.unlock_max_seats,
+        5
+    );
+    assert_eq!(
+        fleet.db.seat_unlock_clock().await.unwrap().started_at,
+        std::time::UNIX_EPOCH + Duration::from_secs(1)
+    );
+    fleet.shutdown().await;
+}
+
+/// An unlock clock that started while the host's clock was wrong starts
+/// again once the clock is credible, with the same seats: a late install
+/// whose clock read 1970 gets its initial allowance, not 56 years of weeks,
+/// and keeps it across a restart.
+#[tokio::test]
+async fn an_unlock_clock_started_before_credible_time_starts_again() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    sqlx::query(
+        "UPDATE offer_state SET seat_unlock_started_at_ms = 1000, seat_unlock_base_seats = 2 \
+         WHERE id = 1",
+    )
+    .execute(fleet.db.pool())
+    .await
+    .unwrap();
+    let credible_from = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    // Stored in whole milliseconds.
+    let before =
+        std::time::UNIX_EPOCH + Duration::from_millis(crate::db::now_ms().try_into().unwrap());
+    for _restart in 0..2 {
+        let (_publish, receiver) = tokio::sync::watch::channel(None);
+        let limits = crate::seat_capacity::start_with_credible_time(
+            fleet.clone(),
+            receiver,
+            None,
+            None,
+            credible_from,
+        )
+        .await
+        .unwrap();
+        limits.abort();
+        assert_eq!(
+            fleet.availability_snapshot().await.limits.unlock_max_seats,
+            5
+        );
+        let clock = fleet.db.seat_unlock_clock().await.unwrap();
+        assert_eq!(clock.base_seats, 2);
+        assert!(clock.started_at >= before);
+    }
+    // A start recorded at a credible time stays.
+    let started_at_ms = crate::db::now_ms() - 3 * 7 * 24 * 60 * 60 * 1000;
+    sqlx::query("UPDATE offer_state SET seat_unlock_started_at_ms = ? WHERE id = 1")
+        .bind(started_at_ms)
+        .execute(fleet.db.pool())
+        .await
+        .unwrap();
+    let (_publish, receiver) = tokio::sync::watch::channel(None);
+    let limits = crate::seat_capacity::start_with_credible_time(
+        fleet.clone(),
+        receiver,
+        None,
+        None,
+        std::time::SystemTime::now() - Duration::from_secs(365 * 24 * 60 * 60),
+    )
+    .await
+    .unwrap();
+    limits.abort();
+    assert_eq!(
+        fleet.availability_snapshot().await.limits.unlock_max_seats,
+        2 + 3 + 9
+    );
     fleet.shutdown().await;
 }
 
@@ -3899,6 +4189,122 @@ async fn peer_attestation_binds_this_seats_own_config_hash_and_peer() {
     fleet.shutdown().await;
 }
 
+/// The fixture federation formed with Fedi's social-recovery module.
+fn fixture_client_config_with_fedi_social() -> fedimint_core::config::ClientConfig {
+    use fedimint_core::config::ClientModuleConfig;
+    use fedimint_core::encoding::DynRawFallback;
+    use fedimint_core::module::ModuleConsensusVersion;
+
+    let mut config = fixture_client_config();
+    config.modules.insert(
+        FAKE_FEDI_SOCIAL_INSTANCE_ID,
+        ClientModuleConfig {
+            kind: fedi_social_server::common::KIND,
+            version: ModuleConsensusVersion::new(0, 0),
+            config: DynRawFallback::Raw {
+                module_instance_id: FAKE_FEDI_SOCIAL_INSTANCE_ID,
+                raw: vec![0x03],
+            },
+        },
+    );
+    config
+}
+
+/// The linked device's social-recovery verbs ask each running seat's own
+/// fedimintd, with that seat's API password, and act only on the seat whose
+/// federation holds the recovery.
+#[tokio::test]
+async fn social_recovery_is_found_and_approved_only_on_the_seat_holding_it() {
+    use fedi_decentralized_service_manifold_guardian::GuardianLinkError;
+    use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
+
+    let temp = TempDir::new().unwrap();
+    let fleet = open_fleet(
+        config(&temp, 2, reserved_port_base(2)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
+    let recovery = |byte: u8| {
+        RecoveryId(
+            fedimint_core::secp256k1::SecretKey::from_slice(&[byte; 32])
+                .unwrap()
+                .public_key(fedimint_core::secp256k1::SECP256K1),
+        )
+    };
+    let id = recovery(7);
+    let id_json = serde_json::to_value(id).unwrap();
+    let video = b"a member reads the sentence".to_vec();
+    let held = std::collections::BTreeMap::from([(
+        id_json.as_str().unwrap().to_owned(),
+        serde_json::to_value(VerificationDocument::from_raw(&video)).unwrap(),
+    )]);
+    // A federation without the module is never asked, even if its child
+    // would answer: the module is what holds recoveries.
+    let (_, plain_seat) = create_free_seat(&fleet, 150).await;
+    let plain = fleet
+        .form_fake_child(
+            &plain_seat,
+            FakeApiState {
+                social_recoveries: held.clone(),
+                ..running_federation(0, None)
+            },
+        )
+        .await;
+    let (_, holder_seat) = create_free_seat(&fleet, 151).await;
+    let holder_config = fixture_client_config_with_fedi_social();
+    let holder = fleet
+        .form_fake_child(
+            &holder_seat,
+            FakeApiState {
+                client_config: Some(serde_json::to_value(&holder_config).unwrap()),
+                social_recoveries: held,
+                ..running_federation(1, None)
+            },
+        )
+        .await;
+    let holder_auth = Some(fleet.identity().derive_seat_keys(&holder_seat).api_auth);
+
+    assert_eq!(fleet.social_recovery_video(id).await.unwrap(), video);
+    assert_eq!(
+        fleet.social_recovery_video(recovery(8)).await.unwrap_err(),
+        GuardianLinkError::RecoveryNotFound
+    );
+    fleet.approve_social_recovery(id).await.unwrap();
+    assert_eq!(
+        fleet
+            .approve_social_recovery(recovery(8))
+            .await
+            .unwrap_err(),
+        GuardianLinkError::RecoveryNotFound
+    );
+
+    let plain_state = plain.state();
+    assert!(plain_state.social_verification_requests.is_empty());
+    assert!(plain_state.social_approvals.is_empty());
+    let holder_state = holder.state();
+    assert!(
+        holder_state
+            .social_verification_requests
+            .iter()
+            .all(|(_, auth)| *auth == holder_auth)
+    );
+    assert_eq!(holder_state.social_approvals, vec![(id_json, holder_auth)]);
+
+    // A seat that could hold it but does not answer makes not-found unknown.
+    holder.modify_state(|state| state.api_cut = true);
+    assert_eq!(
+        fleet.social_recovery_video(recovery(8)).await.unwrap_err(),
+        GuardianLinkError::RecoveryUnavailable
+    );
+    assert_eq!(
+        fleet.approve_social_recovery(id).await.unwrap_err(),
+        GuardianLinkError::RecoveryUnavailable
+    );
+    assert_eq!(holder.state().social_approvals.len(), 1);
+    fleet.shutdown().await;
+}
+
 #[tokio::test]
 async fn register_gateway_uses_the_discovered_lnv2_module_and_admin_auth() {
     let temp = TempDir::new().unwrap();
@@ -6046,10 +6452,9 @@ fn feature_policy(fields: serde_json::Value) -> fedi_decentralized_domain::Admit
     .clone()
 }
 
-/// A restarted MG must start its seats with the retained policy's start-time
-/// switches, not the defaults: the iroh timeouts cannot change on a running
-/// child, so a seat started before the policy applied would keep the wrong
-/// ones until its next restart.
+/// A restarted MG must start its seats with the retained policy's switches,
+/// not the defaults, so a child builds its first iroh endpoint with the
+/// policy's timeouts.
 #[tokio::test]
 async fn reopened_fleet_starts_its_seats_with_the_policy_switches() {
     let temp = TempDir::new().unwrap();
@@ -6099,10 +6504,10 @@ async fn reopened_fleet_starts_its_seats_with_the_policy_switches() {
     reopened.shutdown().await;
 }
 
-/// A running child takes a policy change as a frame, without a restart; its
-/// replacement starts with the changed start-time switches.
+/// A running child takes every policy change as a frame, without a restart;
+/// its replacement starts with the changed switches.
 #[tokio::test]
-async fn seats_take_start_time_switches_at_respawn() {
+async fn seats_take_switches_live_and_start_with_them_at_respawn() {
     let temp = TempDir::new().unwrap();
     let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
@@ -6139,8 +6544,8 @@ async fn seats_take_start_time_switches_at_respawn() {
     .expect("the seat sends the switches once consensus starts");
     assert_eq!(fake.state().features, vec![legacy_iroh.clone()]);
 
-    // A change reaches the running child as a frame and does not restart it;
-    // the child applies only the runtime switches from it.
+    // A change, here turning the iroh timeouts off and the vote delay on,
+    // reaches the running child as a frame and does not restart it.
     let spawns = spawner.spawn_count();
     let vote_delay = Features {
         walletv2_legacy_vote_delay: true,
@@ -6179,7 +6584,7 @@ async fn seats_take_start_time_switches_at_respawn() {
     assert_eq!(fake.state().features[2], sequential_reads);
     assert_eq!(spawner.spawn_count(), spawns);
 
-    // The replacement child starts with the changed start-time switch.
+    // The replacement child starts with the changed switches.
     fake.exit(1);
     tokio::time::timeout(Duration::from_secs(1), async {
         while spawner.spawn_count() == spawns {

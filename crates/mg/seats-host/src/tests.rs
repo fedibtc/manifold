@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use fedimint_core::net::iroh::iroh_idle_timeout;
+use fedimint_core::net::iroh::legacy_timeouts;
 use fedimint_core::task::TaskGroup;
 use fedimint_server::config::driven::Features;
 
@@ -47,7 +47,7 @@ fn a_seat_start_applies_its_start_time_switches() {
         ..Features::default()
     };
     apply_start_features(&legacy);
-    assert_eq!(iroh_idle_timeout(), Duration::from_secs(60));
+    assert!(legacy_timeouts());
     apply_start_features(&Features::default());
-    assert_eq!(iroh_idle_timeout(), Duration::from_secs(5));
+    assert!(!legacy_timeouts());
 }

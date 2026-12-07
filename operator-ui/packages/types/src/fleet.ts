@@ -324,7 +324,8 @@ export type MonthlyDataBudget = 'not_set' | 'unlimited' | `${number}`;
  *  operator cap. `cpu_max_seats` is null while the setup-payment policy sets
  *  no per-seat CPU budget, and `disk_max_seats` while the daemon has not
  *  measured its data filesystem (local end-to-end tests, or a failed
- *  measurement). `cpu_benchmark` is the host's CPU capacity,
+ *  measurement). `unlock_max_seats` is the seats the daemon has unlocked so
+ *  far: new hosts unlock seats week by week. `cpu_benchmark` is the host's CPU capacity,
  *  measured at start; null only where the daemon skips the benchmark (local
  *  end-to-end tests). `data_max_seats` is the GB of `monthly_data_budget`
  *  divided by `seat_monthly_data_gb` (the publication's, or its default of
@@ -336,6 +337,7 @@ export interface CapacityResponse {
   cpu_max_seats: number | null;
   cpu_benchmark: CpuBenchmark | null;
   disk_max_seats: number | null;
+  unlock_max_seats: number;
   monthly_data_budget: MonthlyDataBudget;
   seat_monthly_data_gb: number;
   data_max_seats: number | null;

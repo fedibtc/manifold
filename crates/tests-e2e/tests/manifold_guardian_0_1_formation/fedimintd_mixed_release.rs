@@ -79,7 +79,7 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
 
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
     let overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
-    let (mut daemons, locators) = start_daemons_from(
+    let (daemons, locators) = start_daemons_from(
         &bins,
         &temp,
         bitcoind,
@@ -170,58 +170,36 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
         .map_err(|err| anyhow::anyhow!("publish setup-payment feature policy: {err}"))?;
     progress("policy turns the kill switches and slow idle rounds on");
 
-    // The vote delay switches on the running guardians; the iroh timeouts
-    // only when a guardian next starts, so restart one MG on this release.
-    let restarted = GUARDIAN_COUNT - 1;
-    let restarted_seat_journal = temp.join(format!("mg-{restarted}/seats/0/safe-events"));
+    // Every switch reaches the running guardians of this release without a
+    // restart.
     tokio::time::timeout(SESSION_PROGRESS_TIMEOUT, async {
         loop {
-            if journal_has_event(
-                &restarted_seat_journal,
-                "Walletv2 vote delay switched",
-                "legacy",
-            ) {
+            let switched = (PREVIOUS_RELEASE_MGS..GUARDIAN_COUNT).all(|index| {
+                let journal = temp.join(format!("mg-{index}/seats/0/safe-events"));
+                journal_has_event(&journal, "Walletv2 vote delay switched", "legacy")
+                    && journal_has_event(&journal, "Iroh timeouts switched", "iroh_legacy_timeouts")
+            });
+            if switched {
                 return;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     })
     .await
-    .context("the running guardian switches its walletv2 vote delay")?;
-    let mut daemon = daemons.remove(restarted);
-    daemon.kill().await?;
-    daemon.wait().await?;
-    let port_base_of_restarted = port_base + u16::try_from(restarted).unwrap() * MG_PORT_STRIDE;
-    let mut daemon = spawn_manifold_guardian(
-        &current_bin,
-        &temp.join(format!("mg-{restarted}")),
-        &bitcoind.rpc_url,
-        &bitcoind.rpc_username,
-        &bitcoind.rpc_password,
-        port_base_of_restarted,
-        Some(&overrides),
-        Some(nostr),
-        None,
-    )?;
-    read_locator(&mut daemon, restarted).await?;
-    daemons.push(daemon);
-    progress("one current-release MG restarted under the policy");
+    .context("the running guardians switch their walletv2 vote delay and iroh timeouts")?;
+    progress("running current-release guardians switch under the policy");
     wait_for_sessions(&observer, 2).await?;
     progress("sessions finish with the kill switches and slow idle rounds on");
 
     shutdown_daemons(daemons).await?;
-    anyhow::ensure!(
-        journal_has_event(
-            &restarted_seat_journal,
-            "Iroh timeouts set",
-            "iroh_legacy_timeouts"
-        ),
-        "the restarted guardian starts with the legacy iroh timeouts"
-    );
     for index in PREVIOUS_RELEASE_MGS..GUARDIAN_COUNT {
         assert_safe_event_journal(
             &temp.join(format!("mg-{index}/seats/0/safe-events")),
-            &["Walletv2 vote delay switched", "Aleph quiescence switched"],
+            &[
+                "Walletv2 vote delay switched",
+                "Aleph quiescence switched",
+                "Iroh timeouts switched",
+            ],
         )?;
     }
     defe.release(relay_lease.handle_id).await?;

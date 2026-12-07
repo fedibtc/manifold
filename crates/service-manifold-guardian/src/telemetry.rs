@@ -422,7 +422,8 @@ pub const SEAT_READINESS_EVENT: &str = "seat readiness check completed";
 /// these field names for its stored reports and private exports. Releases before 0.1.4
 /// journal only the seat counts, the accepting flag and the operator limit,
 /// releases before 0.1.16 no CPU limit, CPU capacity or monthly data
-/// budget, and releases before 0.1.17 no disk limit.
+/// budget, releases before 0.1.17 no disk limit, and releases before 0.1.23
+/// no unlock limit.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct SeatCapacityEvent {
     pub available_seats: u32,
@@ -453,6 +454,9 @@ pub struct SeatCapacityEvent {
     /// filesystem.
     #[serde(default)]
     pub disk_max_seats: Option<u32>,
+    /// The seats unlocked so far.
+    #[serde(default)]
+    pub unlock_max_seats: Option<u32>,
     /// The operator's monthly data answer, as its token. Releases before
     /// 0.1.16 do not journal it, and a token this release does not know
     /// decodes as absent rather than refusing the record.

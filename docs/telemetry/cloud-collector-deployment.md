@@ -164,7 +164,7 @@ entry per active, unexpired MG that has a stored report:
 - `/v1/seat-capacity`: `mg_pubkey`, `observed_at`, `available_seats`,
   `accepting_seats`, `max_seats`, `memory_max_seats`, `policy_max_seats`,
   `cpu_max_seats`, `cpu_count`, `cpu_iterations_per_sec`,
-  `cpu_single_core_iterations_per_sec`, `disk_max_seats`,
+  `cpu_single_core_iterations_per_sec`, `disk_max_seats`, `unlock_max_seats`,
   `monthly_data_budget` (`"not_set"`,
   `"unlimited"`, or the operator's GB as a decimal string; `null` before
   0.1.16 or for a token the collector does not know) and `mg_version`.
@@ -185,7 +185,7 @@ Times are RFC 3339 UTC. A field that the MG's release does not journal is
 `accepting_seats` and `max_seats`, and no readiness uptime fields, and
 releases before 0.1.9 no readiness `version`, and releases before 0.1.16 no
 `pressure` or pressure fields and no CPU fields, and releases before 0.1.17
-no `disk_max_seats`. A pressure average is also `null` where the MG
+no `disk_max_seats`, and releases before 0.1.23 no `unlock_max_seats`. A pressure average is also `null` where the MG
 cannot read its counters or has not yet sampled half its window, and the
 thresholds without a policy limit. Releases without the ordering latency
 check journal none of its fields; `ordering_latency_6h_ms` (the 6-hour

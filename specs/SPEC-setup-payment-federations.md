@@ -133,6 +133,13 @@ Only the old address can authorize `federations`, `telemetry_registration_url`, 
 For example, the feature key can stop MGs from taking new seats, but cannot lower
 the fee floor or redirect telemetry enrollment.
 
+Every feature flag and kill switch in this policy must take effect on running
+MGs and their seats at the MG's next policy poll, without operator
+involvement, since a switch that waits for an operator restart or update
+cannot be relied on in an incident. A seat's fedimintd owns its switches: it
+applies each one it receives live, and if a switch ever cannot be applied
+live, fedimintd restarts itself. The MG never restarts a seat for a switch.
+
 The feature event follows the same signature, exact identifier, future-skew and
 NIP-01 replacement rules as the payment event, with its own 16 KiB content
 limit and independent durable high-water mark. Once admitted, the complete
@@ -231,6 +238,15 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   0.1.19 apply `seat_disk_gb` on btrfs too;
 - `max_seats_per_mg_v2`, a limit on total seats for each MG, from 0 to 256.
   Optional: absent means 12;
+- `seat_unlock_start_seats` and `seat_unlock_per_week`, how fast an MG
+  unlocks seats: the seats it ran when its unlock clock started, plus the
+  start figure, plus the rate for each whole week since
+  ([REQ-seat-capacity-default](../crates/mg/specs/REQ-seat-capacity-default.md#unlock)).
+  Each from 0 to 256, and each optional: absent means 3. 0 is a figure, not
+  absence: a rate of 0 holds MGs at their start, and a start of 256 turns
+  the ramp off. The fields are new in 0.1.23. Consumers that admit unknown
+  fields but predate them, which includes every MG and FA release from 0.1.1
+  to 0.1.22, ignore them and apply no unlock limit;
 - `seat_memory_budget_mib` and `max_seats_per_mg`, the same two limits for
   MGs before 0.1.16, with the same ranges. Absent, those MGs use 1,229 MiB
   and 12 seats. MGs from 0.1.16 on ignore them and read only the newer
@@ -293,14 +309,15 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
 - `iroh_legacy_timeouts` and `walletv2_legacy_vote_delay`, booleans that
   turn off a fedimint 0.13 behaviour in the MG's seats. Each restores what
   fedimint 0.12 did, so publishing `true` is the rollback of that behaviour.
-  `iroh_legacy_timeouts` starts each seat's fedimintd with 0.12's iroh QUIC
-  timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1;
-  a seat takes a change when its fedimintd next starts, or, under
-  `seat_runtime` = `single_process`, when the seat next starts in its
-  seats host.
+  `iroh_legacy_timeouts` gives each seat's new iroh API and client
+  connections 0.12's QUIC timeouts, 60 seconds idle and 30 seconds
+  keep-alive instead of 5 and 1; connections already open keep theirs until
+  they reconnect. The seats' guardian-to-guardian endpoint has 0.12's
+  timeouts whatever the switch says, because 0.13's 5 seconds cut guardians
+  off from peers that answer late.
   `walletv2_legacy_vote_delay` makes each seat vote the walletv2 block count
-  one block further behind the chain tip, as 0.12 does; MGs apply a change
-  to their running seats without restarting them. Guardians with a switch
+  one block further behind the chain tip, as 0.12 does. MGs apply a change
+  of either to their running seats without restarting them. Guardians with a switch
   on and guardians with it off agree on every consensus outcome. Optional:
   absent means off in every environment. MGs before the 0.13 line run 0.12
   and ignore both, as do FAs that admit unknown fields;
@@ -392,7 +409,8 @@ Admission performs all of these checks before the set influences policy:
     `seat_cpu_iterations_per_sec` outside 1 to 100,000, a
     `seat_monthly_data_gb` outside 1 to 10,000, a `seat_disk_gb` or
     `seat_disk_gb_btrfs` outside 1 to 100,000, a `max_seats_per_mg` or
-    `max_seats_per_mg_v2` above 256, or a `max_pressure_percent` window
+    `max_seats_per_mg_v2` above 256, a `seat_unlock_start_seats` or
+    `seat_unlock_per_week` above 256, or a `max_pressure_percent` window
     outside 1 to 100, where 0 would close every MG and no share of time
     exceeds 100;
 13. reject a `min_uptime_percent` window above 100, which no MG can reach;

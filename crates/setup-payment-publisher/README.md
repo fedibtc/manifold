@@ -74,7 +74,8 @@ The bundled fedimintd's switches are optional and off when omitted
 the kill switches `"iroh_legacy_timeouts": true` and
 `"walletv2_legacy_vote_delay": true` restore fedimint 0.12 behaviour, and
 `"p2p_sequential_frame_reads": true` makes seats read one p2p message from a
-peer at a time again.
+peer at a time again. A running MG applies a change of any of them to its
+running seats at its next policy poll, without restarting them.
 
 `"seat_runtime"` chooses how MGs run their seats: `"per_process"` (the default
 when omitted) runs each seat's fedimintd as its own process, and
@@ -157,6 +158,13 @@ MGs from 0.1.20 on whose data filesystem is btrfs divide by a figure of its
 own, `"seat_disk_gb_btrfs"`, default 160, with the same bounds. Older MGs
 apply `seat_disk_gb` on btrfs too. Compare the fleet's writes per seat within
 one `data_filesystem` kind when tuning either figure.
+
+MGs from 0.1.23 on unlock seats gradually: an MG sells no more than the
+seats it ran when it first started 0.1.23, plus `"seat_unlock_start_seats"`
+(default 3), plus `"seat_unlock_per_week"` (default 3) for each whole week
+since. Both are from 0 to 256. A rate of 0 holds every MG at
+its start; a start of 256 turns the ramp off. MGs journal the limit as
+`unlock_max_seats` in the `seat capacity` telemetry.
 
 The JSON file is the shared wire object, not a tool-specific schema. Rebuild
 after protocol changes; the golden serialization test forces additions or

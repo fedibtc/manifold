@@ -140,10 +140,11 @@ pub async fn run(modules: ServerModuleInitRegistry, code_version_hash: &str) -> 
     Ok(())
 }
 
-/// Apply the switches a run starts with that a guardian reads only when it
-/// builds its endpoints, as a separate `fedimintd` applies them from its
-/// environment. They are process-wide: the daemon sends runs in the order
-/// the switches changed, so the last start carries the newest value.
+/// Apply the iroh timeouts switch a run starts with before its guardian
+/// builds its endpoints, as a separate `fedimintd` applies it from its
+/// environment; later changes arrive on the seat's control stream. The
+/// switches are process-wide: the daemon sends runs and control frames in
+/// the order the switches changed, so the last one carries the newest value.
 fn apply_start_features(features: &Features) {
     fedimint_core::net::iroh::set_legacy_timeouts(features.iroh_legacy_timeouts);
 }

@@ -248,6 +248,7 @@ const base = (): Pick<
   | 'maxSeats'
   | 'cpuMaxSeats'
   | 'diskMaxSeats'
+  | 'unlockMaxSeats'
   | 'monthlyDataBudget'
   | 'seatMonthlyDataGb'
   | 'readyForNewSeats'
@@ -265,6 +266,9 @@ const base = (): Pick<
   cpuMaxSeats: null,
   // As in local end-to-end tests, which do not measure the data filesystem.
   diskMaxSeats: null,
+  // A host that has run long enough to unlock more seats than any other
+  // limit allows.
+  unlockMaxSeats: 12,
   // An MG set up before the question, as every upgrade from 0.1.15 is.
   monthlyDataBudget: 'not_set',
   // The built-in default while the publication states no figure.
@@ -338,7 +342,7 @@ const lightningPayout = (
   request_id: string,
   scope: PayoutScope,
   balanceMsat: number,
-  state: 'succeeded' | 'failed_or_refunded',
+  state: 'succeeded' | 'failed_or_refunded' | 'unknown',
   agoMs: number
 ): LightningPayoutStatus => {
   const sent = walletStatus(balanceMsat).economically_sweepable_recipient_msat ?? 0;
@@ -974,6 +978,15 @@ const builders = {
     onboarding: authorized,
     diskMaxSeats: 6
   }),
+  'unlock-limited': () => ({
+    ...base(),
+    maxSeats: null,
+    seats: [],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized,
+    unlockMaxSeats: 3
+  }),
   'uptime-low': () => ({
     ...base(),
     seats: [],
@@ -1110,6 +1123,18 @@ const builders = {
       ]
     };
   },
+  'lightning-payout-stopped': () => ({
+    ...earningsWorld(),
+    payouts: [
+      lightningPayout(
+        'mock-lightning-payout-stopped',
+        paymentScope(FEDERATION_A),
+        150_000_000,
+        'unknown',
+        HOUR_MS
+      )
+    ]
+  }),
   'ecash-payouts-disabled': () => ({
     ...earningsWorld(),
     ecashPayouts: 'disabled',
@@ -1312,6 +1337,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     desc: "This host's data disk holds 6 seats at the setup-payment policy's disk per seat (a 512 GB drive at the default 80 GB), below memory's 9. The operator limit is automatic.",
     affects: ['offer']
   },
+  'unlock-limited': {
+    desc: "A new host that has unlocked 3 seats so far, below memory's 9; more unlock week by week. The operator limit is automatic.",
+    affects: ['offer']
+  },
   'ordering-latency-high': {
     desc: "Every prerequisite passes, but this host's guardians have taken 6.2 seconds on average over the last 6 hours to get their own consensus items ordered, above the 5-second maximum, so the daemon has stopped advertising and quoting new seats. Running seats and uptime are not affected.",
     affects: ['overview', 'health']
@@ -1330,6 +1359,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   },
   'ecash-payout-open': {
     desc: 'The earnings world plus one ecash token waiting to be redeemed, and a History of closed payouts: one sent and one failed over Lightning, one ecash redeemed and one returned to its balance.',
+    affects: ['payouts']
+  },
+  'lightning-payout-stopped': {
+    desc: 'The earnings world plus one Lightning payout the client stopped without a readable result (unknown, no state machine left): it shows as needing attention, and its receipt asks the operator to check the destination before withdrawing again.',
     affects: ['payouts']
   },
   'ecash-payouts-disabled': {

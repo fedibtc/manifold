@@ -35,6 +35,7 @@ const mockDaemon = () =>
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: dataMaxSeats === null ? 'unlimited' : String(dataMaxSeats * 65),
         seat_monthly_data_gb: 65,
         data_max_seats: dataMaxSeats,
@@ -80,6 +81,7 @@ const limits = {
   available_slots: 0,
   cpu_benchmark: { cpu_count: 16, iterations_per_sec: 12_600, single_core_iterations_per_sec: 810 },
   disk_max_seats: null,
+  unlock_max_seats: 12,
   monthly_data_budget: 'unlimited' as const,
   seat_monthly_data_gb: 65,
   data_max_seats: null
@@ -172,6 +174,51 @@ it('should name the disk limit beside memory and CPU only while a disk limit app
       disk_max_seats: 0
     })
   ).toBe('Up to 0 seats for this host now. Memory allows 9 seats, disk 0 seats.');
+});
+
+it('should say seats unlock week by week only while fewer are unlocked than the host allows', () => {
+  // A new host: 3 unlocked, below memory's 9.
+  expect(
+    describeAutomaticLimit({
+      ...limits,
+      memory_max_seats: 9,
+      policy_max_seats: 12,
+      cpu_max_seats: null,
+      unlock_max_seats: 3
+    })
+  ).toBe('Up to 3 seats for this host now. Seats unlock week by week: 3 so far.');
+  // Beside an applying limit, after its share.
+  expect(
+    describeAutomaticLimit({
+      ...limits,
+      memory_max_seats: 9,
+      policy_max_seats: 12,
+      cpu_max_seats: 5,
+      unlock_max_seats: 4
+    })
+  ).toBe(
+    'Up to 4 seats for this host now. Memory allows 9 seats, CPU 5 seats. Seats unlock week by week: 4 so far.'
+  );
+  // Unlocked as many as the host allows: the host's limits are the reason.
+  expect(
+    describeAutomaticLimit({
+      ...limits,
+      memory_max_seats: 9,
+      policy_max_seats: 12,
+      cpu_max_seats: null,
+      unlock_max_seats: 9
+    })
+  ).toBe('Up to 9 seats for this host now.');
+  // The policy limit below the unlocked seats binds, not the unlock.
+  expect(
+    describeAutomaticLimit({
+      ...limits,
+      memory_max_seats: 9,
+      policy_max_seats: 2,
+      cpu_max_seats: null,
+      unlock_max_seats: 3
+    })
+  ).toBe('Up to 2 seats for this host now.');
 });
 
 it('should name monthly data beside memory and CPU while a data limit applies', () => {
@@ -407,6 +454,12 @@ it.each([
   [{ ...withData(10, 9, 12, 2), disk_max_seats: 1 }, null],
   [
     { ...withData(10, 9, 12, 2), disk_max_seats: 6 },
+    'Your limit is 10 seats. Monthly data allows 2 seats.'
+  ],
+  // Nor are fewer unlocked seats.
+  [{ ...withData(10, 9, 12, 2), unlock_max_seats: 1 }, null],
+  [
+    { ...withData(10, 9, 12, 2), unlock_max_seats: 3 },
     'Your limit is 10 seats. Monthly data allows 2 seats.'
   ]
 ])('should describe the data limit of %o as %j', (capacity, expected) => {

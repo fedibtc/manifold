@@ -15,7 +15,10 @@ const operation = {
   confirmed_at_ms: null
 };
 
-const lightning = (state: WalletOutgoingOperation['state'] | null): PayoutJobStatusResponse => ({
+const lightning = (
+  state: WalletOutgoingOperation['state'] | null,
+  active = false
+): PayoutJobStatusResponse => ({
   job: {
     request_id: 'r',
     scope,
@@ -34,7 +37,7 @@ const lightning = (state: WalletOutgoingOperation['state'] | null): PayoutJobSta
           recipient_amount_msat: 1_000,
           contract_amount_msat: 1_010,
           encumbered_msat: 0,
-          has_active_state_machines: false
+          has_active_state_machines: active
         }
 });
 
@@ -56,7 +59,9 @@ describe('payoutStage', () => {
   it.each([
     [lightning(null), false, 'Did not start'],
     [lightning('pending'), true, 'Paying'],
-    [lightning('unknown'), true, "Can't check right now"],
+    [lightning('unknown', true), true, "Can't check right now"],
+    // Stopped without a readable outcome: nothing will move it any more.
+    [lightning('unknown', false), false, 'Needs attention'],
     [lightning('succeeded'), false, 'Sent'],
     [lightning('failed_or_refunded'), false, 'Failed, refunded'],
     [ecash(null), false, 'Did not start'],

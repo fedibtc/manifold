@@ -41,7 +41,7 @@ The daemon reads the runtime once, when its fleet opens and before any seat
 starts, so a changed `seat_runtime` takes effect at the MG's next restart,
 and a running MG never switches. The MG retains the raw policy events and
 parses them again at start, so a policy an MG retained before upgrading to
-0.1.23 already applies at the upgrade's own restart, which restarts every
+0.1.24 already applies at the upgrade's own restart, which restarts every
 MG. A fresh MG has no retained policy at its first start and runs per
 process until its next restart. Each seat's data
 directory is the same in both runtimes, so switching needs no migration.
@@ -76,9 +76,10 @@ restart; the respawn policy then restarts them all.
 
 Process-wide state is shared by the seats in a host: the feature switches
 (MG-wide policy anyway; the daemon sends each run the switches in force
-when it starts, and the host applies the ones a guardian reads only when it
-builds its endpoints, such as `iroh_legacy_timeouts`, so a seat restarted
-in a running host takes a changed value as a new `fedimintd` would), the
+when it starts, the host applies them before the seat builds its endpoints,
+as a separate `fedimintd` applies them from its environment, and each
+seat's control stream applies later changes live, so the last seat to
+receive a change switches every seat in the host), the
 Prometheus registry (each seat's metrics port
 serves the whole host's metrics until per-guardian registries exist), one
 safe-event journal under `safe-events/seats-host` (the telemetry

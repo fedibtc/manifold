@@ -22,9 +22,20 @@ pub enum PayoutNativeStatus {
 }
 
 impl PayoutJobStatus {
-    /// The operator answer. Only a single-payout answer is `with_token`; a
-    /// list, which the dashboard polls, never carries it.
-    pub(crate) fn to_wire(&self, with_token: bool) -> mg_core::payout_wire::PayoutJobStatusWire {
+    /// The answer about this one payout, with an ecash payout's token.
+    pub(crate) fn to_wire_with_token(&self) -> mg_core::payout_wire::PayoutJobStatusWire {
+        self.wire(EcashPayoutState::to_wire_with_token)
+    }
+
+    /// A list entry, which the dashboard polls: never the token.
+    pub(crate) fn to_listed_wire(&self) -> mg_core::payout_wire::PayoutJobStatusWire {
+        self.wire(EcashPayoutState::to_listed_wire)
+    }
+
+    fn wire(
+        &self,
+        ecash: fn(&EcashPayoutState) -> mg_core::payout_wire::EcashPayoutStateWire,
+    ) -> mg_core::payout_wire::PayoutJobStatusWire {
         use mg_core::payout_wire::PayoutNativeStatusWire;
         mg_core::payout_wire::PayoutJobStatusWire {
             job: self.job.to_wire(),
@@ -33,7 +44,7 @@ impl PayoutJobStatus {
                     payout: payout.as_ref().map(OutgoingOperation::to_wire),
                 },
                 PayoutNativeStatus::Ecash(state) => PayoutNativeStatusWire::Ecash {
-                    ecash: state.as_ref().map(|state| state.to_wire(with_token)),
+                    ecash: state.as_ref().map(ecash),
                 },
             },
         }

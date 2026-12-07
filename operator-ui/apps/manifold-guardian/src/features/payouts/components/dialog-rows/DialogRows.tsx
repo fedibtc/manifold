@@ -8,8 +8,12 @@ export interface DialogRow {
   caption?: string;
 }
 
+interface DialogRowsProps {
+  rows: DialogRow[];
+}
+
 /** A withdrawal dialog's label/value list: what leaves, from where, to where. */
-export const DialogRows = ({ rows }: { rows: DialogRow[] }) => (
+export const DialogRows = ({ rows }: DialogRowsProps) => (
   <dl className={styles.rows}>
     {rows.map((row) => (
       <div key={row.label} className={styles.row}>

@@ -118,6 +118,7 @@ fn reports_from_releases_with_fewer_fields_decode() {
             cpu_iterations_per_sec: None,
             cpu_single_core_iterations_per_sec: None,
             disk_max_seats: None,
+            unlock_max_seats: None,
             monthly_data_budget: None,
             mg_version: None,
         }
@@ -190,6 +191,10 @@ fn seat_counts_must_agree_with_every_stated_limit() {
         .expect("free seats within every limit")
         .report;
     assert_eq!(with_disk.disk_max_seats, Some(6));
+    let with_unlock = capacity(&format!("\"unlock_max_seats\":6,{CAPACITY}"))
+        .expect("free seats within every limit")
+        .report;
+    assert_eq!(with_unlock.unlock_max_seats, Some(6));
     for fields in [
         // More free seats than the memory limit, or than the operator limit.
         CAPACITY.replace("\"available_seats\":6", "\"available_seats\":10"),
@@ -200,6 +205,8 @@ fn seat_counts_must_agree_with_every_stated_limit() {
         ),
         // More free seats than the disk limit, the smallest stated one.
         format!("\"disk_max_seats\":5,{CAPACITY}"),
+        // More free seats than the unlock limit, the smallest stated one.
+        format!("\"unlock_max_seats\":5,{CAPACITY}"),
         // A policy limit above the policy maximum.
         CAPACITY.replace(
             "\"policy_max_seats\":12",

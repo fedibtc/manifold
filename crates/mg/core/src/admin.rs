@@ -716,7 +716,7 @@ pub fn plans_json(plans: Vec<Plan>) -> Value {
 /// string. `cpu_max_seats` is `null` while the publication sets no per-seat
 /// CPU budget, and `cpu_benchmark`, the measured CPU capacity, before the
 /// first measurement. `disk_max_seats` is `null` while the data filesystem is
-/// not measured.
+/// not measured. `unlock_max_seats` is the seats unlocked so far.
 pub(crate) fn capacity_json(snapshot: &crate::fleet::AvailabilitySnapshot) -> Value {
     let limits = &snapshot.limits;
     json!({
@@ -730,6 +730,7 @@ pub(crate) fn capacity_json(snapshot: &crate::fleet::AvailabilitySnapshot) -> Va
             "single_core_iterations_per_sec": cpu.single_core_iterations_per_sec,
         })),
         "disk_max_seats": limits.disk_max_seats,
+        "unlock_max_seats": limits.unlock_max_seats,
         "monthly_data_budget": limits.monthly_data_budget,
         "seat_monthly_data_gb": limits.policy_seat_monthly_data_gb,
         "data_max_seats": limits.data_max_seats(),

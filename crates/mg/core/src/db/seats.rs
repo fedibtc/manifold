@@ -1171,6 +1171,17 @@ impl Db {
                 actual: stage,
             });
         }
+        // The restored seats already run on this host, so seats unlock from
+        // them rather than from the empty database's start.
+        sqlx::query(
+            "UPDATE offer_state SET seat_unlock_started_at_ms = ?, seat_unlock_base_seats = ( \
+             SELECT COUNT(*) FROM seats s LEFT JOIN decommissioned_seats d USING (quote_id) \
+             LEFT JOIN seat_transfer_out t USING (quote_id) \
+             WHERE d.quote_id IS NULL AND t.quote_id IS NULL) WHERE id = 1",
+        )
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(())
     }

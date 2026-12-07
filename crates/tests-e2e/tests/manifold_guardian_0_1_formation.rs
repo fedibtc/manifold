@@ -73,7 +73,7 @@ const WALLETV2_PEGIN_BLOCKS: &str = "8";
 /// is built from: `fedimintdMetricVersion` and `fedimintSourceRev` in
 /// `flake.nix`.
 const FEDIMINTD_VERSION: &str = "0.13.1";
-const FEDIMINTD_SOURCE_REV: &str = "778617d1823875dcbcdadb4f18c31f4c986d041d";
+const FEDIMINTD_SOURCE_REV: &str = "4ecb5788841cc814782c7c96da1dd0a63f48daf7";
 const REPLAY_WALLET_DIR_ENV: &str = "MG_E2E_REPLAY_WALLET_DIR";
 const GATEWAY_CLI_BIN_ENV: &str = "FLIP_E2E_GATEWAY_CLI_BIN";
 /// fa-cli's local-E2E routes from advertised MG endpoint ids to loopback
@@ -2772,26 +2772,30 @@ impl EcashPayoutSource<'_> {
     }
 
     async fn available(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<Option<u64>> {
+        Ok(self.wallet(bin, data_dir).await?["available_ecash_msat"].as_u64())
+    }
+
+    /// The source wallet's drain status as the admin socket reports it.
+    async fn wallet(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<serde_json::Value> {
         Ok(match self {
             Self::GuardianFee { seat_id } => manifold_guardian_admin(
                 bin,
                 data_dir,
                 &["guardian-fees", "show", seat_id, "--limit", "1"],
             )
-            .await?["wallet"]["available_ecash_msat"]
-                .as_u64(),
+            .await?["wallet"]
+                .take(),
             Self::PaymentFederation { federation_id } => {
-                let listed =
+                let mut listed =
                     manifold_guardian_admin(bin, data_dir, &["payment-federations", "list"])
                         .await?;
                 listed["federations"]
-                    .as_array()
+                    .as_array_mut()
                     .context("payment-federations list returns a list")?
-                    .iter()
+                    .iter_mut()
                     .find(|federation| federation["federation_id"] == *federation_id)
                     .context("payment-federations list names the swept federation")?["wallet"]
-                    ["available_ecash_msat"]
-                    .as_u64()
+                    .take()
             }
         })
     }
@@ -2921,9 +2925,16 @@ async fn exercise_ecash_payout(
             && replay["ecash"]["token"] == recovered["ecash"]["token"],
         "replaying the ecash request must return the original spend"
     );
+    let wallet = source.wallet(manifold_guardian_bin, &mg0_dir).await?;
     anyhow::ensure!(
-        available().await? == Some(0),
-        "one ecash payout must spend the balance once"
+        wallet["available_ecash_msat"].as_u64() == Some(0),
+        "one ecash payout must spend the balance once: {wallet}"
+    );
+    // The notes are out as a token the operator can still cancel, so the
+    // wallet is not drained yet.
+    anyhow::ensure!(
+        wallet["drain_state"] != "drained",
+        "an open ecash token must keep the wallet off drained: {wallet}"
     );
     let listed =
         manifold_guardian_admin(manifold_guardian_bin, &mg0_dir, &["payout", "list"]).await?;
@@ -5857,9 +5868,10 @@ async fn sweep_capped_lnurl_concurrently(
         "two requests must fetch two invoices, got {} callbacks",
         lnurl.callback_count()
     );
-    for request_id in ["capped-concurrent-same", "capped-concurrent-other"] {
-        await_capped_sweep(manifold_guardian_bin, data_dir, request_id).await?;
-    }
+    // Nothing awaits this payout: reading its status alone must observe the
+    // native outcome and record it.
+    poll_capped_sweep(manifold_guardian_bin, data_dir, "capped-concurrent-other").await?;
+    await_capped_sweep(manifold_guardian_bin, data_dir, "capped-concurrent-same").await?;
     recipient.await_claimed(&first_operation).await?;
     recipient.await_claimed(&second_operation).await?;
 
@@ -5907,6 +5919,43 @@ async fn await_capped_sweep(
             && terminal["payout"]["recipient_amount_msat"].as_u64()
                 == Some(FORMER_PAYMENT_SWEEP_MSAT),
         "{} must sweep the former payment federation: {terminal}",
+        data_dir.display()
+    );
+    Ok(())
+}
+
+/// Like [`await_capped_sweep`], but only through `payout status`, which
+/// replays the native outcome without `AwaitPayout`.
+async fn poll_capped_sweep(
+    manifold_guardian_bin: &Path,
+    data_dir: &Path,
+    request_id: &str,
+) -> anyhow::Result<()> {
+    let status = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let status = manifold_guardian_admin(
+                manifold_guardian_bin,
+                data_dir,
+                &["payout", "status", request_id],
+            )
+            .await?;
+            // `unknown` can be a read that has not caught up yet; only these
+            // two are final.
+            if ["succeeded", "failed_or_refunded"]
+                .contains(&status["payout"]["state"].as_str().unwrap_or_default())
+            {
+                return anyhow::Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("payout status alone must reach a final state")??;
+    anyhow::ensure!(
+        status["payout"]["state"] == "succeeded"
+            && status["payout"]["recipient_amount_msat"].as_u64()
+                == Some(FORMER_PAYMENT_SWEEP_MSAT),
+        "{} must sweep the former payment federation: {status}",
         data_dir.display()
     );
     Ok(())
