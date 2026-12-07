@@ -21,7 +21,7 @@ use fedi_social_server::common::common::{
     RecoveryRequest, SerdeEncodable, VerificationDocument,
 };
 use fedi_social_server::common::config::FediSocialClientConfig;
-use fedimint_api_client::api::{DynGlobalApi, DynModuleApi};
+use fedimint_api_client::api::DynGlobalApi;
 use fedimint_connectors::ConnectorRegistry;
 use fedimint_core::PeerId;
 use fedimint_core::core::ModuleInstanceId;
@@ -32,6 +32,14 @@ use fedimint_core::secp256k1::{Keypair, SECP256K1};
 use fedimint_core::util::SafeUrl;
 
 use super::*;
+
+/// The file of calls the member's app makes, and of its answers.
+pub(super) const MEMBER_APP_CALLS_ENV: &str = "MG_E2E_MEMBER_APP_CALLS";
+pub(super) const MEMBER_APP_ANSWERS_ENV: &str = "MG_E2E_MEMBER_APP_ANSWERS";
+
+/// A phone's recording, far above the 100 kB a guardian's Iroh API accepted
+/// per request before Fedimint v0.13.1-fedi3.3.
+const VIDEO_BYTES: u32 = 1024 * 1024;
 
 /// What the member backed up and gets back.
 const SEED_PHRASE: &str = "member seed phrase recovered through linked guardians";
@@ -44,7 +52,6 @@ pub(super) async fn recover_member_through_linked_guardians(
     manifold_guardian_bin: &Path,
     temp: &Path,
     locators: &[String],
-    port_base: u16,
     callback_origin: &str,
     member: &FedimintCli<'_>,
 ) -> anyhow::Result<()> {
@@ -52,12 +59,12 @@ pub(super) async fn recover_member_through_linked_guardians(
         .run_json(&["dev", "config"], Duration::from_secs(30))
         .await?;
     let (module_id, config) = fedi_social_module(&client_config)?;
-    let api = DynGlobalApi::new(
-        ConnectorRegistry::build_from_client_defaults().bind().await,
-        guardian_apis(&client_config, port_base, locators.len())?,
-        None,
-    )
-    .with_module(module_id);
+    let app = MemberApp {
+        temp,
+        iroh_overrides: member.iroh_overrides,
+        guardians: client_config["global"]["api_endpoints"].clone(),
+        module_id,
+    };
     let pk_set = &config.federation_pk_set;
     let needed = pk_set.threshold() + 1;
     anyhow::ensure!(
@@ -68,7 +75,7 @@ pub(super) async fn recover_member_through_linked_guardians(
 
     // The member backs up their seed and their video, then starts a recovery
     // from their recovery file's key with a fresh session key.
-    let video: Vec<u8> = (0..4096_u32).map(|i| (i % 251) as u8).collect();
+    let video: Vec<u8> = (0..VIDEO_BYTES).map(|i| (i % 251) as u8).collect();
     let document = VerificationDocument::from_raw(&video);
     let member_key = Keypair::from_seckey_slice(SECP256K1, &[0x5e; 32])?;
     let personal_key = || fedimint_aead::get_encryption_key("member", "social-recovery-e2e");
@@ -90,12 +97,15 @@ pub(super) async fn recover_member_through_linked_guardians(
         verification_doc: document,
     }
     .sign(&member_key)?;
-    for peer in 0..locators.len() {
-        social_api(&api, peer, "backup", serde_json::to_value(&backup)?).await?;
-    }
-    for peer in 0..locators.len() {
-        social_api(&api, peer, "recover", serde_json::to_value(&recovery)?).await?;
-    }
+    let backup = serde_json::to_value(&backup)?;
+    let recovery = serde_json::to_value(&recovery)?;
+    app.call(
+        (0..locators.len())
+            .map(|peer| (peer, "backup", backup.clone()))
+            .chain((0..locators.len()).map(|peer| (peer, "recover", recovery.clone())))
+            .collect(),
+    )
+    .await?;
     let wire_id: SocialRecoveryId = recovery_id.0.to_string().parse()?;
 
     for (index, locator) in locators.iter().enumerate().take(needed) {
@@ -149,17 +159,16 @@ pub(super) async fn recover_member_through_linked_guardians(
 
     // Exactly the guardians whose phones approved released a share, and
     // those shares give the member back their seed.
+    let answers = app
+        .call(
+            (0..locators.len())
+                .map(|peer| Ok((peer, "decryption_share", serde_json::to_value(recovery_id)?)))
+                .collect::<anyhow::Result<_>>()?,
+        )
+        .await?;
     let mut shares = Vec::new();
-    for peer in 0..locators.len() {
-        let share: Option<EncryptedRecoveryShare> = serde_json::from_value(
-            social_api(
-                &api,
-                peer,
-                "decryption_share",
-                serde_json::to_value(recovery_id)?,
-            )
-            .await?,
-        )?;
+    for (peer, answer) in answers.into_iter().enumerate() {
+        let share: Option<EncryptedRecoveryShare> = serde_json::from_value(answer)?;
         if let Some(share) = share {
             shares.push((
                 PeerId::from(u16::try_from(peer)?),
@@ -210,54 +219,116 @@ fn fedi_social_module(
     ))
 }
 
-/// Each guardian's API, as its seat's loopback port. The federation's iroh
-/// endpoints name each guardian's API by the key the harness derives from that
-/// port (`local_iroh_overrides_for_grid`), and `fedimint-cli` has no client
-/// for `fedi-social` to call it with.
-fn guardian_apis(
-    client_config: &serde_json::Value,
-    port_base: u16,
-    guardian_count: usize,
-) -> anyhow::Result<BTreeMap<PeerId, SafeUrl>> {
-    let endpoints = client_config["global"]["api_endpoints"]
-        .as_object()
-        .with_context(|| format!("the client config lists guardians: {client_config}"))?;
-    let mut apis = BTreeMap::new();
-    for (peer, endpoint) in endpoints {
-        let url = endpoint["url"]
-            .as_str()
-            .with_context(|| format!("guardian {peer} has an API url: {endpoint}"))?;
-        let port = (0..u16::try_from(guardian_count)?)
-            .map(|guardian| port_base + guardian * MG_PORT_STRIDE + 1)
-            .find(|&port| {
-                let node_id: NodeId = SecretKey::from_bytes(&e2e_iroh_key(port, b"api")).public();
-                url.contains(&node_id.to_string())
-            })
-            .with_context(|| format!("guardian {peer}'s API {url} is one of this test's seats"))?;
-        apis.insert(
-            PeerId::from(peer.parse::<u16>()?),
-            SafeUrl::parse(&format!("ws://127.0.0.1:{port}"))?,
-        );
-    }
-    anyhow::ensure!(apis.len() == guardian_count, "every guardian has an API");
-    Ok(apis)
+/// The member's app: calls to the `fedi-social` module of each guardian over
+/// the guardian's Iroh API, as a phone makes them. `fedimint-cli` has no client
+/// for `fedi-social` to call it with, and this process cannot take the
+/// harness's Iroh address overrides, which Fedimint reads from the
+/// environment, so a child process makes the calls ([`member_app_child`]).
+struct MemberApp<'a> {
+    temp: &'a Path,
+    iroh_overrides: &'a str,
+    /// The client config's `api_endpoints`.
+    guardians: serde_json::Value,
+    module_id: ModuleInstanceId,
 }
 
-/// Call `method` of the `fedi-social` module on guardian `peer`, as the
-/// member's app does.
-async fn social_api(
-    api: &DynModuleApi,
-    peer: usize,
-    method: &str,
-    params: serde_json::Value,
-) -> anyhow::Result<serde_json::Value> {
-    api.request_raw(
-        PeerId::from(u16::try_from(peer)?),
-        method,
-        &ApiRequestErased::new(params),
+impl MemberApp<'_> {
+    /// Make each `(peer, method, params)` call in turn; returns the answers.
+    async fn call(
+        &self,
+        calls: Vec<(usize, &str, serde_json::Value)>,
+    ) -> anyhow::Result<Vec<serde_json::Value>> {
+        let request = self.temp.join("member-app-calls.json");
+        let answers = self.temp.join("member-app-answers.json");
+        std::fs::write(
+            &request,
+            serde_json::to_vec(&serde_json::json!({
+                "guardians": self.guardians,
+                "module_id": self.module_id,
+                "calls": calls
+                    .iter()
+                    .map(|(peer, method, params)| serde_json::json!({
+                        "peer": peer,
+                        "method": method,
+                        "params": params,
+                    }))
+                    .collect::<Vec<_>>(),
+            }))?,
+        )?;
+        let mut child = Command::new(env::current_exe()?);
+        child
+            .args(["--exact", "member_app_child", "--ignored", "--nocapture"])
+            .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", self.iroh_overrides)
+            .env("FM_IN_DEVIMINT", "1")
+            .env(MEMBER_APP_CALLS_ENV, &request)
+            .env(MEMBER_APP_ANSWERS_ENV, &answers)
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(120), child.output())
+            .await
+            .context("the member's app timed out")??;
+        anyhow::ensure!(
+            output.status.success(),
+            "the member's app failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&std::fs::read(&answers)?)?)
+    }
+}
+
+/// The calls the member's app makes, read from [`MEMBER_APP_CALLS_ENV`]; its
+/// answers go to [`MEMBER_APP_ANSWERS_ENV`].
+pub(super) async fn member_app_calls() -> anyhow::Result<()> {
+    let request: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        env::var_os(MEMBER_APP_CALLS_ENV).context("the parent names the calls")?,
+    )?)?;
+    let guardians = request["guardians"]
+        .as_object()
+        .context("the calls name the guardians")?
+        .iter()
+        .map(|(peer, endpoint)| {
+            Ok((
+                PeerId::from(peer.parse::<u16>()?),
+                SafeUrl::parse(
+                    endpoint["url"]
+                        .as_str()
+                        .context("a guardian has an API url")?,
+                )?,
+            ))
+        })
+        .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
+    let module_id: ModuleInstanceId = serde_json::from_value(request["module_id"].clone())?;
+    let api = DynGlobalApi::new(
+        ConnectorRegistry::build_from_client_defaults()
+            .with_env_var_overrides()
+            .bind()
+            .await,
+        guardians,
+        None,
     )
-    .await
-    .with_context(|| format!("guardian {peer} answers fedi-social {method}"))
+    .with_module(module_id);
+    let mut answers = Vec::new();
+    for call in request["calls"]
+        .as_array()
+        .context("the request lists calls")?
+    {
+        let peer = PeerId::from(u16::try_from(
+            call["peer"].as_u64().context("a call names its guardian")?,
+        )?);
+        let method = call["method"].as_str().context("a call names its method")?;
+        answers.push(
+            api.request_raw(peer, method, &ApiRequestErased::new(call["params"].clone()))
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!("guardian {peer} fedi-social {method}: {error}")
+                })?,
+        );
+    }
+    std::fs::write(
+        env::var_os(MEMBER_APP_ANSWERS_ENV).context("the parent names the answers file")?,
+        serde_json::to_vec(&answers)?,
+    )?;
+    Ok(())
 }
 
 /// Phone `n`'s Iroh endpoint, its key its own.

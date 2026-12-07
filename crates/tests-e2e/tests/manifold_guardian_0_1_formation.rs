@@ -194,6 +194,14 @@ async fn mint_v2_receive_replay_child() {
     assert_eq!(first, replayed);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "spawned by the guardian-code formation test with the harness's Iroh overrides"]
+async fn member_app_child() {
+    guardian_link_recovery::member_app_calls()
+        .await
+        .expect("the member's app calls fedi-social");
+}
+
 async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
     let manifold_guardian_bin = locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")
         .unwrap_or_else(|err| panic!("{err}"));
@@ -459,7 +467,6 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
         &manifold_guardian_bin,
         &temp,
         &locators,
-        port_base,
         callbacks.origin(),
         &fedimint_cli,
     )
