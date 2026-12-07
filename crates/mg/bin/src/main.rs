@@ -710,6 +710,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     fleet.bind_iroh_endpoint_id(router.endpoint().id().to_string());
     let guardian_link_notifier =
         mg_core::guardian_link::spawn_notifier(fleet.clone(), nostr.subscribe_features());
+    // Ends at shutdown: `Fleet::shutdown` refuses later switches.
+    let _seat_runtime_switcher =
+        mg_core::seat_runtime::spawn_switcher(fleet.clone(), nostr.subscribe_features());
 
     let mut seat_readiness =
         seat_readiness::SeatReadiness::new(router.endpoint().clone(), &process, local_e2e)?

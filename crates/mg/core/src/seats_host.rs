@@ -392,6 +392,13 @@ impl SeatsHost {
         }
     }
 
+    /// End the host process once its seats are stopped, so that a seat
+    /// runtime switch can open the shared store it held. A seat started
+    /// later starts a new host.
+    pub(crate) async fn stop(&self) {
+        self.kill().await;
+    }
+
     /// End the host process and every seat in it, and reap it.
     async fn kill(&self) {
         let mut running = self.running.lock().await;

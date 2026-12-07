@@ -3,18 +3,19 @@
 
 use super::*;
 
-/// Formation, two restarts, and a policy poll in between.
+/// Formation, two live switches, one restart.
 const SHARED_STORE_TIMEOUT: Duration = Duration::from_secs(600);
-/// Long enough for every MG to poll the policy at least twice at its local
-/// E2E interval of 15 seconds.
-const POLICY_PROPAGATION: Duration = Duration::from_secs(45);
+/// Long enough for every MG to poll the policy and switch: the local E2E
+/// poll interval is 15 seconds.
+const SWITCH_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Seven MGs form with a process per seat. Restarted under
-/// `single_process_shared_db`, each moves its formed seat's database into its
-/// shared store, runs it in a seats host, and its guardian keeps up with
-/// consensus. Restarted under `per_process`, each moves the seat back to its
-/// own RocksDB, runs it as a separate `fedimintd` again, and deletes the
-/// shared store.
+/// Seven MGs form with a process per seat. Once the policy names
+/// `single_process_shared_db`, each switches without restarting: it moves its
+/// formed seat's database into its shared store, runs it in a seats host,
+/// and its guardian keeps up with consensus. Restarted, each keeps the seat
+/// there. Once the policy names `per_process`, each switches back: it moves
+/// the seat to its own RocksDB, runs it as a separate `fedimintd` again, and
+/// deletes the shared store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manifold_guardian_0_1_moves_seats_into_the_shared_store_and_back_under_defe() {
     if env::var_os(OPT_IN_ENV).is_none() || !cfg!(target_os = "linux") {
@@ -52,14 +53,7 @@ async fn run_shared_store_round_trip() -> anyhow::Result<()> {
     let setup_payment_keys =
         NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
     let setup_payment_publisher = setup_payment_keys.public_key().to_string();
-    // A fresh MG has no retained policy when its fleet opens, so it forms
-    // with a process per seat whatever this says.
-    publish_seat_runtime(
-        &nostr_relay.url,
-        &setup_payment_keys,
-        "single_process_shared_db",
-    )
-    .await?;
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "per_process").await?;
 
     let temp = mg_e2e_temp_dir()?;
     eprintln!("shared seat store E2E data dir: {}", temp.display());
@@ -116,7 +110,24 @@ async fn run_shared_store_round_trip() -> anyhow::Result<()> {
         assert_seat_store(&temp.join(format!("mg-{index}")), SeatStoreLayout::PerSeat)?;
     }
 
-    // Into the shared store.
+    // Into the shared store, live.
+    publish_seat_runtime(
+        &nostr_relay.url,
+        &setup_payment_keys,
+        "single_process_shared_db",
+    )
+    .await?;
+    for daemon in &daemons {
+        let pid = daemon.id().context("Manifold Guardian is running")?;
+        wait_for_direct_child(pid, "mg-seats-host", SWITCH_TIMEOUT).await?;
+        wait_for_no_direct_child(pid, "fedimintd", SWITCH_TIMEOUT).await?;
+    }
+    wait_for_every_guardian_in_session(&fedimint_cli, GUARDIAN_COUNT).await?;
+    for index in 0..GUARDIAN_COUNT {
+        assert_seat_store(&temp.join(format!("mg-{index}")), SeatStoreLayout::Shared)?;
+    }
+
+    // Restarted, each MG starts its seat from the shared store.
     shutdown_daemons(daemons).await?;
     let daemons = restart_daemons(
         &manifold_guardian_bin,
@@ -130,7 +141,7 @@ async fn run_shared_store_round_trip() -> anyhow::Result<()> {
     .await?;
     for daemon in &daemons {
         let pid = daemon.id().context("Manifold Guardian is running")?;
-        wait_for_direct_child(pid, "mg-seats-host").await?;
+        wait_for_direct_child(pid, "mg-seats-host", Duration::from_secs(60)).await?;
         anyhow::ensure!(
             find_direct_child_named(pid, "fedimintd").is_err(),
             "MG {pid} runs a separate fedimintd under single_process_shared_db"
@@ -141,27 +152,12 @@ async fn run_shared_store_round_trip() -> anyhow::Result<()> {
         assert_seat_store(&temp.join(format!("mg-{index}")), SeatStoreLayout::Shared)?;
     }
 
-    // And back out of it.
+    // And back out of it, live.
     publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "per_process").await?;
-    tokio::time::sleep(POLICY_PROPAGATION).await;
-    shutdown_daemons(daemons).await?;
-    let daemons = restart_daemons(
-        &manifold_guardian_bin,
-        &temp,
-        bitcoind,
-        port_base,
-        &iroh_overrides,
-        nostr,
-        GUARDIAN_COUNT,
-    )
-    .await?;
     for daemon in &daemons {
         let pid = daemon.id().context("Manifold Guardian is running")?;
-        wait_for_direct_child(pid, "fedimintd").await?;
-        anyhow::ensure!(
-            find_direct_child_named(pid, "mg-seats-host").is_err(),
-            "MG {pid} runs a seats host under per_process"
-        );
+        wait_for_direct_child(pid, "fedimintd", SWITCH_TIMEOUT).await?;
+        wait_for_no_direct_child(pid, "mg-seats-host", SWITCH_TIMEOUT).await?;
     }
     wait_for_every_guardian_in_session(&fedimint_cli, GUARDIAN_COUNT).await?;
     for index in 0..GUARDIAN_COUNT {
@@ -179,15 +175,17 @@ async fn run_shared_store_round_trip() -> anyhow::Result<()> {
 const STUCK_MGS: usize = GUARDIAN_COUNT;
 /// Two federations, so the MG with the stuck seat has a healthy sibling.
 const STUCK_SEATS_PER_MG: u32 = 2;
-/// Two formations, then three restarts for each of the two runtimes.
+/// Two formations, then for each of the two runtimes two live switches
+/// and two restarts.
 const STUCK_TIMEOUT: Duration = Duration::from_secs(1500);
 
 /// A seat whose move back out of the shared store fails, under both
 /// runtimes that move seats back. Seven MGs host two federations, and on
 /// the first MG one seat's data directory is read-only:
-/// - The move fails after its marker and the seat is put back: it serves
-///   from the shared store in a seats host, while its sibling on the same
-///   MG and every other MG's seats run from their own databases.
+/// - On a live switch, the move fails after its marker and the seat is
+///   put back: it serves from the shared store in a seats host, while its
+///   sibling on the same MG and every other MG's seats run from their own
+///   databases.
 /// - With its marker left mid-move and its directory read-only too, it
 ///   cannot even be put back: it does not start, and its federation runs
 ///   on the other six guardians while the sibling's runs on all seven.
@@ -315,30 +313,29 @@ async fn run_stuck_seat() -> anyhow::Result<()> {
         .map_err(|seats| anyhow::anyhow!("expected two formed seats on mg-0: {seats:?}"))?;
 
     for runtime in ["per_process", "single_process"] {
-        publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, runtime).await?;
-        tokio::time::sleep(POLICY_PROPAGATION).await;
-
         // The move back fails after its marker; the seat is put back.
         set_mode(&stuck.join("data"), 0o555)?;
-        daemons = mgs.restart(daemons).await?;
+        publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, runtime).await?;
+        wait_for_switch(|| assert_seat_layout(&sibling, SeatStoreLayout::PerSeat)).await?;
         let pid = daemons[0].id().context("mg-0 is running")?;
-        wait_for_direct_child(pid, "mg-seats-host").await?;
+        wait_for_direct_child(pid, "mg-seats-host", SWITCH_TIMEOUT).await?;
+        wait_for_no_direct_child(pid, "fedimintd", SWITCH_TIMEOUT).await?;
         wait_for_federations(&clients, false).await?;
         assert_seat_layout(&stuck, SeatStoreLayout::Shared)?;
-        assert_seat_layout(&sibling, SeatStoreLayout::PerSeat)?;
         anyhow::ensure!(
             first.join("seats/shared/database").is_dir(),
             "{runtime}: the stuck seat's shared store is gone"
         );
         for (index, daemon) in daemons.iter().enumerate().skip(1) {
+            let data_root = temp.join(format!("mg-{index}"));
+            wait_for_switch(|| assert_seat_store(&data_root, SeatStoreLayout::PerSeat)).await?;
             let pid = daemon.id().context("MG is running")?;
-            let child = if runtime == "per_process" {
-                "fedimintd"
+            if runtime == "per_process" {
+                wait_for_direct_child(pid, "fedimintd", SWITCH_TIMEOUT).await?;
+                wait_for_no_direct_child(pid, "mg-seats-host", SWITCH_TIMEOUT).await?;
             } else {
-                "mg-seats-host"
-            };
-            wait_for_direct_child(pid, child).await?;
-            assert_seat_store(&temp.join(format!("mg-{index}")), SeatStoreLayout::PerSeat)?;
+                wait_for_direct_child(pid, "mg-seats-host", SWITCH_TIMEOUT).await?;
+            }
         }
 
         // A move that cannot be put back either: as if a start crashed
@@ -383,15 +380,17 @@ async fn run_stuck_seat() -> anyhow::Result<()> {
             assert_seat_store(&temp.join(format!("mg-{index}")), SeatStoreLayout::PerSeat)?;
         }
 
-        // Back into the shared store for the next runtime.
+        // Back into the shared store for the next runtime, live.
         publish_seat_runtime(
             &nostr_relay.url,
             &setup_payment_keys,
             "single_process_shared_db",
         )
         .await?;
-        tokio::time::sleep(POLICY_PROPAGATION).await;
-        daemons = mgs.restart(daemons).await?;
+        for index in 0..STUCK_MGS {
+            let data_root = temp.join(format!("mg-{index}"));
+            wait_for_switch(|| assert_seat_store(&data_root, SeatStoreLayout::Shared)).await?;
+        }
         wait_for_federations(&clients, false).await?;
     }
 
@@ -508,38 +507,24 @@ async fn wait_for_log(log: &Path, start: u64, needle: &str) -> anyhow::Result<()
     .map_err(|_| anyhow::anyhow!("{} never logged {needle:?}", log.display()))
 }
 
+/// Wait until `check` passes, as it does once an MG has switched.
+async fn wait_for_switch(check: impl Fn() -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + SWITCH_TIMEOUT;
+    loop {
+        match check() {
+            Ok(()) => return Ok(()),
+            Err(err) if tokio::time::Instant::now() >= deadline => {
+                return Err(err.context("the MG did not switch"));
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+}
+
 fn set_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .with_context(|| format!("chmod {mode:o} {}", path.display()))
-}
-
-/// Publish the feature policy naming `seat_runtime`, replacing the last one.
-async fn publish_seat_runtime(
-    relay_url: &str,
-    keys: &NostrKeys,
-    seat_runtime: &str,
-) -> anyhow::Result<()> {
-    NostrRelayClient::connect(relay_url, keys.clone(), Duration::from_secs(10))
-        .await
-        .map_err(|err| anyhow::anyhow!("connect setup-payment publisher to relay: {err}"))?
-        .publish_event(
-            EventBuilder::new(
-                Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
-                serde_json::json!({
-                    "version": 1,
-                    "fman_version": "0.1.0",
-                    "federations": [],
-                    "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
-                    "seat_runtime": seat_runtime,
-                })
-                .to_string(),
-            )
-            .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
-        )
-        .await
-        .map_err(|err| anyhow::anyhow!("publish setup-payment feature policy: {err}"))?;
-    Ok(())
 }
 
 async fn restart_daemons(
@@ -570,8 +555,8 @@ async fn restart_daemons(
     Ok(daemons)
 }
 
-async fn wait_for_direct_child(parent: u32, name: &str) -> anyhow::Result<u32> {
-    tokio::time::timeout(Duration::from_secs(60), async {
+async fn wait_for_direct_child(parent: u32, name: &str, timeout: Duration) -> anyhow::Result<u32> {
+    tokio::time::timeout(timeout, async {
         loop {
             if let Ok(child) = find_direct_child_named(parent, name) {
                 return child;
@@ -581,6 +566,20 @@ async fn wait_for_direct_child(parent: u32, name: &str) -> anyhow::Result<u32> {
     })
     .await
     .map_err(|_| anyhow::anyhow!("MG {parent} started no {name}"))
+}
+
+async fn wait_for_no_direct_child(
+    parent: u32,
+    name: &str,
+    timeout: Duration,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(timeout, async {
+        while find_direct_child_named(parent, name).is_ok() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("MG {parent} still runs a {name}"))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

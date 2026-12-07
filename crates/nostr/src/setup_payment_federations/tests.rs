@@ -52,6 +52,7 @@ fn content(invites: &[&str]) -> String {
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
+            rollout: None,
         },
     })
     .expect("test content serializes")

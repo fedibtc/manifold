@@ -12,7 +12,7 @@ use std::str::FromStr;
 
 use fedimint_core::invite_code::InviteCode as FedimintInviteCode;
 
-use crate::{FederationId, InviteCode, ProtocolV1, Url};
+use crate::{FederationId, InviteCode, ProtocolV1, Rollouts, Url};
 
 /// Maximum UTF-8 size of one public Fedimint invite.
 pub const SETUP_PAYMENT_FEDERATION_INVITE_MAX_BYTES: usize = 16 * 1024;
@@ -612,6 +612,12 @@ pub struct FeaturePolicy {
     /// otherwise runs as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_min_mg_version: Option<MgVersion>,
+
+    /// Staged rollouts of MG features, by feature name
+    /// (`specs/SPEC-setup-payment-federations.md#staged-rollouts`). Optional
+    /// on the wire: absent schedules no feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout: Option<Rollouts>,
 }
 
 /// Semantically admitted common payment-federation set.
@@ -652,6 +658,7 @@ pub struct AdmittedFeaturePolicy {
     ecash_payouts_disabled: bool,
     min_mg_version: Option<MgVersion>,
     recommended_min_mg_version: Option<MgVersion>,
+    rollout: Rollouts,
 }
 
 impl AdmittedSetupPaymentFederations {
@@ -923,6 +930,7 @@ impl FeaturePolicy {
             ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
             min_mg_version: content.min_mg_version,
             recommended_min_mg_version: content.recommended_min_mg_version,
+            rollout: content.rollout.unwrap_or_default(),
         })
     }
 }
@@ -1058,9 +1066,18 @@ impl AdmittedFeaturePolicy {
 
     /// Return how seats run; [`SeatRuntime::PerProcess`] when the event
     /// omits the setting or names a runtime this release does not know.
+    /// Under a `seat_runtime` rollout schedule, only the MGs the schedule
+    /// selects run it ([`Self::rollout`]).
     #[must_use]
     pub fn seat_runtime(&self) -> SeatRuntime {
         self.seat_runtime
+    }
+
+    /// Return the staged rollouts of MG features; empty when the event
+    /// schedules none.
+    #[must_use]
+    pub fn rollout(&self) -> &Rollouts {
+        &self.rollout
     }
 
     /// Whether MGs refuse to start new ecash payouts; `false` when the event

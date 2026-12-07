@@ -81,18 +81,43 @@ running seats at its next policy poll, without restarting them.
 when omitted) runs each seat's fedimintd as its own process, and
 `"single_process"` runs every seat in one seats-host process, and
 `"single_process_shared_db"` also keeps every seat's database in one shared
-RocksDB. An MG applies a change when it next starts, moving each seat's
-database between its own RocksDB and the shared one as needed. An MG release
+RocksDB. An MG applies a change at its next policy poll, without a restart:
+it stops its seats' guardians, moves each seat's database between its own
+RocksDB and the shared one as needed, and starts them again. An MG release
 that does not know the value runs its seats per process; one before
 `"single_process_shared_db"` cannot start a seat whose database it moved, so
-set another value and restart before downgrading. One restart can leave a seat
-in the shared store, when its move back fails (for example on a full disk); the
-MG then runs it from there and tries again at its next start. If putting it
-back fails too, for example because its directory cannot be written, that seat
-does not start until a later start moves it. Downgrade an MG
-only once `<data dir>/seats/shared` no longer exists: the MG deletes it, and
-logs `Deleted the shared seat store: no seat uses it`, when every seat is back
-on its own database.
+set another value and let the MGs switch before downgrading. A switch can
+leave a seat in the shared store, when its move back fails (for example on a
+full disk); the MG then runs it from there and tries again at its next start.
+If putting it back fails too, for example because its directory cannot be
+written, that seat does not start until a later start moves it.
+Downgrade an MG only once `<data dir>/seats/shared` no longer exists: the MG
+deletes it, and logs `Deleted the shared seat store: no seat uses it`, when
+every seat is back on its own database.
+
+To run the seat runtime on a share of MGs, give it a schedule under
+`"rollout"`, for example
+`"rollout": {"seat_runtime": [[1795000000, 0], [1795086400, 10]]}`: each point
+is a Unix time in seconds and the percentage of MGs (0 to 100) that run the
+published `"seat_runtime"` then; the others run per process. Between points
+the percentage moves linearly, before the first point it is the first
+point's and after the last point the last point's. Each MG selects itself
+with a private random draw, so a higher percentage adds MGs and a lower one
+removes them; a publication cannot pick MGs. Without a schedule, every MG
+runs the published runtime.
+
+Every change of a schedule must start from the percentage the previous
+publication gives the feature at the new event's timestamp, which the tool
+checks to within one point. A new schedule starts at 0, except
+`seat_runtime`'s, which starts at 100 when the previous publication named a
+runtime other than `"per_process"`. Naming such a runtime without a schedule
+is a jump to 100. To pause, publish one point at the current percentage; to
+speed up, slow down or roll back, start a new ramp from it, for example
+`[[now, 40], [now + 1800, 0]]` to bring it back to no MG over half an hour.
+MGs that lose their relays keep following the last schedule they hold, so
+publish ramps of at most about a day and extend them with later
+publications. `--allow-rollout-jump` acknowledges a larger step, which
+switches that share of MGs at once.
 
 To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
 in the policy file; set `false` or omit the field to allow them again. A running
