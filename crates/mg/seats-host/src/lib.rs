@@ -288,11 +288,21 @@ impl Host {
         let code_version_str = self.code_version_str.clone();
         let code_version_hash = self.code_version_hash.clone();
         async move {
-            // Each seat serves its own metrics port. The registry is the
-            // process's, shared by every seat.
-            fedimint_metrics::spawn_api_server(launch.bind_metrics, task_group.clone())
-                .await
-                .context("starting the seat's metrics server")?;
+            // Each seat's guardian keeps its metrics in its own registry, so
+            // one seat's port does not report the other seats' guardians.
+            // The port also serves the process registry, for what the seats
+            // share: bitcoind RPC and client connections.
+            let metrics = fedimint_server::MetricsScope::new_guardian();
+            fedimint_metrics::spawn_api_server(
+                launch.bind_metrics,
+                vec![
+                    metrics.registry().clone(),
+                    fedimint_metrics::REGISTRY.clone(),
+                ],
+                task_group.clone(),
+            )
+            .await
+            .context("starting the seat's metrics server")?;
             let auth = ApiAuth::new(launch.api_auth.clone());
             let database = launch.database;
             let checkpoint_retention = match database {
@@ -322,6 +332,7 @@ impl Host {
                 None,
                 vec![],
                 Some(IrohNextApiSettings::new(None)),
+                metrics,
             )
             .await
         }

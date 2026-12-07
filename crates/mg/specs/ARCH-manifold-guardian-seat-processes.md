@@ -83,13 +83,18 @@ A seat's panic inside its task group ends only that seat. An abort, an OOM
 kill or a host-wide fault ends every seat on the host at once, like a daemon
 restart; the respawn policy then restarts them all.
 
+Each seat's guardian keeps its server, Iroh endpoint and module metrics in
+a Prometheus registry of its own, and the seat's metrics port serves that
+registry together with the host's process registry. The process registry
+holds what the seats share, the bitcoind RPC and API-client metrics, so
+every seat's port reports the host's totals for those.
+
 Process-wide state is shared by the seats in a host: the feature switches
 (MG-wide policy anyway; the daemon sends each run the switches in force
 when it starts, and the host applies the ones a guardian reads only when it
 builds its endpoints, such as `iroh_legacy_timeouts`, so a seat restarted
 in a running host takes a changed value as a new `fedimintd` would), the
-Prometheus registry (each seat's metrics port
-serves the whole host's metrics until per-guardian registries exist), one
+process Prometheus registry, one
 safe-event journal under `safe-events/seats-host` (the telemetry
 collector lists it through `list_safe_event_journals_v2`,
 [SPEC-guardian-telemetry-proxy](SPEC-guardian-telemetry-proxy.md)), and one

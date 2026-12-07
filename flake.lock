@@ -897,16 +897,16 @@
         "wild": "wild_2"
       },
       "locked": {
-        "lastModified": 1796641622,
-        "narHash": "sha256-ajO/eGWu299sVG9Iit9yHQsI0yk72by2v1YzPNv5+2U=",
+        "lastModified": 1796647614,
+        "narHash": "sha256-W8X2HL9Z9UELWM0QpfkrUpB1EXPPl4tC+6/Kt9qtzlk=",
         "owner": "fedibtc",
         "repo": "fedimint",
-        "rev": "4ecb5788841cc814782c7c96da1dd0a63f48daf7",
+        "rev": "5f82b2210a5f07529de6babf50db38a8a076364e",
         "type": "github"
       },
       "original": {
         "owner": "fedibtc",
-        "ref": "roboman/fedimintd-guardian-library-fedi3.2",
+        "ref": "roboman/fedimintd-guardian-library-metrics-fedi3.2",
         "repo": "fedimint",
         "type": "github"
       }
