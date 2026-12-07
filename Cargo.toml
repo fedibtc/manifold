@@ -198,6 +198,7 @@ peerbadge-schemas = { path = ".nix-deps/peerbadge-sdk/crates/schemas" }
 # depends on `fedimint-gateway-client` without its default `tor` feature, and
 # every other Fedimint crate has an empty/absent default set, so disabling
 # defaults uniformly matches the pre-centralization behavior of all consumers.
+fedimint-aead = { version = "0.13.1", default-features = false }
 fedimint-api-client = { version = ">=0.11.2, <0.14", default-features = false }
 fedimint-bip39 = { version = "0.13.1", default-features = false }
 fedimint-bitcoind = { version = "0.13.1", default-features = false }

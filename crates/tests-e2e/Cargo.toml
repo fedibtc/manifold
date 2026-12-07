@@ -29,9 +29,14 @@ fedi-decentralized-peer-badge-verifier = { path = "../peer-badge-verifier", feat
 ] }
 fedi-decentralized-service-manifold-guardian = { path = "../service-manifold-guardian" }
 fedi-iroh-rpc = { path = "../fedi-iroh-rpc" }
+fedi-social-server.workspace = true
+fedimint-aead.workspace = true
+fedimint-api-client.workspace = true
+fedimint-connectors.workspace = true
 fedimint-core.workspace = true
 fedimint-derive-secret.workspace = true
 fedimint-mintv2-client.workspace = true
+fedimint-threshold-crypto = "0.2.1"
 futures-util = { version = "0.3", features = ["sink"] }
 hex = "0.4"
 hyper = { version = "1", features = ["http1", "server"] }

@@ -49,6 +49,8 @@ mod code_based_formation;
 mod code_based_replacement;
 #[path = "manifold_guardian_0_1_formation/fedimintd_mixed_release.rs"]
 mod fedimintd_mixed_release;
+#[path = "manifold_guardian_0_1_formation/guardian_link_recovery.rs"]
+mod guardian_link_recovery;
 #[path = "manifold_guardian_0_1_formation/guardian_transfer.rs"]
 mod guardian_transfer;
 #[path = "manifold_guardian_0_1_formation/restart_dkg.rs"]
@@ -400,6 +402,8 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
     .await
     .map_err(|err| anyhow::anyhow!("publish setup-payment policy: {err}"))?;
 
+    // The push gateway the operators' linked phones register their hooks with.
+    let callbacks = CallbackServer::start().await?;
     let port_base = reserve_mg_port_grid(CODE_GUARDIAN_COUNT)?;
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, CODE_GUARDIAN_COUNT);
     let (daemons, locators) = start_daemons(
@@ -415,7 +419,7 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
             holder_relay_url: None,
             setup_payment_publisher: &setup_payment_publisher,
         }),
-        None,
+        Some(callbacks.origin()),
     )
     .await;
 
@@ -448,6 +452,18 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
         .await
         .context("fedimint-cli joins the federation formed from guardian codes")?;
     wait_for_seat_bindings_consensus(&fedimint_cli, CODE_GUARDIAN_COUNT).await?;
+
+    // A member recovers through the guardians' linked phones, with no seat's
+    // API password leaving its MG.
+    guardian_link_recovery::recover_member_through_linked_guardians(
+        &manifold_guardian_bin,
+        &temp,
+        &locators,
+        port_base,
+        callbacks.origin(),
+        &fedimint_cli,
+    )
+    .await?;
 
     // Every MG registers with the unbadged collector and none with the badged
     // one. Registration needs the policy, which an MG reads from the relay
