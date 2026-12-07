@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::{self, IsTerminal as _, Read as _, Write as _};
@@ -14,7 +15,8 @@ use std::time::Duration;
 use anyhow::{Context as _, ensure};
 use clap::{Parser, Subcommand};
 use fedi_decentralized_domain::{
-    SETUP_PAYMENT_FEDERATIONS_MAX_CONTENT_BYTES, SetupPaymentFederationsContent,
+    RolloutFeature, Rollouts, SEAT_RUNTIME_ROLLOUT, SETUP_PAYMENT_FEDERATIONS_MAX_CONTENT_BYTES,
+    SeatRuntime, SetupPaymentFederationsContent,
 };
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_nostr::setup_payment_federations::{
@@ -77,6 +79,11 @@ enum Command {
         /// Explicitly acknowledge publishing a stop-set with no federations.
         #[arg(long)]
         allow_empty_stop_set: bool,
+
+        /// Explicitly acknowledge a rollout that moves a feature's percentage
+        /// by more than one point at the new event's timestamp.
+        #[arg(long)]
+        allow_rollout_jump: bool,
 
         /// Read the publisher secret from this file instead of piped standard input.
         #[arg(long)]
@@ -184,6 +191,7 @@ async fn main() -> anyhow::Result<()> {
             first_publication: _,
             previous_receipt,
             allow_empty_stop_set,
+            allow_rollout_jump,
             secret_key_file,
         } => {
             ensure!(
@@ -198,6 +206,9 @@ async fn main() -> anyhow::Result<()> {
             preflight_relays(&relays, expected_publisher, &basis).await?;
 
             let created_at = basis.next_timestamp(Timestamp::now())?;
+            if !allow_rollout_jump {
+                validate_rollout_continuity(&content, &basis, created_at)?;
+            }
             let secret = read_secret_key(secret_key_file.as_deref())?;
             let event = sign_event(&content, expected_publisher, secret, created_at)?;
             admit_setup_payment_federations_event(
@@ -244,6 +255,78 @@ fn validate_content_for_publication(
     );
     setup_payment_federations_event_builder(content)
         .context("validate complete setup-payment federation policy")?;
+    Ok(())
+}
+
+/// Largest change, in percentage points, a publication may make to a
+/// feature's rollout percentage at its own timestamp without
+/// `--allow-rollout-jump`. MGs evaluate schedules every 30 seconds, so a
+/// larger change would flip that share of MGs at once rather than along a
+/// ramp.
+const ROLLOUT_MAX_JUMP_PERCENT: f64 = 1.0;
+
+/// The share of MGs that run `feature` at `at` under a policy with these
+/// rollouts and runtime. A feature without a schedule runs on none, except
+/// `seat_runtime`, which every MG runs unless a schedule limits it, and
+/// which a per-process runtime runs on none.
+fn rollout_percent(
+    rollouts: &Rollouts,
+    seat_runtime: SeatRuntime,
+    feature: &RolloutFeature,
+    at: u64,
+) -> f64 {
+    let schedule = rollouts
+        .get(feature)
+        .map(|schedule| schedule.percent_at(at));
+    if feature.as_str() == SEAT_RUNTIME_ROLLOUT {
+        if seat_runtime == SeatRuntime::PerProcess {
+            return 0.0;
+        }
+        return schedule.unwrap_or(100.0);
+    }
+    schedule.unwrap_or(0.0)
+}
+
+/// Require every feature's rollout percentage at `created_at` to match the
+/// previous publication's within [`ROLLOUT_MAX_JUMP_PERCENT`].
+fn validate_rollout_continuity(
+    content: &SetupPaymentFederationsContent,
+    basis: &PublicationBasis,
+    created_at: Timestamp,
+) -> anyhow::Result<()> {
+    let next = content.legacy_features.rollout.clone().unwrap_or_default();
+    let next_runtime = content.legacy_features.seat_runtime.unwrap_or_default();
+    let empty = Rollouts::default();
+    let (previous, previous_runtime) =
+        basis
+            .current()
+            .map_or((&empty, SeatRuntime::PerProcess), |current| {
+                let features = current.set().features();
+                (features.rollout(), features.seat_runtime())
+            });
+    let at = created_at.as_secs();
+    let seat_runtime = RolloutFeature::new(SEAT_RUNTIME_ROLLOUT).expect("a valid feature name");
+    let features: BTreeSet<_> = previous
+        .iter()
+        .chain(next.iter())
+        .map(|(feature, _)| feature.clone())
+        .chain([seat_runtime])
+        .collect();
+    let jumps: Vec<String> = features
+        .into_iter()
+        .filter_map(|feature| {
+            let before = rollout_percent(previous, previous_runtime, &feature, at);
+            let after = rollout_percent(&next, next_runtime, &feature, at);
+            ((after - before).abs() > ROLLOUT_MAX_JUMP_PERCENT)
+                .then(|| format!("{feature} from {before:.2}% to {after:.2}%"))
+        })
+        .collect();
+    ensure!(
+        jumps.is_empty(),
+        "rollout moves {} at {at}; start each schedule from the percentage the previous \
+         publication gives it then, or pass --allow-rollout-jump to acknowledge",
+        jumps.join(", ")
+    );
     Ok(())
 }
 

@@ -160,6 +160,7 @@ impl JournalSession for HotTwoSession {
         let counter = match &stream.journal {
             SafeEventJournal::Mg => &self.mg_fetches,
             SafeEventJournal::Seat { .. } => &self.seat_fetches,
+            SafeEventJournal::SeatsHost => unreachable!("this source never lists it"),
         };
         counter.fetch_add(1, Ordering::SeqCst);
         if let Some(expired) = &self.budget_expired {

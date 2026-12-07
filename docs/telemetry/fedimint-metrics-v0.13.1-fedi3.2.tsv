@@ -12,14 +12,14 @@
 # are intentionally excluded: they do not link into the MG runtime image. Any unaccounted same-source
 # Cargo.lock edge fails the check rather than silently evading this boundary.
 release_tag	0.13.1-fedi3.2
-producer	fedimint	fedibtc/fedimint	v0.13.1-fedi3.2	e025b194424451cb07c7ccfeeb23b3b39d453ada
+producer	fedimint	fedibtc/fedimint	roboman/fedimintd-guardian-library-metrics-fedi3.2	5f82b2210a5f07529de6babf50db38a8a076364e
 producer	stability_pool	fedibtc/stability-pool	212c29d7e09f1fd7eee44e0132ca2092d41efa8d	212c29d7e09f1fd7eee44e0132ca2092d41efa8d
 package	stability_pool	fedi-stability-pool-common	crates/common
 package	stability_pool	fedi-stability-pool-server	crates/server
 producer	fedi_social	fedixyz/fedi	59e406974ccf7d0cd1d719a78e6cc46fd51870e6	59e406974ccf7d0cd1d719a78e6cc46fd51870e6
 package	fedi_social	fedi-social-common	crates/modules/fedi-social/common
 package	fedi_social	fedi-social-server	crates/modules/fedi-social/server
-revision	e025b194424451cb07c7ccfeeb23b3b39d453ada
+revision	5f82b2210a5f07529de6babf50db38a8a076364e
 metric_version	0.13.1
 metric	admit	app_start_ts	fedimint
 metric	admit	backup_counts	fedimint

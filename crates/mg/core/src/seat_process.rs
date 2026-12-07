@@ -46,7 +46,6 @@ use std::os::unix::process::CommandExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
 use std::process::Stdio;
-#[cfg(test)]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,11 +64,11 @@ use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 use tracing::instrument::WithSubscriber;
 
-#[cfg(not(test))]
-use crate::bundled_fedimintd;
 use crate::facts::{SeatNo, SeatPorts};
 use crate::fedimintd_features::{FM_FEATURES_ENV, Features};
 use crate::identity::SeatKeys;
+use crate::seat_store::{SeatStorage, SeatStore};
+use crate::seats_host::{HostedSeat, SeatDatabase, SeatLaunch, SeatsHost};
 
 #[cfg(target_os = "linux")]
 mod die_with_parent;
@@ -168,6 +167,12 @@ pub enum SeatProcessError {
         source: std::io::Error,
     },
 
+    #[error("seat {} store: {source}", seat_no.0)]
+    SeatStore {
+        seat_no: SeatNo,
+        source: crate::seat_store::SeatStoreError,
+    },
+
     #[error("locate own binary to spawn the bundled fedimintd: {source}")]
     LocateSelf { source: std::io::Error },
 
@@ -196,6 +201,8 @@ pub enum SeatProcessError {
 #[derive(Clone)]
 pub enum SeatProcessSpawner {
     Bundled,
+    /// Every seat runs in the one seats host ([`crate::seats_host`]).
+    Hosted(Arc<SeatsHost>),
     #[cfg(test)]
     Fake(Arc<fake::FakeSeatProcessSpawner>),
 }
@@ -213,6 +220,11 @@ impl SeatProcessSpawner {
         match self {
             Self::Bundled => {
                 SeatProcess::start(config, seat_id, seat_no, ports, api_auth, features).await
+            }
+            // The host reads the switches it starts the seat with itself
+            // ([`SeatsHost::start`]).
+            Self::Hosted(host) => {
+                SeatProcess::start_hosted(host, config, seat_id, seat_no, ports, api_auth).await
             }
             #[cfg(test)]
             Self::Fake(fake) => fake.start(config, seat_id, seat_no, ports, features).await,
@@ -242,6 +254,7 @@ pub struct SeatProcess {
 
 enum SeatChild {
     Real(Child),
+    Hosted(HostedSeat),
     #[cfg(test)]
     Fake(fake::FakeSeatChild),
 }
@@ -264,6 +277,55 @@ impl SeatProcess {
             stdout_pump: Some(stdout_pump),
             stderr_pump: Some(stderr_pump),
             control,
+        })
+    }
+
+    /// Run the seat in the seats host instead of its own process.
+    async fn start_hosted(
+        host: &Arc<SeatsHost>,
+        config: &SeatProcessConfig,
+        seat_id: SeatId,
+        seat_no: SeatNo,
+        ports: SeatPorts,
+        api_auth: &str,
+    ) -> Result<Self, SeatProcessError> {
+        let directory = seat_dir(config, seat_no);
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .map_err(|source| SeatProcessError::CreateSeatDir {
+                path: directory,
+                source,
+            })?;
+        let storage = SeatStorage::new(config, seat_no);
+        let database = match storage
+            .store_for_launch(host.seat_store())
+            .await
+            .map_err(|source| SeatProcessError::SeatStore { seat_no, source })?
+        {
+            SeatStore::PerSeat => SeatDatabase::PerSeat,
+            SeatStore::Shared => SeatDatabase::Shared(storage),
+        };
+        let iroh_bind_ip = iroh_bind_ip();
+        let (seat, control) = host
+            .start(SeatLaunch {
+                seat_no: seat_no.0,
+                seat_id: seat_id.clone(),
+                data_dir: seat_data_dir(config, seat_no),
+                bind_p2p: std::net::SocketAddr::new(iroh_bind_ip, ports.p2p()),
+                bind_api: std::net::SocketAddr::new(iroh_bind_ip, ports.api()),
+                bind_ui: std::net::SocketAddr::new(LOOPBACK, ports.ui()),
+                bind_metrics: std::net::SocketAddr::new(LOOPBACK, ports.metrics()),
+                api_auth: api_auth.to_owned(),
+                database,
+            })
+            .await?;
+        Ok(Self {
+            seat_id,
+            child: SeatChild::Hosted(seat),
+            ports,
+            stdout_pump: None,
+            stderr_pump: None,
+            control: Some(control),
         })
     }
 
@@ -298,6 +360,9 @@ impl SeatProcess {
         }
         let pid = match &self.child {
             SeatChild::Real(child) => child.id().expect("child not yet reaped has a live pid"),
+            // A hosted seat shares the host's process; its own pid is not
+            // what the caller would kill or sample.
+            SeatChild::Hosted(_) => std::process::id(),
             #[cfg(test)]
             SeatChild::Fake(_) => 1,
         };
@@ -305,7 +370,8 @@ impl SeatProcess {
     }
 
     /// Wait until the child exits. Cancel-safe: delegates to tokio
-    /// [`Child::wait`], so it can be raced in a `select!` loop.
+    /// [`Child::wait`] or the hosted seat's exit channel, so it can be raced
+    /// in a `select!` loop.
     pub async fn wait(&mut self) -> Result<ObservedSeatExit, SeatProcessError> {
         let status = match &mut self.child {
             SeatChild::Real(child) => {
@@ -317,6 +383,7 @@ impl SeatProcess {
                         source,
                     })?
             }
+            SeatChild::Hosted(seat) => return Ok(seat.wait().await.observed(self.seat_id.clone())),
             #[cfg(test)]
             SeatChild::Fake(child) => return Ok(child.wait().await),
         };
@@ -329,9 +396,14 @@ impl SeatProcess {
     }
 
     pub async fn stop(mut self) -> Result<(), SeatProcessError> {
-        #[cfg(test)]
-        if let SeatChild::Fake(child) = &mut self.child {
-            return child.stop().await;
+        match &mut self.child {
+            #[cfg(test)]
+            SeatChild::Fake(child) => return child.stop().await,
+            SeatChild::Hosted(seat) => {
+                seat.stop().await;
+                return Ok(());
+            }
+            SeatChild::Real(_) => {}
         }
         if self.try_exit()?.is_none()
             && let SeatChild::Real(child) = &mut self.child
@@ -372,16 +444,15 @@ impl SeatProcess {
     }
 
     fn try_exit(&mut self) -> Result<Option<ObservedSeatExit>, SeatProcessError> {
-        #[cfg(test)]
-        if let SeatChild::Fake(child) = &self.child {
-            return Ok(child.try_exit());
-        }
-        #[cfg(not(test))]
-        let SeatChild::Real(child) = &mut self.child;
-        #[cfg(test)]
         let child = match &mut self.child {
             SeatChild::Real(child) => child,
-            SeatChild::Fake(_) => unreachable!("fake child handled above"),
+            SeatChild::Hosted(seat) => {
+                return Ok(seat
+                    .try_exit()
+                    .map(|exit| exit.observed(self.seat_id.clone())));
+            }
+            #[cfg(test)]
+            SeatChild::Fake(child) => return Ok(child.try_exit()),
         };
         let Some(status) = child
             .try_wait()
@@ -415,7 +486,14 @@ enum OutputStream {
     Stderr,
 }
 
-async fn pump_output(mut input: impl AsyncRead + Unpin, seat_id: SeatId, stream: OutputStream) {
+/// Whose output a pump carries.
+#[derive(Clone)]
+enum LogSource {
+    Seat(SeatId),
+    SeatsHost,
+}
+
+async fn pump_output(mut input: impl AsyncRead + Unpin, source: LogSource, stream: OutputStream) {
     let mut read_buffer = [0_u8; LOG_READ_BUFFER_BYTES];
     let mut line = Vec::with_capacity(MAX_LOG_LINE_BYTES);
     let mut chunk_ended_at_limit = false;
@@ -430,14 +508,14 @@ async fn pump_output(mut input: impl AsyncRead + Unpin, seat_id: SeatId, stream:
                             line.pop();
                         }
                         if !line.is_empty() || !chunk_ended_at_limit {
-                            emit_output(&seat_id, stream, &line);
+                            emit_output(&source, stream, &line);
                         }
                         line.clear();
                         chunk_ended_at_limit = false;
                     } else {
                         line.push(byte);
                         if line.len() == MAX_LOG_LINE_BYTES {
-                            emit_output(&seat_id, stream, &line);
+                            emit_output(&source, stream, &line);
                             line.clear();
                             chunk_ended_at_limit = true;
                         } else {
@@ -447,35 +525,52 @@ async fn pump_output(mut input: impl AsyncRead + Unpin, seat_id: SeatId, stream:
                 }
             }
             Err(err) => {
-                tracing::warn!(
-                    target: "seat",
-                    seat_id = %seat_id,
-                    stream = stream.name(),
-                    %err,
-                    "failed to read fedimintd output"
-                );
-                tracing::warn!(
-                    target: "seat",
-                    safe_to_share = true,
-                    seat_id = %seat_id,
-                    stream = stream.name(),
-                    stage = "child_output",
-                    failure_kind = "read_failed",
-                    "failed to read fedimintd output"
-                );
+                match &source {
+                    LogSource::Seat(seat_id) => {
+                        tracing::warn!(
+                            target: "seat",
+                            seat_id = %seat_id,
+                            stream = stream.name(),
+                            %err,
+                            "failed to read fedimintd output"
+                        );
+                        tracing::warn!(
+                            target: "seat",
+                            safe_to_share = true,
+                            seat_id = %seat_id,
+                            stream = stream.name(),
+                            stage = "child_output",
+                            failure_kind = "read_failed",
+                            "failed to read fedimintd output"
+                        );
+                    }
+                    LogSource::SeatsHost => tracing::warn!(
+                        target: "seat",
+                        stream = stream.name(),
+                        %err,
+                        "failed to read seats host output"
+                    ),
+                }
                 return;
             }
         }
     }
 
     if !line.is_empty() {
-        emit_output(&seat_id, stream, &line);
+        emit_output(&source, stream, &line);
     }
 }
 
-fn emit_output(seat_id: &SeatId, stream: OutputStream, bytes: &[u8]) {
+fn emit_output(source: &LogSource, stream: OutputStream, bytes: &[u8]) {
     let line = String::from_utf8_lossy(bytes);
-    tracing::info!(target: "seat", seat_id = %seat_id, stream = stream.name(), "{line}");
+    match source {
+        LogSource::Seat(seat_id) => {
+            tracing::info!(target: "seat", seat_id = %seat_id, stream = stream.name(), "{line}");
+        }
+        LogSource::SeatsHost => {
+            tracing::info!(target: "seat", process = "seats-host", stream = stream.name(), "{line}");
+        }
+    }
 }
 
 impl OutputStream {
@@ -487,73 +582,55 @@ impl OutputStream {
     }
 }
 
-async fn spawn_child(
-    config: &SeatProcessConfig,
-    seat_id: &SeatId,
-    seat_no: SeatNo,
-    ports: SeatPorts,
-    api_auth: &str,
-    features: &Features,
-) -> Result<
-    (
-        Child,
-        JoinHandle<()>,
-        JoinHandle<()>,
-        Option<tokio::net::UnixStream>,
-    ),
-    SeatProcessError,
-> {
-    let data_dir = seat_data_dir(config, seat_no);
-    let directory = seat_dir(config, seat_no);
-    tokio::fs::create_dir_all(&directory)
-        .await
-        .map_err(|source| SeatProcessError::CreateSeatDir {
-            path: directory,
-            source,
-        })?;
+const LOOPBACK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
-    // Only the local formation harness may replace the install-derived keys
-    // with port-derived keys. Those keys are publicly derivable, so harness
-    // children keep the old loopback binds: their discovery records then
-    // carry only loopback and relay addresses, and the harness dials
-    // loopback routes via FM_IROH_CONNECT_OVERRIDES_PLAIN.
-    let local_e2e = std::env::var_os("MG_E2E_LOCAL_IROH").is_some();
-    let iroh_bind_ip = if local_e2e { "127.0.0.1" } else { "0.0.0.0" };
+/// Only the local formation harness may replace the install-derived keys
+/// with port-derived keys. Those keys are publicly derivable, so harness
+/// seats keep the old loopback binds: their discovery records then carry
+/// only loopback and relay addresses, and the harness dials loopback routes
+/// via FM_IROH_CONNECT_OVERRIDES_PLAIN.
+fn local_e2e() -> bool {
+    std::env::var_os("MG_E2E_LOCAL_IROH").is_some()
+}
+
+/// Where a seat binds its p2p and api iroh sockets.
+fn iroh_bind_ip() -> std::net::IpAddr {
+    if local_e2e() {
+        LOOPBACK
+    } else {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+    }
+}
+
+/// A bundled child: the daemon's own binary under `argv0`, started from an
+/// empty environment.
+fn bundled_command(
+    config: &SeatProcessConfig,
+    #[cfg_attr(test, allow(unused_variables))] argv0: &str,
+) -> Result<(Command, PathBuf), SeatProcessError> {
     #[cfg(not(test))]
     let program =
         std::env::current_exe().map_err(|source| SeatProcessError::LocateSelf { source })?;
     #[cfg(test)]
     let program = config.fedimintd.clone();
-    let features = serde_json::to_string(features).expect("features serialize to JSON");
+    #[cfg(not(test))]
+    let _ = config;
     let mut command = Command::new(&program);
     #[cfg(not(test))]
-    command.as_std_mut().arg0(bundled_fedimintd::ARGV0);
+    command.as_std_mut().arg0(argv0);
+    command.env_clear();
+    Ok((command, program))
+}
+
+/// Spawn a bundled child under the containment every seat child gets: a
+/// control socketpair as stdin, the pass-through environment, piped output
+/// pumped into the daemon's log, and death with the daemon.
+async fn spawn_contained(
+    mut command: Command,
+    program: PathBuf,
+    source: LogSource,
+) -> Result<(Child, [JoinHandle<()>; 2], tokio::net::UnixStream), SeatProcessError> {
     command
-        .env_clear()
-        .env(FM_FEATURES_ENV, features)
-        .env("FM_PASSWORD_API", api_auth)
-        .env("FM_PASSWORD_UI", api_auth)
-        .arg("--data-dir")
-        .arg(&data_dir)
-        .arg("--bitcoin-network")
-        .arg(config.bitcoin_network.to_string())
-        // fedimintd binds its iroh UDP sockets at the p2p/api addresses;
-        // loopback there cuts off hole-punched direct paths and forces
-        // relay-only peering. ui and metrics stay private to the host.
-        .arg("--bind-p2p")
-        .arg(format!("{iroh_bind_ip}:{}", ports.p2p()))
-        .arg("--bind-api")
-        .arg(format!("{iroh_bind_ip}:{}", ports.api()))
-        .arg("--bind-ui")
-        .arg(format!("127.0.0.1:{}", ports.ui()))
-        .arg("--bind-metrics")
-        .arg(format!("127.0.0.1:{}", ports.metrics()))
-        .arg("--enable-iroh=true")
-        .env(SAFE_EVENT_DIR_ENV, safe_event_dir(config, seat_no))
-        .env(
-            FM_IROH_DNS_ENV,
-            config.iroh_dns.clone().to_unsafe().as_str(),
-        )
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -571,13 +648,11 @@ async fn spawn_child(
     command
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(child)))
         .env("FM_DKG_CTRL", "1");
-    if local_e2e {
+    if local_e2e() {
         // The bundled child deliberately starts from an empty environment.
         // Forward only the explicit harness marker so its module registry can
         // select hermetic test dependencies too.
         command.env("MG_E2E_LOCAL_IROH", "1");
-        // A per-seat marker lets the real-process test stop inside message exchange.
-        command.env("MG_E2E_DKG_PAUSE", data_dir.with_extension("pause-dkg"));
     }
     parent
         .set_nonblocking(true)
@@ -585,28 +660,10 @@ async fn spawn_child(
             path: program.clone(),
             source,
         })?;
-    let control = Some(parent);
-    match &config.bitcoin_backend {
-        BitcoinBackend::Esplora(url) => {
-            command.env("FM_ESPLORA_URL", url.as_str());
-        }
-        BitcoinBackend::Bitcoind {
-            primary: bitcoind,
-            esplora_fallback,
-        } => {
-            command
-                .env("FM_BITCOIND_URL", &bitcoind.url)
-                .env("FM_BITCOIND_USERNAME", &bitcoind.username)
-                .env("FM_BITCOIND_PASSWORD", &bitcoind.password);
-            if let Some(url) = esplora_fallback {
-                command.env("FM_ESPLORA_URL", url.as_str());
-            }
-        }
-    }
     // Do not let the daemon's development/package environment silently change
     // fedimintd's transport auth, module config, chain-backend wiring, or metrics.
-    // MG owns every `FM_*` contract var and passes only the intended values
-    // above. Keep a tiny non-FM pass-through set for diagnostics (including
+    // MG owns every `FM_*` contract var and passes only the intended values.
+    // Keep a tiny non-FM pass-through set for diagnostics (including
     // jemalloc heap profiling through `MALLOC_CONF`) and for local Nix-built
     // fedimintd binaries that need a dynamic library path.
     for key in [
@@ -625,7 +682,9 @@ async fn spawn_child(
     if std::env::var_os("DEV_DEFE_SOCKET_PATH").is_some() {
         command.env("FM_IN_DEVIMINT", "1");
     }
-    if local_e2e && let Some(value) = std::env::var_os("FM_IROH_CONNECT_OVERRIDES_PLAIN") {
+    if local_e2e()
+        && let Some(value) = std::env::var_os("FM_IROH_CONNECT_OVERRIDES_PLAIN")
+    {
         command.env("FM_IROH_CONNECT_OVERRIDES_PLAIN", value);
     }
 
@@ -666,33 +725,125 @@ async fn spawn_child(
     let stdout = child
         .stdout
         .take()
-        .expect("fedimintd stdout was configured as piped");
+        .expect("child stdout was configured as piped");
     let stderr = child
         .stderr
         .take()
-        .expect("fedimintd stderr was configured as piped");
-    let stdout_seat_id = seat_id.clone();
-    let stderr_seat_id = seat_id.clone();
+        .expect("child stderr was configured as piped");
+    let stdout_source = source.clone();
     let stdout_pump = tokio::spawn(
         async move {
-            pump_output(stdout, stdout_seat_id, OutputStream::Stdout).await;
+            pump_output(stdout, stdout_source, OutputStream::Stdout).await;
         }
         .with_current_subscriber(),
     );
     let stderr_pump = tokio::spawn(
         async move {
-            pump_output(stderr, stderr_seat_id, OutputStream::Stderr).await;
+            pump_output(stderr, source, OutputStream::Stderr).await;
         }
         .with_current_subscriber(),
     );
-    let control = control
-        .map(tokio::net::UnixStream::from_std)
-        .transpose()
-        .map_err(|source| SeatProcessError::Spawn {
+    let control =
+        tokio::net::UnixStream::from_std(parent).map_err(|source| SeatProcessError::Spawn {
             path: program,
             source,
         })?;
-    Ok((child, stdout_pump, stderr_pump, control))
+    Ok((child, [stdout_pump, stderr_pump], control))
+}
+
+async fn spawn_child(
+    config: &SeatProcessConfig,
+    seat_id: &SeatId,
+    seat_no: SeatNo,
+    ports: SeatPorts,
+    api_auth: &str,
+    features: &Features,
+) -> Result<
+    (
+        Child,
+        JoinHandle<()>,
+        JoinHandle<()>,
+        Option<tokio::net::UnixStream>,
+    ),
+    SeatProcessError,
+> {
+    let data_dir = seat_data_dir(config, seat_no);
+    let directory = seat_dir(config, seat_no);
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|source| SeatProcessError::CreateSeatDir {
+            path: directory,
+            source,
+        })?;
+
+    let iroh_bind_ip = iroh_bind_ip();
+    let features = serde_json::to_string(features).expect("features serialize to JSON");
+    let (mut command, program) = bundled_command(config, crate::bundled_fedimintd::ARGV0)?;
+    command
+        .env(FM_FEATURES_ENV, features)
+        .env("FM_PASSWORD_API", api_auth)
+        .env("FM_PASSWORD_UI", api_auth)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--bitcoin-network")
+        .arg(config.bitcoin_network.to_string())
+        // fedimintd binds its iroh UDP sockets at the p2p/api addresses;
+        // loopback there cuts off hole-punched direct paths and forces
+        // relay-only peering. ui and metrics stay private to the host.
+        .arg("--bind-p2p")
+        .arg(std::net::SocketAddr::new(iroh_bind_ip, ports.p2p()).to_string())
+        .arg("--bind-api")
+        .arg(std::net::SocketAddr::new(iroh_bind_ip, ports.api()).to_string())
+        .arg("--bind-ui")
+        .arg(std::net::SocketAddr::new(LOOPBACK, ports.ui()).to_string())
+        .arg("--bind-metrics")
+        .arg(std::net::SocketAddr::new(LOOPBACK, ports.metrics()).to_string())
+        .arg("--enable-iroh=true")
+        .env(SAFE_EVENT_DIR_ENV, safe_event_dir(config, seat_no))
+        .env(
+            FM_IROH_DNS_ENV,
+            config.iroh_dns.clone().to_unsafe().as_str(),
+        );
+    if local_e2e() {
+        // A per-seat marker lets the real-process test stop inside message exchange.
+        command.env("MG_E2E_DKG_PAUSE", data_dir.with_extension("pause-dkg"));
+    }
+    match &config.bitcoin_backend {
+        BitcoinBackend::Esplora(url) => {
+            command.env("FM_ESPLORA_URL", url.as_str());
+        }
+        BitcoinBackend::Bitcoind {
+            primary: bitcoind,
+            esplora_fallback,
+        } => {
+            command
+                .env("FM_BITCOIND_URL", &bitcoind.url)
+                .env("FM_BITCOIND_USERNAME", &bitcoind.username)
+                .env("FM_BITCOIND_PASSWORD", &bitcoind.password);
+            if let Some(url) = esplora_fallback {
+                command.env("FM_ESPLORA_URL", url.as_str());
+            }
+        }
+    }
+    let (child, [stdout_pump, stderr_pump], control) =
+        spawn_contained(command, program, LogSource::Seat(seat_id.clone())).await?;
+    Ok((child, stdout_pump, stderr_pump, Some(control)))
+}
+
+/// Spawn the seats host ([`crate::seats_host`]) under the same containment
+/// as a seat child. Its start-time feature switches travel in
+/// `FM_FEATURES`, as a seat child's do; everything else arrives over the
+/// control socket.
+pub(crate) async fn spawn_seats_host(
+    config: &SeatProcessConfig,
+    features: &Features,
+) -> Result<(Child, [JoinHandle<()>; 2], tokio::net::UnixStream), SeatProcessError> {
+    let (mut command, program) = bundled_command(config, crate::seats_host::ARGV0)?;
+    let features = serde_json::to_string(features).expect("features serialize to JSON");
+    command
+        .env(FM_FEATURES_ENV, features)
+        .env(SAFE_EVENT_DIR_ENV, seats_host_safe_event_dir(config));
+    spawn_contained(command, program, LogSource::SeatsHost).await
 }
 
 fn e2e_iroh_key(port: u16, role: &[u8]) -> [u8; 32] {
@@ -743,6 +894,11 @@ pub fn seat_data_dir(config: &SeatProcessConfig, seat_no: SeatNo) -> PathBuf {
 /// The bounded explicitly-shareable event journal for one seat.
 pub(crate) fn safe_event_dir(config: &SeatProcessConfig, seat_no: SeatNo) -> PathBuf {
     seat_dir(config, seat_no).join("safe-events")
+}
+
+/// The bounded explicitly-shareable event journal of the seats host.
+pub(crate) fn seats_host_safe_event_dir(config: &SeatProcessConfig) -> PathBuf {
+    config.data_root.join("safe-events").join("seats-host")
 }
 
 #[cfg(test)]

@@ -1,0 +1,31 @@
+[package]
+name = "mg-seats-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# The seats host: every seat's guardian in one process
+# (ARCH-manifold-guardian-seat-processes *Seats host*). The binary enters it
+# under `mg_core::seats_host::ARGV0`; the daemon side lives in
+# `mg_core::seats_host`.
+[dependencies]
+anyhow = "1"
+fedimint-core = { workspace = true }
+fedimint-logging = "0.13.1"
+fedimint-metrics = "0.13.1"
+fedimint-rocksdb = { workspace = true }
+fedimint-server = { workspace = true }
+fedimint-server-core = "0.13.1"
+fedimint-server-ui = "0.13.1"
+fedimintd = { workspace = true }
+futures = "0.3"
+mg-core = { path = "../core" }
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
+tracing = "0.1"
