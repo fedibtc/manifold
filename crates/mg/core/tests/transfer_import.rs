@@ -864,7 +864,6 @@ async fn a_stored_incoming_transfer_resumes_without_a_policy_that_enables_transf
     fleet.shutdown().await;
 }
 
-
 /// A seat waiting for its transferred guardian refuses a seat runtime
 /// switch, as the transfer starts its child; once the guardian is imported,
 /// the switch runs.

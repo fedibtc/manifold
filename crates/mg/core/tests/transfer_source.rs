@@ -1038,7 +1038,6 @@ async fn pull_while_the_local_api_is_cut_asks_again_on_the_next_pull() {
     s.fleet.shutdown().await;
 }
 
-
 /// A source whose guardian moved away has no child and never starts one,
 /// so a seat runtime switch stops it at once and starts nothing for it,
 /// whether its guardian data is kept (`Transferred`) or deleted (`Removed`).
@@ -1059,7 +1058,11 @@ async fn a_transferred_or_removed_source_accepts_a_seat_runtime_switch() {
         Switched::Done
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(s.spawner.spawn_count(), spawns, "a transferred seat never starts");
+    assert_eq!(
+        s.spawner.spawn_count(),
+        spawns,
+        "a transferred seat never starts"
+    );
     assert_eq!(
         s.seat.transfer_phase(),
         Some(TransferPhase::Outgoing(OutgoingTransfer::Stopped))
@@ -1097,6 +1100,10 @@ async fn a_transferred_or_removed_source_accepts_a_seat_runtime_switch() {
         Switched::Done
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(s.spawner.spawn_count(), spawns, "a removed seat never starts");
+    assert_eq!(
+        s.spawner.spawn_count(),
+        spawns,
+        "a removed seat never starts"
+    );
     reopened.shutdown().await;
 }
