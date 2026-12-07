@@ -340,6 +340,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         })
         .transpose()?;
     init_daemon_logging(args.data_dir.join("safe-events").join("fman"))?;
+    // Created first, so that a first start measures its filesystem.
+    tokio::fs::create_dir_all(&args.data_dir).await?;
     // Measured once: the disk seat limit divides the size by the kind's
     // per-seat figure, and the resource sample reports both.
     let data_filesystem_kind = mg_core::seat_capacity::FilesystemKind::of(&args.data_dir);
@@ -348,6 +350,34 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             tracing::warn!(%error, "cannot measure the data filesystem; no disk seat limit");
         })
         .ok();
+    // Before any seat runs, so that its new files take the attribute.
+    #[cfg(target_os = "linux")]
+    if data_filesystem_kind == mg_core::seat_capacity::FilesystemKind::BTRFS {
+        let seats_dir = args.data_dir.join("seats");
+        tokio::fs::create_dir_all(&seats_dir).await?;
+        match tokio::task::spawn_blocking(move || {
+            mg_core::nocow::set_seats_copy_on_write(&seats_dir)
+        })
+        .await?
+        {
+            Ok(outcome) if outcome.no_cow() => tracing::info!(
+                changed = outcome.changed,
+                failed = outcome.failed,
+                other_mounts = outcome.other_mounts,
+                "turned off btrfs copy-on-write for the seats' new files"
+            ),
+            Ok(outcome) => tracing::info!(
+                devices = outcome.devices,
+                changed = outcome.changed,
+                failed = outcome.failed,
+                other_mounts = outcome.other_mounts,
+                "kept btrfs copy-on-write on for the seats' new files: the filesystem spans several devices, and only copy-on-write data is checksummed and repaired from a mirror. Files written while it had one device stay without until rewritten"
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "cannot set btrfs copy-on-write for the seats; left as it was");
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     resource_report::spawn(resource_report::Role::Daemon {
         data_filesystem: data_filesystem_kind,
@@ -397,7 +427,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
     // Phase one: complete operator onboarding before opening any fleet,
     // including restored guardian children.
-    tokio::fs::create_dir_all(&args.data_dir).await?;
     let db = mg_core::db::Db::open(&args.data_dir).await?;
     #[cfg(target_os = "linux")]
     heap_profile::spawn();

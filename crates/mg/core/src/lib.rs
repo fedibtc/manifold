@@ -33,6 +33,8 @@ pub mod guardian_link;
 pub mod host_pressure;
 pub mod identity;
 pub mod legacy_layout;
+#[cfg(target_os = "linux")]
+pub mod nocow;
 pub mod onboarding;
 pub mod ordering_latency;
 pub mod payout_wire;
