@@ -14,6 +14,7 @@ const guardianFeesResponse = (
 ): GuardianFeesResponse => ({
   seat_id,
   federation_id: 'fed1',
+  federation_name: null,
   remittance_account: '{}',
   collectable_msat: 0,
   staged_msat: 0,

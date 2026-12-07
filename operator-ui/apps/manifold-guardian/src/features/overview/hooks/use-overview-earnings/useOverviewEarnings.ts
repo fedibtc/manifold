@@ -7,7 +7,8 @@ import { readTotalBalanceMsat } from '@/shared/utils/federationBalance';
 export interface OverviewEarnings {
   /** Money figures are `null` when the daemon has not reported them yet, or
    *  could not — never a stand-in zero. The Overview renders those as "—". */
-  balanceMsat: number | null;
+  seatSalesNotPaidOutMsat: number | null;
+  guardianFeesNotPaidOutMsat: number | null;
   totalMsat: number | null;
   seatSalesMsat: number | null;
   guardianFeesMsat: number | null;
@@ -45,13 +46,15 @@ export const useOverviewEarnings = (): OverviewEarnings => {
   // One reader for the fleet-wide balance, so the Overview card and the Payouts
   // table cannot disagree — including when one of the wallets could not be read.
   const federations = paymentFederations.data?.federations;
-  const balanceMsat = federations ? readTotalBalanceMsat(federations) : null;
+  const seatSalesNotPaidOutMsat = federations ? readTotalBalanceMsat(federations) : null;
 
   const seatSalesMsat = seats.data ? derived.seatSalesMsat : null;
   const guardianFeesMsat = feesUnknown ? null : derived.guardianFeesMsat;
+  const guardianFeesNotPaidOutMsat = feesUnknown ? null : derived.guardianFeesNotPaidOutMsat;
 
   return {
-    balanceMsat,
+    seatSalesNotPaidOutMsat,
+    guardianFeesNotPaidOutMsat,
     seatSalesMsat,
     guardianFeesMsat,
     totalMsat:

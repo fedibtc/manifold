@@ -1,16 +1,23 @@
 import type { GuardianFeesResponse, SeatSummary } from '@operator-ui/types';
 
-export type EarningKind = 'seat-sale' | 'guardian-fee';
+/** Where the money came from: the seat that was sold, or the federation whose
+ *  members paid the fee. */
+export type EarningSource =
+  | { kind: 'seat-sale'; seatId: string }
+  | {
+      kind: 'guardian-fee';
+      federationId: string;
+      /** Null when the federation's metadata names none, or could not be read. */
+      federationName: string | null;
+    };
 
-export interface EarningEvent {
+export type EarningEvent = EarningSource & {
   key: string;
-  kind: EarningKind;
   amountMsat: number;
-  detail: string;
   /** Null for a remittance whose sealed breakdown would not open: the money is
    *  still ours, but the payer's timestamp came with the paperwork. */
   atMs: number | null;
-}
+};
 
 export interface EarningsDay {
   /** ISO date, or null for the undated bucket. */
@@ -22,6 +29,11 @@ export interface EarningsDay {
 export interface EarningsModel {
   totalMsat: number;
   seatSalesMsat: number;
+  /** Guardian fees remitted to the seats and not paid out yet: what is still in
+   *  each seat's fee pool plus what was collected into its ecash wallet — the
+   *  two amounts the Payouts guardian-fee table shows per seat. Null when a
+   *  seat's wallet could not be read, rather than a total that leaves it out. */
+  guardianFeesNotPaidOutMsat: number | null;
   /** The daemon's own lifetime scalar per seat, added up across the fleet's
    *  seats. Never the sum of `days` — see `lifetimeRemitted` below. */
   guardianFeesMsat: number;
@@ -57,8 +69,8 @@ const seatSales = (seats: SeatSummary[]): EarningEvent[] =>
       {
         key: `seat-sale:${seat.seat_id}`,
         kind: 'seat-sale' as const,
+        seatId: seat.seat_id,
         amountMsat: planPriceMsat(seat.plan),
-        detail: seat.seat_id,
         atMs: claim.state === 'success' ? claim.at_ms : seat.created_at_ms
       }
     ];
@@ -73,8 +85,9 @@ const feeRemittances = (guardianFees: GuardianFeesResponse[]): EarningEvent[] =>
     fees.remittances.map((remittance) => ({
       key: `guardian-fee:${remittance.txid}`,
       kind: 'guardian-fee' as const,
+      federationId: fees.federation_id,
+      federationName: fees.federation_name,
       amountMsat: remittance.amount_msat,
-      detail: fees.seat_id,
       atMs: remittance.remitted_at_unix === undefined ? null : remittance.remitted_at_unix * 1000
     }))
   );
@@ -86,6 +99,16 @@ const feeRemittances = (guardianFees: GuardianFeesResponse[]): EarningEvent[] =>
 // not the same shape: `ListSeats` is the whole fleet, unpaginated.
 const lifetimeRemitted = (guardianFees: GuardianFeesResponse[]): number =>
   guardianFees.reduce((total, fees) => total + fees.lifetime_remitted_msat, 0);
+
+// The two places a seat's fee money waits for a payout. A withdrawal from the
+// Payouts page collects the pool into the wallet and sends the wallet's ecash.
+const notPaidOut = (guardianFees: GuardianFeesResponse[]): number | null =>
+  guardianFees.some((fees) => fees.wallet.available_ecash_msat === null)
+    ? null
+    : guardianFees.reduce(
+        (total, fees) => total + fees.collectable_msat + (fees.wallet.available_ecash_msat ?? 0),
+        0
+      );
 
 const sumMsat = (events: EarningEvent[]): number =>
   events.reduce((total, event) => total + event.amountMsat, 0);
@@ -137,6 +160,7 @@ export const deriveEarnings = ({
   return {
     totalMsat: seatSalesMsat + guardianFeesMsat,
     seatSalesMsat,
+    guardianFeesNotPaidOutMsat: notPaidOut(guardianFees),
     guardianFeesMsat,
     days: bucketByDay([...sales, ...recentFees])
   };

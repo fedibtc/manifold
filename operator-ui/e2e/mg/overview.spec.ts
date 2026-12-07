@@ -14,14 +14,19 @@ test('should report an advertised, healthy fleet when every federation is receiv
   await expect(page.getByText('Advertised and healthy')).toBeVisible();
 });
 
-test('should lead with the money: balance and both revenue streams', async ({ page }) => {
+test('should lead with the money: what is not paid out and both revenue streams', async ({
+  page
+}) => {
   await resetScenario(page, 'earnings');
 
   await page.goto('/');
   await signIn(page);
 
-  await expect(page.getByText('Held in federations')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Not paid out yet', level: 2 })).toBeVisible();
   await expect(page.getByText('162,000 sats')).toBeVisible();
+  // Pool plus collected ecash across both earning seats: 24,000 + 2,500 sats.
+  await expect(page.getByText('26,500 sats')).toBeVisible();
+  await expect(page.getByText('Paid by members of Riverside Savings Circle').first()).toBeVisible();
   await expect(page.getByText('Seat sales, all time')).toBeVisible();
   await expect(page.getByText('Guardian fees, all time')).toBeVisible();
 });

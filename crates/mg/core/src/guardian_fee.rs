@@ -38,7 +38,8 @@ use std::ops::Range;
 
 use bitcoin::secp256k1;
 use fedi_decentralized_service_manifold_guardian::{
-    FA_GUARDIAN_FEE_WEIGHT, GUARDIAN_GUARDIAN_FEE_WEIGHT, GuardianFeeAccount, GuardianFeeRecipient,
+    FA_GUARDIAN_FEE_WEIGHT, FEDERATION_NAME_META_FIELD_KEY, FederationName,
+    GUARDIAN_GUARDIAN_FEE_WEIGHT, GuardianFeeAccount, GuardianFeeRecipient,
     MAX_GUARDIAN_FEE_RECIPIENTS, SeatId, canonical_guardian_fee_recipient_list,
 };
 use fedimint_core::Amount;
@@ -198,6 +199,32 @@ struct RecipientList {
 struct RecipientEntry {
     account: Account,
     weight: u64,
+}
+
+/// The federation's name beside its fee policy, both from one read of its
+/// metadata, so the operator dashboard can name the federation a fee came
+/// from. A policy that does not parse leaves the name readable.
+#[derive(Debug)]
+pub struct GuardianFeeMeta {
+    /// `None` when the federation carries no usable name.
+    pub federation_name: Option<FederationName>,
+    pub policy: anyhow::Result<FeePolicy>,
+}
+
+/// The name members see: the consensus meta value, which a guardian vote can
+/// change after formation, else the one written into the config at DKG. The
+/// FA client reads it the same way (`fa_client::formation::federation_name`).
+/// A value that is not a non-blank string is no name at all.
+pub fn federation_name_from_meta(
+    fields: &BTreeMap<String, serde_json::Value>,
+    config_meta: &BTreeMap<String, String>,
+) -> Option<FederationName> {
+    let name = match fields.get(FEDERATION_NAME_META_FIELD_KEY) {
+        Some(value) => value.as_str()?,
+        None => config_meta.get(FEDERATION_NAME_META_FIELD_KEY)?,
+    };
+    let name = name.trim();
+    (!name.is_empty()).then(|| FederationName(name.to_owned()))
 }
 
 /// Why a guardian-fee metadata value is one the payer will not honour.

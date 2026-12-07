@@ -143,6 +143,7 @@ fn guardian_fees_json_keeps_policy_read_failures_inside_the_policy_projection() 
             idle: Amount::ZERO,
             history_count: 0,
         },
+        None,
         "remittance-account".to_owned(),
         crate::payout_wire::WalletDrainStatusWire::unavailable(),
         0,
@@ -150,11 +151,47 @@ fn guardian_fees_json_keeps_policy_read_failures_inside_the_policy_projection() 
         vec![],
     );
 
+    assert_eq!(value["federation_name"], serde_json::Value::Null);
     assert_eq!(
         value["policy"],
         serde_json::json!({
             "policy_error": "malformed live guardian-fee metadata",
         })
+    );
+}
+
+#[test]
+fn federation_name_prefers_the_consensus_value_over_the_dkg_config() {
+    use crate::guardian_fee::federation_name_from_meta;
+    let config = std::collections::BTreeMap::from([(
+        "federation_name".to_owned(),
+        "Named at DKG".to_owned(),
+    )]);
+    let renamed = std::collections::BTreeMap::from([(
+        "federation_name".to_owned(),
+        serde_json::json!("  Renamed by vote "),
+    )]);
+
+    assert_eq!(
+        federation_name_from_meta(&renamed, &config),
+        Some(FederationName("Renamed by vote".to_owned()))
+    );
+    assert_eq!(
+        federation_name_from_meta(&std::collections::BTreeMap::new(), &config),
+        Some(FederationName("Named at DKG".to_owned()))
+    );
+    // A consensus value that is present but unusable is not replaced by the
+    // stale DKG name: the federation has said something, just not a name.
+    for unusable in [serde_json::json!("   "), serde_json::json!(42)] {
+        let fields = std::collections::BTreeMap::from([("federation_name".to_owned(), unusable)]);
+        assert_eq!(federation_name_from_meta(&fields, &config), None);
+    }
+    assert_eq!(
+        federation_name_from_meta(
+            &std::collections::BTreeMap::new(),
+            &std::collections::BTreeMap::new()
+        ),
+        None
     );
 }
 
