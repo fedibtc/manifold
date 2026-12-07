@@ -104,8 +104,10 @@ consensus.
 7. **The production FA recipient is selected by capability, not by request.**
    The consumer capability receives the federation id `fa-client` parsed from
    its durable formed invite and returns that joined client's own SPv2
-   `BtcDepositor` account. Failure to resolve it is typed absence and reaches
-   no guardian vote. `fa-client` still validates account shape, account
+   `BtcDepositor` account. The consumer joins the formed federation after
+   DKG, in parallel with formation, so a lookup that finds it still joining
+   is typed as such and `fa-client` asks again until its run deadline. Any
+   other failure to resolve it is typed absence and reaches no guardian vote. `fa-client` still validates account shape, account
    uniqueness, the complete canonical vector, and exact consensus readback;
    trusting a production consumer to implement its local capability honestly
    does not move recipient policy into that consumer.
