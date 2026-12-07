@@ -27,8 +27,7 @@ impl PayoutJobStatus {
         self.wire(EcashPayoutState::to_wire_with_token)
     }
 
-    /// The payout as a list carries it, which the dashboard polls: never the
-    /// token.
+    /// A list entry, which the dashboard polls: never the token.
     pub(crate) fn to_listed_wire(&self) -> mg_core::payout_wire::PayoutJobStatusWire {
         self.wire(EcashPayoutState::to_listed_wire)
     }

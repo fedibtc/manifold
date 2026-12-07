@@ -1,8 +1,8 @@
 import { Button, TextInput } from '@operator-ui/common-ui';
 import { DialogRows } from '@/features/payouts/components/dialog-rows/DialogRows';
+import { usePayoutAddressForm } from '@/features/payouts/components/payout-address-dialog/usePayoutAddressForm';
 import { PayoutDialog } from '@/features/payouts/components/payout-dialog/PayoutDialog';
 import styles from './PayoutAddressDialog.module.css';
-import { usePayoutAddressForm } from './usePayoutAddressForm';
 
 interface PayoutAddressDialogProps {
   /** The stored address, or null when none is saved. */
