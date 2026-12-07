@@ -223,6 +223,9 @@ async fn run() -> anyhow::Result<()> {
         let never = run_bundled_fedimintd(safe_event_layer).await?;
         match never {}
     }
+    if is_seats_host() {
+        return run_seats_host().await;
+    }
     fedimint_core::rustls::install_crypto_provider().await;
     let args = Args::parse();
     match args {
@@ -707,6 +710,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     fleet.bind_iroh_endpoint_id(router.endpoint().id().to_string());
     let guardian_link_notifier =
         mg_core::guardian_link::spawn_notifier(fleet.clone(), nostr.subscribe_features());
+    // Ends at shutdown: `Fleet::shutdown` refuses later switches.
+    let _seat_runtime_switcher =
+        mg_core::seat_runtime::spawn_switcher(fleet.clone(), nostr.subscribe_features());
 
     let mut seat_readiness =
         seat_readiness::SeatReadiness::new(router.endpoint().clone(), &process, local_e2e)?
@@ -845,6 +851,44 @@ fn manifold_modules() -> ServerModuleInitRegistry {
     // default set: a federation gets social backup only by asking for it.
     modules.attach(NotEnabledByDefault(FediSocialInit));
     modules
+}
+
+/// Whether this process was spawned as the seats host
+/// ([`mg_core::seats_host`]).
+fn is_seats_host() -> bool {
+    std::env::args_os().next().is_some_and(|argv0| {
+        std::path::Path::new(&argv0).file_name()
+            == Some(std::ffi::OsStr::new(mg_core::seats_host::ARGV0))
+    })
+}
+
+/// Run the seats host: every seat's guardian in this process, with the
+/// logging, journal and reports a bundled `fedimintd` sets up for itself.
+async fn run_seats_host() -> anyhow::Result<()> {
+    let mut tracing = fedimint_logging::TracingSetup::default();
+    if let Some(directory) = std::env::var_os(mg_core::seat_process::SAFE_EVENT_DIR_ENV) {
+        match safe_tracing::layer(PathBuf::from(directory)) {
+            Ok(layer) => {
+                tracing.with_boxed_extra_layer(layer);
+            }
+            Err(error) => {
+                eprintln!("safe-event journal unavailable; continuing without it: {error}");
+            }
+        }
+    }
+    tracing.init()?;
+    fedimint_core::rustls::install_crypto_provider().await;
+    #[cfg(target_os = "linux")]
+    {
+        resource_report::spawn(resource_report::Role::Fedimintd);
+        network_report::spawn(network_report::Role::Fedimintd);
+        heap_profile::spawn();
+    }
+    mg_seats_host::run(
+        manifold_modules(),
+        fedimint_core::fedimint_build_code_version_env!(),
+    )
+    .await
 }
 
 /// Run the bundled `fedimintd`; only returns on failure. MG's formation
