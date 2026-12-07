@@ -1,12 +1,15 @@
 import type {
+  EcashPayoutsAvailability,
   FederationId,
   FeePolicy,
   GuardianLinkResponse,
   MonthlyDataBudget,
   OnboardingResponse,
   PaymentFederation,
+  PayoutJobStatusResponse,
   ReadinessReport,
   Remittance,
+  SeatGrantEntry,
   SeatGuardianFee,
   SeatReport,
   SeatSummary,
@@ -75,6 +78,15 @@ export interface MockState {
   /** The one Lightning destination every revenue sweep leaves through. Null
    *  means the sweep verbs refuse rather than invent a payee. */
   payoutDestination: string | null;
+  /** Every payout the fleet has made, of both methods, as `PayoutStatus`
+   *  answers it. Kept in the world because an issued token is money the
+   *  operator has not redeemed yet: it has to outlive a reload, as it outlives a
+   *  daemon restart, and History lists the closed ones. */
+  payouts: PayoutJobStatusResponse[];
+  /** Whether new ecash payouts start, as Fedi's feature policy sets it. While
+   *  `disabled` the sweep verbs refuse `method: "ecash"` as the daemon does;
+   *  every other payout verb is unaffected. */
+  ecashPayouts: EcashPayoutsAvailability;
   onboarding: OnboardingResponse;
   /** The operator's seat-admission ceiling (`offer_state.max_seats`), null
    *  when automatic: written by `ConfigureInitialOffer` and `SetCapacity`,
@@ -86,6 +98,8 @@ export interface MockState {
   /** The disk seat limit, null while the daemon has not measured its data
    *  filesystem. Read by `ShowCapacity`. */
   diskMaxSeats: number | null;
+  /** The seats the daemon has unlocked so far. Read by `ShowCapacity`. */
+  unlockMaxSeats: number;
   /** The operator's monthly data answer (`offer_state.monthly_data_budget`):
    *  written by `ConfigureInitialOffer` and `SetDataBudget`, `not_set` on an
    *  MG set up before the question. */
@@ -104,6 +118,8 @@ export interface MockState {
    *  messages the operator has read. */
   supportMessages: Omit<SupportMessage, 'unread'>[];
   supportReadIds: string[];
+  /** The guardian codes this MG issued, oldest first (SPEC-seat-grant). */
+  seatGrants: SeatGrantEntry[];
   /** How many `Onboarding` status reads still answer `runtime: starting` after
    *  the final stage is durable. The daemon reports `starting` until its fleet
    *  opens; the mock has no fleet to open, so completion arms a fixed number of

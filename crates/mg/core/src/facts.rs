@@ -5,7 +5,7 @@
 //! upward import.
 
 use fedi_decentralized_service_manifold_guardian::{
-    FaId, FederationSize, GuardianCode, Plan, SeatId,
+    FaId, FederationSize, GuardianCode, Plan, SeatGrantLabel, SeatGrantNonce, SeatId,
 };
 
 /// The immutable creation-time facts of a seat. They are inserted together
@@ -25,10 +25,25 @@ pub struct SeatFacts {
     /// Guardian count used by DKG validation and leader setup.
     pub federation_size: FederationSize,
     pub created_at_ms: i64,
+    /// The grant the seat was redeemed from, for a seat the operator gave
+    /// away rather than sold. A grant seat belongs to a code-based
+    /// federation, which decides the modules it leads DKG with.
+    pub seat_grant: Option<SeatGrantRedemption>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SeatNo(pub u32);
+
+/// The grant a seat was redeemed from
+/// ([SPEC-seat-grant](../../specs/SPEC-seat-grant.md)): its nonce, which no
+/// other seat may redeem, and the operator's label. Recorded when the seat is
+/// admitted and carried in the seat's backup document, so a restore rebuilds
+/// the used nonces with their seats.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SeatGrantRedemption {
+    pub grant_nonce: SeatGrantNonce,
+    pub label: Option<SeatGrantLabel>,
+}
 
 impl SeatNo {
     /// The only conversion from a durable ordinal to its four-port block.

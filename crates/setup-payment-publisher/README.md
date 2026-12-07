@@ -21,7 +21,11 @@ password-manager read tsp-publisher-key | \
     --receipt signed-event.json
 ```
 
-For every update, supply the latest retained receipt:
+For every update, supply the current published event as the previous receipt.
+Fetch the kind-37707 event with the publisher's key as author and `d` tag
+`setup-payment-federations` from `wss://relay.dev.fedibtc.com`, the
+Fedi-operated canonical relay, save its JSON, and check that its content is the
+policy you expect:
 
 ```console
 password-manager read tsp-publisher-key | \
@@ -32,12 +36,13 @@ password-manager read tsp-publisher-key | \
     --receipt new-signed-event.json
 ```
 
-The custodian must retain the newest receipt as the publisher high-water mark.
-The tool checks it against every Production relay before loading the secret.
-Publishing an empty stop-set additionally requires `--allow-empty-stop-set`.
+The previous receipt is the publisher high-water mark. The tool checks it
+against every Production relay before loading the secret, and refuses it if any
+relay holds a newer event. Keep the new receipt until every relay has verified
+it. Publishing an empty stop-set additionally requires `--allow-empty-stop-set`.
 Exactly one publish or republish operation for this key may run at a time across
-all custodians and hosts; the custody procedure must serialize operations and
-retain the winning newest receipt. Relay preflight is not a distributed lock.
+all custodians and hosts; custodians agree with each other before each run.
+Relay preflight is not a distributed lock.
 
 If one relay fails after the receipt is saved, retry the same signed event
 without the secret:
@@ -48,6 +53,11 @@ nix run .#setup-payment-publisher -- republish \
   --expected-publisher <hex-or-npub>
 ```
 
+The following flags in this payment publication affect legacy readers and
+readers without an admitted feature snapshot. Once a reader admits kind 37710,
+publish feature changes at that independent address instead. Changes to these
+fields in kind 37707 no longer affect that reader's feature policy.
+
 To let MGs start direct-proof guardian transfers, set
 `"guardian_transfer_v2": true` in the policy file; set `false` to stop new
 transfers. If you omit the flag, each environment's default applies: on in
@@ -57,6 +67,21 @@ already stored regardless of the flag.
 To turn on the MG's mobile notifications (guardian link), set `"guardian_link": true` in the policy
 file; set `false` to hide it again. If you omit the flag, each environment's
 default applies: on in development and staging, off in production.
+
+The bundled fedimintd's switches are optional and off when omitted
+([SPEC-setup-payment-federations](../../specs/SPEC-setup-payment-federations.md)):
+`"aleph_idle_round_delay_ms"` (1 to 900) slows idle consensus rounds,
+the kill switches `"iroh_legacy_timeouts": true` and
+`"walletv2_legacy_vote_delay": true` restore fedimint 0.12 behaviour, and
+`"p2p_sequential_frame_reads": true` makes seats read one p2p message from a
+peer at a time again. A running MG applies a change of any of them to its
+running seats at its next policy poll, without restarting them.
+
+To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
+in the policy file; set `false` or omit the field to allow them again. A running
+MG applies the change at its next policy poll, without a restart. Lightning
+payouts keep working, and operators can still see and reclaim ecash payouts
+already issued. MG releases before ecash payouts ignore the field.
 
 The retired `guardian_transfer` field must never be set to `true` in production.
 MG 0.1.9 and older FA transfer readers use it to enable the incompatible old
@@ -116,6 +141,24 @@ that figure from its default of 80, set for example `"seat_disk_gb": 100`, in
 GB (10^9 bytes), from 1 to 100,000. Tune it from the fleet's
 `cgroup_block_write_bytes` and `data_filesystem_bytes` in the `cgroup
 resource sample`.
+
+MGs from 0.1.20 on reserve `"seat_memory_budget_mib_v3"` MiB of available
+memory per seat, from 256 to 16,384, default 1,024. They ignore
+`"seat_memory_budget_mib_v2"`, which MGs from 0.1.16 to 0.1.19 read, and
+`"seat_memory_budget_mib"`, which older MGs read; those default to 1,229.
+Set each field for the releases it should reach.
+
+MGs from 0.1.20 on whose data filesystem is btrfs divide by a figure of its
+own, `"seat_disk_gb_btrfs"`, default 160, with the same bounds. Older MGs
+apply `seat_disk_gb` on btrfs too. Compare the fleet's writes per seat within
+one `data_filesystem` kind when tuning either figure.
+
+MGs from 0.1.23 on unlock seats gradually: an MG sells no more than the
+seats it ran when it first started 0.1.23, plus `"seat_unlock_start_seats"`
+(default 3), plus `"seat_unlock_per_week"` (default 3) for each whole week
+since. Both are from 0 to 256. A rate of 0 holds every MG at
+its start; a start of 256 turns the ramp off. MGs journal the limit as
+`unlock_max_seats` in the `seat capacity` telemetry.
 
 The JSON file is the shared wire object, not a tool-specific schema. Rebuild
 after protocol changes; the golden serialization test forces additions or

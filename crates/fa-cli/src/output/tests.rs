@@ -12,7 +12,7 @@ use super::*;
 const ACTIVE_STATUS: &str = concat!(
     r#"{"formation":{"formation_id":"formation-1","intent":{"federation_name":"contract","#,
     r#""federation_size":7,"plan":"infinite_best_effort","#,
-    r#""fedimintd_versions":{"minimum":{"major":0,"minor":6,"patch":0},"maximum_exclusive":{"major":0,"minor":6,"patch":1}},"fedimintd_dkg_version":{"major":0,"minor":6,"vendor":"fedi"}},"phase":"awaiting_payment_readiness","seats":[],"#,
+    r#""fedimintd_versions":{"minimum":{"major":0,"minor":6,"patch":0},"maximum_exclusive":{"major":0,"minor":6,"patch":1}},"fedimintd_dkg_version":{"major":0,"minor":6,"vendor":"fedi"}},"guardian_source":"verified_selection","phase":"awaiting_payment_readiness","seats":[],"#,
     r#""freshness":"unsynced","action_required":null,"invite_code":null,"last_error":null}}"#
 );
 const PAYMENT_REQUIREMENTS: &str = concat!(
@@ -63,7 +63,7 @@ fn active_status_json_has_exact_schema_on_stdout() {
     assert_eq!(
         stdout,
         concat!(
-            r#"{"formation":{"formation_id":"formation-1","intent":{"federation_name":"contract","federation_size":7,"plan":"infinite_best_effort","fedimintd_versions":{"minimum":{"major":0,"minor":6,"patch":0},"maximum_exclusive":{"major":0,"minor":6,"patch":1}},"fedimintd_dkg_version":{"major":0,"minor":6,"vendor":"fedi"}},"phase":"awaiting_payment_readiness","seats":[{"index":2,"fman_id":"aa4fc8665f5696e33db7e1a572e3b0f5b3d615837b0f362dcb1c8068b098c7b4","locator":{"version":1,"endpoint_addr":{"id":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","addrs":[]},"service_pubkey":"4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766"},"seat_id":null,"guardian_code":null,"phase":"quote_ready","freshness":"unsynced"}],"freshness":"unsynced","action_required":{"authorize_payments":{"authorization_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","total_msats":21000,"seats":[{"index":2,"fman_id":"aa4fc8665f5696e33db7e1a572e3b0f5b3d615837b0f362dcb1c8068b098c7b4","quote_id":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"payment_federation_id":"1111111111111111111111111111111111111111111111111111111111111111","amount_msats":21000}]}},"payment_outputs_started":false,"invite_code":null,"last_error":null}}"#,
+            r#"{"formation":{"formation_id":"formation-1","intent":{"federation_name":"contract","federation_size":7,"plan":"infinite_best_effort","fedimintd_versions":{"minimum":{"major":0,"minor":6,"patch":0},"maximum_exclusive":{"major":0,"minor":6,"patch":1}},"fedimintd_dkg_version":{"major":0,"minor":6,"vendor":"fedi"}},"guardian_source":"verified_selection","phase":"awaiting_payment_readiness","seats":[{"index":2,"fman_id":"aa4fc8665f5696e33db7e1a572e3b0f5b3d615837b0f362dcb1c8068b098c7b4","locator":{"version":1,"endpoint_addr":{"id":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","addrs":[]},"service_pubkey":"4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766"},"seat_id":null,"guardian_code":null,"phase":"quote_ready","freshness":"unsynced"}],"freshness":"unsynced","action_required":{"authorize_payments":{"authorization_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","total_msats":21000,"seats":[{"index":2,"fman_id":"aa4fc8665f5696e33db7e1a572e3b0f5b3d615837b0f362dcb1c8068b098c7b4","quote_id":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"payment_federation_id":"1111111111111111111111111111111111111111111111111111111111111111","amount_msats":21000}]}},"payment_outputs_started":false,"invite_code":null,"last_error":null}}"#,
             "\n"
         )
     );
@@ -84,10 +84,66 @@ fn formed_text_status_reports_current_freshness() {
             freshness,
             backup_eligible: false,
             origin: fa_client::FormedOrigin::Backup,
+            guardian_source: fa_client::GuardianSource::VerifiedSelection,
         });
         let (stdout, stderr) = capture(|output| output.snapshot(&status, OutputFormat::Human));
         assert_eq!(stdout, format!("invite\nfederation state: {expected}\n"));
         assert_eq!(stderr, "");
+    }
+}
+
+#[test]
+fn stats_comparison_is_additive_and_distinguishes_missing_from_zero_history() {
+    let combined = |value, based_on, partial| fa_client::CombinedFigure {
+        value,
+        based_on,
+        partial,
+    };
+    let mut stats = fa_client::FederationStats {
+        guardians: 4,
+        custodied_msats: combined(100, 4, false),
+        active_wallets_30d: combined(40, 4, false),
+        active_wallets_comparison: None,
+        volume_1008_blocks_msats: combined(50, 2, true),
+        volume_4320_blocks_msats: combined(100, 2, true),
+    };
+    let totals = concat!(
+        r#"{"guardians":4,"custodiedMsats":{"value":100,"basedOn":4,"partial":false},"#,
+        r#""activeWallets30d":{"value":40,"basedOn":4,"partial":false},"#,
+        r#""volume1008BlocksMsats":{"value":50,"basedOn":2,"partial":true},"#,
+        r#""volume4320BlocksMsats":{"value":100,"basedOn":2,"partial":true}"#,
+    );
+    let (stdout, stderr) = capture(|output| output.federation_stats(&stats, OutputFormat::Json));
+    assert_eq!(stdout, format!("{totals}}}\n"));
+    assert!(stderr.is_empty());
+    let (stdout, stderr) = capture(|output| output.federation_stats(&stats, OutputFormat::Human));
+    assert!(stdout.ends_with("active wallets 30d comparison: unavailable\n"));
+    assert!(stderr.is_empty());
+
+    for (previous_30d, delta, percent, human_change) in
+        [(80, -50, "-62.5", "-50, -62.50%"), (0, 30, "null", "+30")]
+    {
+        stats.active_wallets_comparison = Some(fa_client::ActiveWalletComparison {
+            utc_day: 20_000,
+            current_30d: 30,
+            previous_30d,
+            based_on: 3,
+        });
+        let (stdout, stderr) =
+            capture(|output| output.federation_stats(&stats, OutputFormat::Json));
+        assert_eq!(
+            stdout,
+            format!(
+                r#"{totals},"activeWalletsComparison":{{"utcDay":20000,"current30d":30,"previous30d":{previous_30d},"basedOn":3,"delta":{delta},"deltaPercent":{percent}}}}}"#,
+            ) + "\n",
+        );
+        assert!(stderr.is_empty());
+        let (stdout, stderr) =
+            capture(|output| output.federation_stats(&stats, OutputFormat::Human));
+        assert!(stdout.ends_with(&format!(
+            "active wallets 30d comparison (UTC day 20000, based on 3 of 4 guardians): 30 vs {previous_30d} 30 days earlier (change {human_change})\n",
+        )));
+        assert!(stderr.is_empty());
     }
 }
 

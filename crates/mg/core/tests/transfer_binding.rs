@@ -38,11 +38,14 @@ fn resign(binding: &mut FormationSeatBinding, keys: &nostr_sdk::Keys) {
     *binding = endpoint_binding(binding.attestation.clone());
 }
 
-async fn binding_fixture(port: u16, moved_peer: usize) -> BindingFixture {
+async fn binding_fixture(moved_peer: usize) -> BindingFixture {
     let root = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&root, 1, port).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&root, 1, reserved_port_base(1)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 210).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
     let config = fixture_client_config();
@@ -99,7 +102,7 @@ impl BindingFixture {
 
 #[tokio::test]
 async fn transfer_binding_preserves_whole_object_and_replays_an_ambiguous_vote() {
-    let f = binding_fixture(32_209, 1).await;
+    let f = binding_fixture(1).await;
     f.fake
         .modify_state(|state| state.fail_meta_submit_after_record_once = true);
     assert!(
@@ -168,7 +171,7 @@ async fn transfer_binding_preserves_whole_object_and_replays_an_ambiguous_vote()
 
 #[tokio::test]
 async fn transfer_binding_destination_can_vote_for_its_own_moved_peer() {
-    let f = binding_fixture(32_213, 0).await;
+    let f = binding_fixture(0).await;
     f.seat
         .replace_seat_binding(f.base(), f.binding.clone())
         .await
@@ -181,7 +184,7 @@ async fn transfer_binding_destination_can_vote_for_its_own_moved_peer() {
 
 #[tokio::test]
 async fn transfer_vote_resets_the_moved_peer_on_every_attempt() {
-    let f = binding_fixture(32_241, 1).await;
+    let f = binding_fixture(1).await;
     f.fake.modify_state(|state| state.meta_revision = 6);
     f.seat
         .submit_meta_field(
@@ -226,7 +229,7 @@ async fn transfer_vote_resets_the_moved_peer_on_every_attempt() {
 
 #[tokio::test]
 async fn rebind_that_keeps_the_host_votes_without_resetting() {
-    let f = binding_fixture(32_245, 1).await;
+    let f = binding_fixture(1).await;
     let config = fixture_client_config();
     // The directory's current binding for the peer, byte for byte.
     let original: serde_json::Value = serde_json::from_slice(&f.original).unwrap();
@@ -278,7 +281,7 @@ async fn rebind_that_keeps_the_host_votes_without_resetting() {
 
 #[tokio::test]
 async fn transfer_vote_fails_without_voting_when_the_reset_fails() {
-    let f = binding_fixture(32_243, 1).await;
+    let f = binding_fixture(1).await;
     f.fake
         .modify_state(|state| state.fail_reset_after_record_once = true);
     assert!(matches!(
@@ -300,7 +303,7 @@ async fn transfer_vote_fails_without_voting_when_the_reset_fails() {
 
 #[tokio::test]
 async fn transfer_binding_refuses_forged_or_wrong_native_identity_without_pinning() {
-    let f = binding_fixture(32_217, 1).await;
+    let f = binding_fixture(1).await;
     let mut forged = f.binding.clone();
     forged.attestation.attestation.issued_at.0 += 1;
     let mut wrong_guardian = f.binding.clone();
@@ -362,7 +365,7 @@ async fn transfer_binding_refuses_forged_or_wrong_native_identity_without_pinnin
 
 #[tokio::test]
 async fn transfer_binding_shares_admission_with_ordinary_metadata_and_bounds_target() {
-    let mut f = binding_fixture(32_221, 1).await;
+    let mut f = binding_fixture(1).await;
     f.seat
         .submit_meta_field(
             f.base(),
@@ -422,40 +425,36 @@ async fn only_a_policy_that_enables_transfer_lets_an_mg_start_one() {
         TransferSeatRequest,
     };
 
-    for (environment, field, flag, enabled, port) in [
-        (ManifoldEnvironment::Production, None, None, false, 33_200),
+    for (environment, field, flag, enabled) in [
+        (ManifoldEnvironment::Production, None, None, false),
         (
             ManifoldEnvironment::Production,
             Some("guardian_transfer_v2"),
             None,
             false,
-            33_212,
         ),
         (
             ManifoldEnvironment::Production,
             Some("guardian_transfer_v2"),
             Some(true),
             true,
-            33_224,
         ),
-        (ManifoldEnvironment::Staging, None, None, true, 33_236),
+        (ManifoldEnvironment::Staging, None, None, true),
         (
             ManifoldEnvironment::Staging,
             Some("guardian_transfer_v2"),
             Some(false),
             false,
-            33_248,
         ),
         (
             ManifoldEnvironment::Production,
             Some("guardian_transfer"),
             Some(true),
             false,
-            33_260,
         ),
     ] {
         let root = TempDir::new().unwrap();
-        let mut config = config(&root, 1, port).await;
+        let mut config = config(&root, 1, reserved_port_base(1)).await;
         config.manifold_environment = environment;
         let fleet = Arc::new(open_fleet(config, Arc::new(NoWallet)).await.unwrap());
         let (fa_id, seat_id) = create_free_seat(&fleet, 212).await;
@@ -468,6 +467,7 @@ async fn only_a_policy_that_enables_transfer_lets_an_mg_start_one() {
             secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, &[83; 32]).unwrap();
         let rpc = crate::service::ManifoldGuardianRpc::new(
             fleet.clone(),
+            tokio::sync::watch::channel(None).1,
             match field {
                 Some(field) => policy_with_transfer_flag(field, flag),
                 None => tokio::sync::watch::channel(None).1,

@@ -1,5 +1,8 @@
 mod guardian_link;
+mod seat_grants;
 mod seats;
+
+pub(crate) use seat_grants::{SeatGrantRevocation, StoredSeatGrant, StoredSeatGrantState};
 
 pub use guardian_link::{GuardianLinkDelivery, GuardianLinkRecord};
 mod transfers;
@@ -8,7 +11,8 @@ pub(crate) use seats::SeatAdmissionResult;
 pub(crate) use seats::SeatRecoveryFacts;
 pub(crate) use seats::{CompletionCallbackOutcome, CompletionCallbackRecord};
 pub use seats::{
-    NewPayment, NewSeat, PaymentRecord, RestoredGuardianConfig, RestoredSeat, SeatRecord,
+    NewPayment, NewSeat, NewSeatGrant, PaymentRecord, RestoredGuardianConfig, RestoredSeat,
+    SeatRecord,
 };
 
 use std::num::NonZeroU32;
@@ -31,6 +35,8 @@ use crate::host_pressure::{
     ResourceAverages,
 };
 use crate::identity::RootMnemonic;
+use crate::ordering_latency::{OrderingLatencyAverage, OrderingLatencyState};
+use crate::seat_capacity::SeatUnlockClock;
 use crate::seat_readiness::{Uptime, UptimeScores};
 use fedi_decentralized_service_manifold_guardian::SeatId;
 
@@ -437,8 +443,9 @@ impl Db {
         parse_offer_epoch(epoch)
     }
 
-    /// Store the first complete operator offer and finish setup. Holder
-    /// authorization has already been retained before this transition.
+    /// Store the first complete operator offer and finish setup. The
+    /// Holder-authorization stage has already been settled, by a retained
+    /// authorization or the operator's skip.
     /// Returns the stored (payable) price.
     pub async fn configure_initial_offer(
         &self,
@@ -583,14 +590,16 @@ impl Db {
         let limits = after.limits;
         sqlx::query(
             "UPDATE offer_state SET max_seats = ?, memory_max_seats = ?, policy_max_seats = ?, \
-             cpu_max_seats = ?, disk_max_seats = ?, monthly_data_budget = ?, \
-             policy_seat_monthly_data_gb = ?, ready_for_new_seats = ? WHERE id = 1",
+             cpu_max_seats = ?, disk_max_seats = ?, unlock_max_seats = ?, \
+             monthly_data_budget = ?, policy_seat_monthly_data_gb = ?, \
+             ready_for_new_seats = ? WHERE id = 1",
         )
         .bind(limits.max_seats.map(i64::from))
         .bind(i64::from(limits.memory_max_seats))
         .bind(i64::from(limits.policy_max_seats))
         .bind(limits.cpu_max_seats.map(i64::from))
         .bind(limits.disk_max_seats.map(i64::from))
+        .bind(i64::from(limits.unlock_max_seats))
         .bind(limits.monthly_data_budget.to_string())
         .bind(i64::from(limits.policy_seat_monthly_data_gb.get()))
         .bind(after.ready_for_new_seats)
@@ -632,6 +641,24 @@ impl Db {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Load the complete signed feature event for revalidation on restart.
+    pub async fn feature_config_json(&self, publisher: &str) -> Result<Option<String>, DbError> {
+        Ok(
+            sqlx::query_scalar(
+                "SELECT event_json FROM nostr_feature_config_v1 WHERE publisher = ?",
+            )
+            .bind(publisher)
+            .fetch_optional(&self.pool)
+            .await?,
+        )
+    }
+
+    /// Replace the feature cache without touching payment state or the offer epoch.
+    pub async fn store_feature_config(&self, publisher: &str, event: &str) -> Result<(), DbError> {
+        sqlx::query("INSERT INTO nostr_feature_config_v1 (publisher, event_json) VALUES (?, ?) ON CONFLICT (publisher) DO UPDATE SET event_json = excluded.event_json").bind(publisher).bind(event).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -717,6 +744,32 @@ impl Db {
         Ok(())
     }
 
+    /// Settle the Holder-authorization stage without an authorization: the
+    /// operator runs this MG without a badge. Nothing records the skip; an MG
+    /// is badgeless exactly while no authorization is retained, so a later
+    /// enrollment needs no second fact changed.
+    pub async fn skip_holder_authorization(&self) -> Result<(), DbError> {
+        let mut tx = self.begin_write().await?;
+        let stage: String = sqlx::query_scalar("SELECT stage FROM onboarding_state WHERE id = 1")
+            .fetch_one(&mut *tx)
+            .await?;
+        let stage = OnboardingStage::parse(&stage)?;
+        if stage != OnboardingStage::HolderAuthorization {
+            return Err(DbError::WrongOnboardingStage {
+                expected: OnboardingStage::HolderAuthorization,
+                actual: stage,
+            });
+        }
+        sqlx::query(
+            "UPDATE onboarding_state SET stage = 'initial_offer', updated_at_ms = ? WHERE id = 1",
+        )
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Atomically replace the setup-payment policy: retain the admitted
     /// event, replace the derived accepted membership, and — when any
     /// previously accepted member is no longer in the set — draw a fresh
@@ -791,11 +844,32 @@ impl Db {
         Ok(next)
     }
 
-    /// Forget the uptime history: it restarts at the next up slot.
-    pub(crate) async fn reset_uptime(&self) -> Result<(), DbError> {
-        let mut tx = self.begin_write().await?;
-        sqlx::query("DELETE FROM uptime").execute(&mut *tx).await?;
-        tx.commit().await?;
+    /// When this MG started unlocking seats, and with how many.
+    pub(crate) async fn seat_unlock_clock(&self) -> Result<SeatUnlockClock, DbError> {
+        let (started_at_ms, base_seats): (i64, i64) = sqlx::query_as(
+            "SELECT seat_unlock_started_at_ms, seat_unlock_base_seats FROM offer_state WHERE id = 1",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(SeatUnlockClock {
+            started_at: from_millis(started_at_ms),
+            base_seats: stored_max_seats(base_seats)?,
+        })
+    }
+
+    /// Start the unlock clock again at `started_at`, with the seats it
+    /// started with.
+    pub(crate) async fn restart_seat_unlock_clock(
+        &self,
+        started_at: SystemTime,
+    ) -> Result<(), DbError> {
+        let millis = started_at.duration_since(UNIX_EPOCH).map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
+        sqlx::query("UPDATE offer_state SET seat_unlock_started_at_ms = ? WHERE id = 1")
+            .bind(millis)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -889,6 +963,54 @@ impl Db {
         Ok(Some(next))
     }
 
+    /// Account for a run that read its running seats at `at`, with the median
+    /// of their interval means ([`OrderingLatencyState::record`]), and return
+    /// the history after it.
+    pub(crate) async fn record_ordering_latency(
+        &self,
+        at: SystemTime,
+        median_secs: Option<f64>,
+    ) -> Result<OrderingLatencyState, DbError> {
+        let mut tx = self.begin_write().await?;
+        let row: Option<(i64, Option<f64>, Option<f64>)> = sqlx::query_as(
+            "SELECT sampled_at_ms, average_6h_secs, weight_6h FROM ordering_latency WHERE id = 1",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let previous = row.map(|(at, average, weight)| OrderingLatencyState {
+            sampled_at: from_millis(at),
+            average: match (average, weight) {
+                (Some(six_hours_secs), Some(weight)) => Some(OrderingLatencyAverage {
+                    six_hours_secs,
+                    weight,
+                }),
+                (None, None) => None,
+                _ => unreachable!("average and weight or neither by schema CHECK"),
+            },
+        });
+        let next = OrderingLatencyState::record(previous, at, median_secs);
+        let millis = i64::try_from(
+            next.sampled_at
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_millis(),
+        )
+        .unwrap_or(i64::MAX);
+        sqlx::query(
+            "INSERT INTO ordering_latency (id, sampled_at_ms, average_6h_secs, weight_6h) \
+             VALUES (1, ?, ?, ?) \
+             ON CONFLICT (id) DO UPDATE SET sampled_at_ms = excluded.sampled_at_ms, \
+             average_6h_secs = excluded.average_6h_secs, weight_6h = excluded.weight_6h",
+        )
+        .bind(millis)
+        .bind(next.average.map(|average| average.six_hours_secs))
+        .bind(next.average.map(|average| average.weight))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(next)
+    }
+
     pub async fn offer_epoch(&self) -> Result<OfferEpoch, DbError> {
         let (epoch,): (Vec<u8>,) =
             sqlx::query_as("SELECT offer_epoch FROM offer_state WHERE id = 1")
@@ -914,8 +1036,18 @@ async fn uptime_row(conn: &mut sqlx::SqliteConnection) -> Result<Option<Uptime>,
 }
 
 /// `offer_state` as [`SeatLimits::read`] reads it: the operator, memory,
-/// policy, CPU and disk limits, the monthly data answer and the data per seat.
-type SeatLimitsRow = (Option<i64>, i64, i64, Option<i64>, Option<i64>, String, i64);
+/// policy, CPU, disk and unlock limits, the monthly data answer and the data
+/// per seat.
+type SeatLimitsRow = (
+    Option<i64>,
+    i64,
+    i64,
+    Option<i64>,
+    Option<i64>,
+    i64,
+    String,
+    i64,
+);
 
 async fn cpu_capacity_row(
     conn: &mut sqlx::SqliteConnection,
@@ -1056,6 +1188,9 @@ pub(crate) struct SeatsConfigUpdate {
     /// Runtime limit from the data filesystem's size and the publication's
     /// per-seat disk figure (`crate::seat_capacity`). `Some(None)` removes it.
     pub(crate) disk_max_seats: Option<Option<u32>>,
+    /// Runtime limit from the unlock clock and the publication's unlock
+    /// figures (`crate::seat_capacity`).
+    pub(crate) unlock_max_seats: Option<u32>,
     /// The operator's monthly data budget.
     pub(crate) monthly_data_budget: Option<MonthlyDataBudget>,
     /// The publication's per-seat monthly data, or its default.
@@ -1080,6 +1215,7 @@ impl SeatsConfig {
                 policy_max_seats: update.policy_max_seats.unwrap_or(limits.policy_max_seats),
                 cpu_max_seats: update.cpu_max_seats.unwrap_or(limits.cpu_max_seats),
                 disk_max_seats: update.disk_max_seats.unwrap_or(limits.disk_max_seats),
+                unlock_max_seats: update.unlock_max_seats.unwrap_or(limits.unlock_max_seats),
                 monthly_data_budget: update
                     .monthly_data_budget
                     .unwrap_or(limits.monthly_data_budget),
@@ -1110,6 +1246,9 @@ pub(crate) struct SeatLimits {
     /// Runtime limit from the data filesystem's size; `None` while the size
     /// is not measured (local E2E, or a failed measurement).
     pub(crate) disk_max_seats: Option<u32>,
+    /// Runtime limit from the seats unlocked since the unlock clock started
+    /// ([`Db::seat_unlock_clock`]).
+    pub(crate) unlock_max_seats: u32,
     /// The operator's monthly data budget, in GB per 30 days. Only
     /// [`MonthlyDataBudget::Gb`] is a data limit.
     pub(crate) monthly_data_budget: MonthlyDataBudget,
@@ -1120,11 +1259,11 @@ pub(crate) struct SeatLimits {
 
 impl SeatLimits {
     pub(super) async fn read(conn: &mut sqlx::SqliteConnection) -> Result<Self, DbError> {
-        let (max_seats, memory, policy, cpu, disk, budget, per_seat): SeatLimitsRow =
+        let (max_seats, memory, policy, cpu, disk, unlock, budget, per_seat): SeatLimitsRow =
             sqlx::query_as(
                 "SELECT max_seats, memory_max_seats, policy_max_seats, cpu_max_seats, \
-                 disk_max_seats, monthly_data_budget, policy_seat_monthly_data_gb \
-                 FROM offer_state WHERE id = 1",
+                 disk_max_seats, unlock_max_seats, monthly_data_budget, \
+                 policy_seat_monthly_data_gb FROM offer_state WHERE id = 1",
             )
             .fetch_one(conn)
             .await?;
@@ -1134,6 +1273,7 @@ impl SeatLimits {
             policy_max_seats: stored_max_seats(policy)?,
             cpu_max_seats: cpu.map(stored_max_seats).transpose()?,
             disk_max_seats: disk.map(stored_max_seats).transpose()?,
+            unlock_max_seats: stored_max_seats(unlock)?,
             monthly_data_budget: budget.parse().map_err(|_| DbError::CorruptRow {
                 table: "offer_state",
                 key: "1".into(),
@@ -1173,12 +1313,13 @@ impl SeatLimits {
             Some(self.policy_max_seats),
             self.cpu_max_seats,
             self.disk_max_seats,
+            Some(self.unlock_max_seats),
             self.data_max_seats(),
         ]
         .into_iter()
         .flatten()
         .min()
-        .expect("the memory and policy limits always bind")
+        .expect("the memory, policy and unlock limits always bind")
     }
 }
 

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use fedi_decentralized_service_manifold_guardian::{
     DkgCompletionCallback, DkgCompletionCallbackInput, FederationSize, InviteCode,
-    MonthlyDataBudget, Plan,
+    MonthlyDataBudget, Plan, WindowedFigure,
 };
 use tempfile::TempDir;
 
@@ -28,6 +28,7 @@ fn new_seat(quote: u8) -> NewSeat {
         payment: Some(NewPayment {
             evidence: crate::wallet::EcashClaimEvidence::test(quote),
         }),
+        seat_grant: None,
     }
 }
 
@@ -347,6 +348,57 @@ async fn durable_acceptance_precedes_a_later_epoch_mismatch() {
     ));
 }
 
+/// Admission answers a replay before it checks a grant's install, so a quote
+/// that already created its seat still returns it however the grant is
+/// judged now; a new seat from a grant of another install is refused.
+#[tokio::test]
+async fn a_grant_replay_returns_its_seat_and_another_install_is_refused() {
+    use fedi_decentralized_service_manifold_guardian::{SeatGrantInstallation, SeatGrantNonce};
+
+    let (_dir, db) = open_db().await;
+    set_max_seats(&db, 3).await.unwrap();
+    let epoch = db.offer_epoch().await.unwrap();
+    let base = crate::facts::PortBase::new(30_000).unwrap();
+    let own = db.seat_grant_installation().await.unwrap();
+    let other = SeatGrantInstallation::from_bytes([0xee; 32]);
+    assert_ne!(own, other);
+    let granted = |quote, installation, nonce| NewSeat {
+        payment: None,
+        seat_grant: Some(NewSeatGrant {
+            installation,
+            redemption: crate::facts::SeatGrantRedemption {
+                grant_nonce: SeatGrantNonce::from_bytes([nonce; 32]),
+                label: None,
+            },
+        }),
+        ..new_seat(quote)
+    };
+
+    assert!(matches!(
+        db.admit_seat(granted(31, own, 1), epoch, base)
+            .await
+            .unwrap(),
+        SeatAdmissionResult::Inserted(_)
+    ));
+    assert!(matches!(
+        db.admit_seat(granted(31, other, 1), epoch, base)
+            .await
+            .unwrap(),
+        SeatAdmissionResult::Existing(_)
+    ));
+    assert!(matches!(
+        db.admit_seat(granted(32, other, 2), epoch, base)
+            .await
+            .unwrap(),
+        SeatAdmissionResult::SeatGrantUnusable
+    ));
+    assert!(
+        !db.is_seat_grant_refused(&SeatGrantNonce::from_bytes([2; 32]))
+            .await
+            .unwrap()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn duplicate_snapshots_resolve_to_one_acceptance_without_a_refusal() {
     let (_dir, db) = open_db().await;
@@ -479,7 +531,9 @@ async fn admission_and_offer_change_share_the_sqlite_writer_order() {
             assert_eq!(db.list_seats().await.unwrap().len(), 1)
         }
         SeatAdmissionResult::OfferChanged => assert!(db.list_seats().await.unwrap().is_empty()),
-        SeatAdmissionResult::Existing(_) => panic!("the quote was not previously accepted"),
+        SeatAdmissionResult::Existing(_) | SeatAdmissionResult::SeatGrantUnusable => {
+            panic!("the quote was not previously accepted and redeems no grant")
+        }
     }
 }
 
@@ -649,6 +703,53 @@ async fn decommission_write_is_set_once_without_releasing_creation_facts() {
 }
 
 #[tokio::test]
+async fn active_wallet_samples_survive_restart_without_filling_gaps_or_mixing_seats() {
+    let (dir, db) = open_db().await;
+    let a = crate::test_support::insert_test_seat(&db, new_seat(1))
+        .await
+        .seat_id;
+    let b = crate::test_support::insert_test_seat(&db, new_seat(2))
+        .await
+        .seat_id;
+    let observed = WindowedFigure {
+        value: 0,
+        complete: true,
+    };
+    let partial = WindowedFigure {
+        value: 17,
+        complete: false,
+    };
+    for (seat, invite) in [(&a, "a"), (&b, "b")] {
+        db.record_formed(seat, &InviteCode(invite.into()))
+            .await
+            .unwrap();
+    }
+    db.record_active_wallet_sample(&a, 100, observed)
+        .await
+        .unwrap();
+    db.record_active_wallet_sample(&a, 130, partial)
+        .await
+        .unwrap();
+    assert!(
+        db.record_active_wallet_sample(&a, 100, partial)
+            .await
+            .is_err()
+    );
+    drop(db);
+    let db = Db::open(dir.path()).await.unwrap();
+    assert_eq!(
+        db.active_wallet_sample(&a, 100).await.unwrap(),
+        Some(observed)
+    );
+    assert_eq!(
+        db.active_wallet_sample(&a, 130).await.unwrap(),
+        Some(partial)
+    );
+    assert_eq!(db.active_wallet_sample(&a, 101).await.unwrap(), None);
+    assert_eq!(db.active_wallet_sample(&b, 100).await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn formed_seat_is_set_once_and_immutable() {
     let (_dir, db) = open_db().await;
     let seat = crate::test_support::insert_test_seat(&db, new_seat(1)).await;
@@ -693,10 +794,13 @@ async fn set_max_seats(db: &Db, max_seats: u32) -> Result<bool, DbError> {
         .await
 }
 
+/// Also lifts the unlock limit, which a fresh store starts at 3 seats, so
+/// the given limits are the ones that bind.
 async fn set_limits(db: &Db, memory: Option<u32>, policy: Option<u32>) -> Result<bool, DbError> {
     let update = crate::db::SeatsConfigUpdate {
         memory_max_seats: memory,
         policy_max_seats: policy,
+        unlock_max_seats: Some(u32::MAX),
         ..Default::default()
     };
     db.update_seats_config(update, crate::facts::PortBase::new(30_000).unwrap())
@@ -817,7 +921,9 @@ async fn memory_limit_and_admission_share_the_sqlite_writer_order() {
         // slot, which admission would hit as its capacity assertion.
         match admitted.unwrap() {
             SeatAdmissionResult::Inserted(_) | SeatAdmissionResult::OfferChanged => {}
-            SeatAdmissionResult::Existing(_) => panic!("no earlier acceptance exists"),
+            SeatAdmissionResult::Existing(_) | SeatAdmissionResult::SeatGrantUnusable => {
+                panic!("no earlier acceptance exists and no grant is redeemed")
+            }
         }
         assert_ne!(db.offer_epoch().await.unwrap(), epoch);
         assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 0);
@@ -1019,6 +1125,7 @@ async fn admission_also_stops_at_the_disk_limit_and_only_while_it_is_set() {
         ..Default::default()
     };
     set_max_seats(&db, 5).await.unwrap();
+    set_limits(&db, None, None).await.unwrap();
     // A fresh store has no disk limit, so memory's first value of 4 binds.
     let snapshot = db.offer_snapshot(base).await.unwrap();
     assert_eq!((snapshot.limits.disk_max_seats, snapshot.slots), (None, 4));
@@ -1043,6 +1150,74 @@ async fn admission_also_stops_at_the_disk_limit_and_only_while_it_is_set() {
     assert_eq!((snapshot.limits.disk_max_seats, snapshot.slots), (None, 4));
 }
 
+/// The unlock limit binds like the other runtime limits: only while it is
+/// the lowest, rotating the epoch only when it takes the last slot, and
+/// below the active seats it stops new sales without touching a seat.
+#[tokio::test]
+async fn admission_also_stops_at_the_unlock_limit() {
+    let (_dir, db) = open_db().await;
+    let base = crate::facts::PortBase::new(30_000).unwrap();
+    let unlock = |limit| crate::db::SeatsConfigUpdate {
+        unlock_max_seats: Some(limit),
+        ..Default::default()
+    };
+    set_max_seats(&db, 20).await.unwrap();
+    // A fresh store has unlocked 3 seats, below memory's first value of 4.
+    let snapshot = db.offer_snapshot(base).await.unwrap();
+    assert_eq!((snapshot.limits.unlock_max_seats, snapshot.slots), (3, 3));
+
+    // A lower runtime limit still wins over it.
+    assert!(db.update_seats_config(disk_limit(2), base).await.unwrap());
+    assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 2);
+    assert!(
+        db.update_seats_config(
+            crate::db::SeatsConfigUpdate {
+                disk_max_seats: Some(None),
+                ..Default::default()
+            },
+            base
+        )
+        .await
+        .unwrap()
+    );
+
+    // A week's unlock above the others lets memory bind again, and keeps
+    // open quotes valid.
+    let epoch = db.offer_epoch().await.unwrap();
+    assert!(db.update_seats_config(unlock(6), base).await.unwrap());
+    assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 4);
+    assert_eq!(db.offer_epoch().await.unwrap(), epoch);
+
+    for n in 0..2 {
+        let epoch = db.offer_epoch().await.unwrap();
+        assert!(matches!(
+            db.admit_seat(new_seat(90 + n), epoch, base).await.unwrap(),
+            SeatAdmissionResult::Inserted(_)
+        ));
+    }
+    // A publication that lowers the start to the 2 running seats takes the
+    // last slot and retires the epoch ...
+    let epoch = db.offer_epoch().await.unwrap();
+    assert!(db.update_seats_config(unlock(2), base).await.unwrap());
+    assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 0);
+    assert_ne!(db.offer_epoch().await.unwrap(), epoch);
+    assert!(matches!(
+        db.admit_seat(new_seat(95), epoch, base).await.unwrap(),
+        SeatAdmissionResult::OfferChanged
+    ));
+    // ... and one below them stops sales but runs both.
+    assert!(db.update_seats_config(unlock(0), base).await.unwrap());
+    assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 0);
+    assert_eq!(db.active_seat_count().await.unwrap(), 2);
+}
+
+fn disk_limit(limit: u32) -> crate::db::SeatsConfigUpdate {
+    crate::db::SeatsConfigUpdate {
+        disk_max_seats: Some(Some(limit)),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn admission_also_stops_at_the_cpu_limit_and_only_while_it_is_set() {
     let (_dir, db) = open_db().await;
@@ -1052,6 +1227,7 @@ async fn admission_also_stops_at_the_cpu_limit_and_only_while_it_is_set() {
         ..Default::default()
     };
     set_max_seats(&db, 5).await.unwrap();
+    set_limits(&db, None, None).await.unwrap();
     // A fresh store has no CPU limit and no measurement.
     let snapshot = db.offer_snapshot(base).await.unwrap();
     assert_eq!(

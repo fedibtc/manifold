@@ -2,7 +2,11 @@
 //!
 //! A guardian transfer first buys one seat on a fresh MG, then moves the
 //! guardian onto it. The purchase is the transfer's first stage and lives in
-//! the transfer row, so the paid seat always belongs to one move.
+//! the transfer row, so the paid seat always belongs to one move. In a
+//! code-based federation the seat comes from the destination operator's
+//! guardian code instead of a verified selection
+//! ([`crate::seat_grants`]); it is free, and every quote presents the code's
+//! grant.
 //!
 //! The purchase pays through the same [`FaPayments`] port as formation, as an
 //! aggregate of one member under the transfer's reservation scope. Its
@@ -22,8 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fedi_decentralized_nostr_clients::FaNostrClient;
 use fedi_decentralized_service_manifold_guardian::{
-    FedimintdDkgVersion, FedimintdVersion, GetQuoteResponse, InviteCode, Locator, SeatId,
-    SignatureVerified, SignedResponse, Timestamp,
+    CODE_SEAT_TRANSFER_API_VERSION, FedimintdDkgVersion, FedimintdVersion,
+    GUARDIAN_TRANSFER_V2_API_VERSION, GetQuoteResponse, InviteCode, Locator, MgApiVersion,
+    SeatGrant, SeatId, SignatureVerified, SignedResponse, Timestamp,
 };
 use fedimint_core::runtime::Instant;
 use nostr_sdk::PublicKey;
@@ -36,15 +41,17 @@ use crate::formation::{
     now_secs,
 };
 use crate::mg::MgClient;
+use crate::seat_grants::PreviewedCode;
 use crate::selection::{
     SelectionBadgeVerifier, TransferDestinationApproval, TransferDestinationPreview, dkg_line,
 };
 use crate::transfer::{StoredGuardianTransfer, TransferStage};
 use crate::{
     FaClient, FaError, FaIdentity, FaPayments, FaResult, FederationConsensusReader, FederationId,
-    FederationName, FederationSize, FormationId, ManifoldGuardianConnector, MgDiscoveryOptions,
-    PaymentRequirements, PaymentReservationRecovery, PlanPreference, ResolvedFormationIntent,
-    SeatPaymentRecovery, SeatPaymentRequirement,
+    FederationName, FederationSize, FormationId, GuardianSource, ManifoldGuardianConnector,
+    MgCause, MgDiscoveryOptions, PaymentRequirements, PaymentReservationRecovery, PlanPreference,
+    ResolvedFormationIntent, SeatGrantError, SeatGrantFailure, SeatPaymentRecovery,
+    SeatPaymentRequirement,
 };
 
 /// The seat a transfer moves the guardian onto.
@@ -64,11 +71,10 @@ pub(crate) struct StoredDestinationSeat {
 
 /// The purchase of a transfer's destination seat.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "purchase_row::Row", into = "purchase_row::Row")]
 pub(crate) struct StoredSeatPurchase {
-    #[serde(rename = "fman_id")]
     pub(crate) mg_id: PublicKey,
-    pub(crate) holder: PublicKey,
+    pub(crate) admission: DestinationAdmission,
     pub(crate) locator: Locator,
     /// What every quote must match: the federation's size and the Fedimint
     /// line it ran when the seat was selected.
@@ -83,13 +89,126 @@ pub(crate) struct StoredSeatPurchase {
     pub(crate) payment_federation_id: Option<FederationId>,
 }
 
+/// What admits the FA to the destination seat. It follows the federation's
+/// [`GuardianSource`]: no federation mixes the two.
+#[derive(Clone, Debug)]
+pub(crate) enum DestinationAdmission {
+    /// A verified selection, by the badge holder it verified.
+    PeerBadge { holder: PublicKey },
+    /// The destination operator's guardian code. Every quote presents its
+    /// grant, so the seat is free and stays a code seat for later moves
+    /// ([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)).
+    SeatGrant { grant: SignedResponse<SeatGrant> },
+}
+
+impl DestinationAdmission {
+    /// The verified badge holder, which a seat from a code has none of.
+    pub(crate) fn holder(&self) -> Option<PublicKey> {
+        match self {
+            Self::PeerBadge { holder } => Some(*holder),
+            Self::SeatGrant { .. } => None,
+        }
+    }
+
+    pub(crate) fn seat_grant(&self) -> Option<&SignedResponse<SeatGrant>> {
+        match self {
+            Self::PeerBadge { .. } => None,
+            Self::SeatGrant { grant } => Some(grant),
+        }
+    }
+
+    /// The MG API version the destination must answer `GetVersion` with: a
+    /// destination without a badge pulls without an admission proof, which
+    /// sources take only from `CODE_SEAT_TRANSFER_API_VERSION`
+    /// ([SPEC-guardian-transfer](../../mg/specs/SPEC-guardian-transfer.md#enabling-transfer)).
+    /// Every MG release that issues guardian codes is already at that
+    /// version, so for a code seat this check is defensive: it refuses an
+    /// MG that answers below it instead of assuming none does.
+    pub(crate) fn destination_api_version(&self) -> MgApiVersion {
+        match self {
+            Self::PeerBadge { .. } => GUARDIAN_TRANSFER_V2_API_VERSION,
+            Self::SeatGrant { .. } => CODE_SEAT_TRANSFER_API_VERSION,
+        }
+    }
+}
+
+/// The stored shape of a purchase. A purchase from a verified selection keeps
+/// the shape it had before guardian codes: `holder` and no `seat_grant`.
+mod purchase_row {
+    use super::{DestinationAdmission, StoredSeatPurchase};
+    use crate::{FederationId, ResolvedFormationIntent};
+    use fedi_decentralized_service_manifold_guardian::{
+        GetQuoteResponse, Locator, SeatGrant, SignedResponse,
+    };
+    use nostr_sdk::PublicKey;
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Row {
+        #[serde(rename = "fman_id")]
+        mg_id: PublicKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<PublicKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat_grant: Option<SignedResponse<SeatGrant>>,
+        locator: Locator,
+        terms: ResolvedFormationIntent,
+        max_msats: u64,
+        signed_quote: Option<SignedResponse<GetQuoteResponse>>,
+        outputs_started: bool,
+        payment_federation_id: Option<FederationId>,
+    }
+
+    impl TryFrom<Row> for StoredSeatPurchase {
+        type Error = &'static str;
+
+        fn try_from(row: Row) -> Result<Self, Self::Error> {
+            let admission = match (row.holder, row.seat_grant) {
+                (Some(holder), None) => DestinationAdmission::PeerBadge { holder },
+                (None, Some(grant)) => DestinationAdmission::SeatGrant { grant },
+                _ => return Err("a destination purchase has exactly one holder or seat grant"),
+            };
+            Ok(Self {
+                mg_id: row.mg_id,
+                admission,
+                locator: row.locator,
+                terms: row.terms,
+                max_msats: row.max_msats,
+                signed_quote: row.signed_quote,
+                outputs_started: row.outputs_started,
+                payment_federation_id: row.payment_federation_id,
+            })
+        }
+    }
+
+    impl From<StoredSeatPurchase> for Row {
+        fn from(purchase: StoredSeatPurchase) -> Self {
+            let (holder, seat_grant) = match purchase.admission {
+                DestinationAdmission::PeerBadge { holder } => (Some(holder), None),
+                DestinationAdmission::SeatGrant { grant } => (None, Some(grant)),
+            };
+            Self {
+                mg_id: purchase.mg_id,
+                holder,
+                seat_grant,
+                locator: purchase.locator,
+                terms: purchase.terms,
+                max_msats: purchase.max_msats,
+                signed_quote: purchase.signed_quote,
+                outputs_started: purchase.outputs_started,
+                payment_federation_id: purchase.payment_federation_id,
+            }
+        }
+    }
+}
+
 /// The formed federation a transfer works on, from a formation this device
 /// ran or from a restored backup.
 pub(crate) struct TransferFederation {
     pub(crate) formation_id: FormationId,
     invite_code: InviteCode,
     federation_name: FederationName,
-    federation_size: FederationSize,
+    pub(crate) federation_size: FederationSize,
     /// MG identity, locator, and seat id of every guardian seat.
     pub(crate) seats: Vec<(PublicKey, Locator, SeatId)>,
     /// Known badge holders of the seats and of past hosts. Unknown after a
@@ -97,6 +216,8 @@ pub(crate) struct TransferFederation {
     pub(crate) holders: BTreeSet<PublicKey>,
     /// MGs that hosted a peer before a transfer moved it away.
     pub(crate) past_mgs: BTreeSet<PublicKey>,
+    /// Where the guardians come from, and so where a replacement comes from.
+    pub(crate) guardian_source: GuardianSource,
 }
 
 impl TransferFederation {
@@ -115,6 +236,27 @@ impl TransferFederation {
             .any(|(seat_mg_id, _, _)| *seat_mg_id == mg_id)
             || self.past_mgs.contains(&mg_id)
             || holder.is_some_and(|holder| self.holders.contains(&holder))
+    }
+
+    /// Refuse a replacement from another source than the federation's
+    /// guardians came from: a code-based federation is maintained from
+    /// guardian codes alone, and a verified one from verified selection
+    /// ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+    pub(crate) fn require_guardian_source(&self, source: GuardianSource) -> FaResult<()> {
+        if self.guardian_source == source {
+            return Ok(());
+        }
+        Err(FaError::InvalidIntent(
+            match self.guardian_source {
+                GuardianSource::SeatGrants => {
+                    "a guardian of a code-based federation is replaced from a guardian code"
+                }
+                GuardianSource::VerifiedSelection => {
+                    "a guardian of a verified federation is replaced through verified selection"
+                }
+            }
+            .to_owned(),
+        ))
     }
 }
 
@@ -145,6 +287,7 @@ where
     ) -> FaResult<TransferDestinationPreview> {
         let fa_id = self.fa_id()?;
         let federation = self.transfer_federation(fa_id).await?;
+        federation.require_guardian_source(GuardianSource::VerifiedSelection)?;
         let mut excluded = BTreeSet::new();
         let mut retained_service_pubkeys = BTreeMap::new();
         for (mg_id, locator, _) in &federation.seats {
@@ -185,7 +328,7 @@ where
     /// What the guardians report from `fedimintd_version`, read through the
     /// saved invite. It names f+1 guardians, so the guardian that needs a new
     /// host does not block the read.
-    async fn guardian_fedimintd_versions(
+    pub(crate) async fn guardian_fedimintd_versions(
         &self,
         federation: &TransferFederation,
         deadline: Instant,
@@ -210,6 +353,12 @@ where
         federation: &TransferFederation,
         payment_federation_id: Option<FederationId>,
     ) -> FaResult<StoredSeatPurchase> {
+        federation.require_guardian_source(GuardianSource::VerifiedSelection)?;
+        if federation.has_custody(approval.seat.mg_id, Some(approval.seat.holder)) {
+            return Err(FaError::InvalidIntent(
+                "the destination MG or holder hosts or hosted a peer of this federation".to_owned(),
+            ));
+        }
         if approval.valid_until <= Timestamp(now_secs()?) {
             return Err(FaError::SelectionReauthorizationRequired {
                 reason: crate::SelectionReauthorizationReason::PreviewExpired,
@@ -252,7 +401,9 @@ where
         }
         Ok(StoredSeatPurchase {
             mg_id: approval.seat.mg_id,
-            holder: approval.seat.holder,
+            admission: DestinationAdmission::PeerBadge {
+                holder: approval.seat.holder,
+            },
             locator: approval.seat.locator,
             terms: ResolvedFormationIntent {
                 federation_name: federation.federation_name.clone(),
@@ -269,6 +420,33 @@ where
         })
     }
 
+    /// The purchase of the seat a previewed guardian code gives: free, at
+    /// the quote the preview got.
+    pub(crate) fn seat_grant_purchase(
+        &self,
+        code: PreviewedCode,
+        federation: &TransferFederation,
+    ) -> FaResult<StoredSeatPurchase> {
+        let fedimintd_dkg_version = code.preview.fedimintd_version.dkg_version();
+        Ok(StoredSeatPurchase {
+            mg_id: code.preview.mg_id,
+            admission: DestinationAdmission::SeatGrant { grant: code.grant },
+            locator: code.locator,
+            terms: ResolvedFormationIntent {
+                federation_name: federation.federation_name.clone(),
+                federation_size: federation.federation_size,
+                plan: PlanPreference::InfiniteBestEffort,
+                fedimintd_versions: dkg_line(&fedimintd_dkg_version)?,
+                fedimintd_dkg_version,
+                max_total_msats: Some(0),
+            },
+            max_msats: 0,
+            signed_quote: Some(code.signed_quote),
+            outputs_started: false,
+            payment_federation_id: None,
+        })
+    }
+
     pub(crate) async fn transfer_federation(
         &self,
         fa_id: crate::FaId,
@@ -277,6 +455,7 @@ where
             FaRecovery::Formed(snapshot) => {
                 let (holders, past_mgs) = self.inner.store.formed_custody().await;
                 Ok(TransferFederation {
+                    guardian_source: snapshot.guardian_source,
                     invite_code: snapshot.federation_invite,
                     federation_size: FederationSize(u16::try_from(snapshot.seats.len()).map_err(
                         |_| FaError::Storage("formed federation has too many seats".to_owned()),
@@ -365,125 +544,188 @@ where
             }
         }
 
-        if purchase.signed_quote.is_none() {
-            let (signed, quote) = match self
-                .request_new_quote(
+        // A code's MG that refuses the seat because its offer changed is
+        // quoted again with the same grant, until the run's deadline, as in
+        // formation. Any other refusal ends the purchase.
+        loop {
+            if purchase.signed_quote.is_none() {
+                let signed = self
+                    .quote_destination_seat(&purchase, &client, &payment_federation, run)
+                    .await?;
+                purchase.signed_quote = Some(signed);
+                save_purchase(transfer, &purchase, fa_id, run).await?;
+            }
+
+            let signed = purchase
+                .signed_quote
+                .clone()
+                .expect("the purchase holds a quote here");
+            let verified = self.verify_quote(
+                0,
+                &signed,
+                &purchase.locator,
+                intent,
+                fa_id,
+                purchase.payment_federation_id.as_ref(),
+            )?;
+            let presentation = if verified.terms.payment.is_none() {
+                SeatPresentation::Free(FreeSeatQuote { signed, verified })
+            } else {
+                let prepared = self
+                    .fund_seat_purchase(transfer, &mut purchase, &verified, fa_id, run)
+                    .await?;
+                let Some(prepared) = prepared else {
+                    // The wallet proved the payment rejected and refunded.
+                    lease
+                        .write_guardian_transfer(fa_id, GuardianTransferWrite::Close)
+                        .await?;
+                    // The payer could not pay this quote. A new approval can
+                    // pick another payer.
+                    return Err(FaError::SelectionReauthorizationRequired {
+                        reason: crate::SelectionReauthorizationReason::SelectedPayerUnavailable,
+                        failure: None,
+                    });
+                };
+                SeatPresentation::Paid {
+                    quote: PaidSeatQuote { signed, verified },
+                    prepared,
+                }
+            };
+            let created = match self
+                .present_seat(
+                    &transfer.transfer_id,
                     0,
                     &client,
                     &purchase.locator,
-                    intent,
                     fa_id,
-                    // Without a quote nothing is reserved or paid yet, so
-                    // a destination that no longer sells this seat needs a
-                    // new selection, which closes the transfer below.
-                    QuoteAttemptPolicy::ReplaceableSelection,
-                    purchase.payment_federation_id.as_ref(),
-                    Some(&payment_federation),
+                    presentation,
                     run,
                 )
                 .await
             {
-                Ok(quoted) => quoted,
-                // No quote and no reservation: nothing is at risk, and a
-                // retry with the same payer and approval cannot succeed.
-                Err(error @ FaError::SelectionReauthorizationRequired { .. }) => {
+                // A replay of a quote the MG already accepted returns the
+                // existing seat, so these refusals mean no seat was created:
+                // the code was used by another quote or revoked, or the MG is
+                // full.
+                Err(FaError::Mg(failure))
+                    if purchase.admission.seat_grant().is_some()
+                        && matches!(
+                            failure.cause,
+                            MgCause::SeatGrantUnusable | MgCause::CapacityExhausted
+                        ) =>
+                {
                     lease
                         .write_guardian_transfer(fa_id, GuardianTransferWrite::Close)
                         .await?;
-                    return Err(error);
+                    return Err(code_failure(SeatGrantError::from_mg_failure(&failure)));
                 }
-                Err(error) => return Err(error),
+                created => created?,
             };
-            if purchase.max_msats < quote.terms.price_msats {
-                lease
-                    .write_guardian_transfer(fa_id, GuardianTransferWrite::Close)
-                    .await?;
-                return Err(FaError::SelectionReauthorizationRequired {
-                    reason: crate::SelectionReauthorizationReason::QuoteTotalExceedsLimit,
-                    failure: None,
-                });
+            match created {
+                SeatCreation::Accepted(acceptance) => {
+                    return Ok(StoredDestinationSeat {
+                        mg_id: purchase.mg_id,
+                        locator: purchase.locator,
+                        seat_id: acceptance.seat_id,
+                        guardian_fee_account: Some(acceptance.guardian_fee_account),
+                        holder: purchase.admission.holder(),
+                    });
+                }
+                SeatCreation::Refused(refusal) => {
+                    if let Some(proof) = refusal.release_proof {
+                        run.call("releasing refused destination seat payment", || {
+                            Ok(self
+                                .inner
+                                .ports
+                                .payments
+                                .release_seat_payment_reservation(proof))
+                        })
+                        .await?
+                        .map_err(|error| FaError::Payment(error.to_string()))?;
+                    }
+                    if purchase.admission.seat_grant().is_some() {
+                        // The MG signed the refusal, so the quote allocated
+                        // nothing and the grant is still unused.
+                        purchase.signed_quote = None;
+                        save_purchase(transfer, &purchase, fa_id, run).await?;
+                        continue;
+                    }
+                    lease
+                        .write_guardian_transfer(fa_id, GuardianTransferWrite::Close)
+                        .await?;
+                    // As in Pay-and-create: the refusing MG is not available
+                    // for this approval, and a new preview picks another.
+                    return Err(FaError::SelectionReauthorizationRequired {
+                        reason: crate::SelectionReauthorizationReason::SelectedMgUnavailable,
+                        failure: Some(refusal.error),
+                    });
+                }
             }
-            purchase.signed_quote = Some(signed);
-            save_purchase(transfer, &purchase, fa_id, run).await?;
         }
+    }
 
-        let signed = purchase
-            .signed_quote
-            .clone()
-            .expect("the purchase holds a quote here");
-        let verified = self.verify_quote(
-            0,
-            &signed,
-            &purchase.locator,
-            intent,
-            fa_id,
-            purchase.payment_federation_id.as_ref(),
-        )?;
-        let presentation = if verified.terms.payment.is_none() {
-            SeatPresentation::Free(FreeSeatQuote { signed, verified })
-        } else {
-            let prepared = self
-                .fund_seat_purchase(transfer, &mut purchase, &verified, fa_id, run)
-                .await?;
-            let Some(prepared) = prepared else {
-                // The wallet proved the payment rejected and refunded.
-                lease
-                    .write_guardian_transfer(fa_id, GuardianTransferWrite::Close)
-                    .await?;
-                // The payer could not pay this quote. A new approval can
-                // pick another payer.
-                return Err(FaError::SelectionReauthorizationRequired {
-                    reason: crate::SelectionReauthorizationReason::SelectedPayerUnavailable,
-                    failure: None,
-                });
-            };
-            SeatPresentation::Paid {
-                quote: PaidSeatQuote { signed, verified },
-                prepared,
-            }
+    /// Quote the destination seat. A quote that cannot succeed closes the
+    /// transfer, since nothing is reserved or paid without a quote: a
+    /// selected MG that no longer sells this seat needs a new selection, and
+    /// a code its MG no longer honours needs a new code.
+    async fn quote_destination_seat(
+        &self,
+        purchase: &StoredSeatPurchase,
+        client: &MgClient<F::Client>,
+        payment_federation: &OnceCell<FederationId>,
+        run: DriverRun<'_>,
+    ) -> FaResult<SignedResponse<GetQuoteResponse>> {
+        let fa_id = self.fa_id()?;
+        let close = || async {
+            run.lease()
+                .write_guardian_transfer(fa_id, GuardianTransferWrite::Close)
+                .await
         };
-        match self
-            .present_seat(
-                &transfer.transfer_id,
+        let seat_grant = purchase.admission.seat_grant();
+        let quoted = self
+            .request_new_quote(
                 0,
-                &client,
+                client,
                 &purchase.locator,
+                &purchase.terms,
                 fa_id,
-                presentation,
+                // A code's grant is never swapped for a selection.
+                if seat_grant.is_some() {
+                    QuoteAttemptPolicy::ExactRecovery
+                } else {
+                    QuoteAttemptPolicy::ReplaceableSelection
+                },
+                purchase.payment_federation_id.as_ref(),
+                Some(payment_federation),
+                seat_grant,
                 run,
             )
-            .await?
-        {
-            SeatCreation::Accepted(acceptance) => Ok(StoredDestinationSeat {
-                mg_id: purchase.mg_id,
-                locator: purchase.locator,
-                seat_id: acceptance.seat_id,
-                guardian_fee_account: Some(acceptance.guardian_fee_account),
-                holder: Some(purchase.holder),
-            }),
-            SeatCreation::Refused(refusal) => {
-                if let Some(proof) = refusal.release_proof {
-                    run.call("releasing refused destination seat payment", || {
-                        Ok(self
-                            .inner
-                            .ports
-                            .payments
-                            .release_seat_payment_reservation(proof))
-                    })
-                    .await?
-                    .map_err(|error| FaError::Payment(error.to_string()))?;
-                }
-                lease
-                    .write_guardian_transfer(fa_id, GuardianTransferWrite::Close)
-                    .await?;
-                // As in Pay-and-create: the refusing MG is not available for
-                // this approval, and a new preview picks another.
-                Err(FaError::SelectionReauthorizationRequired {
-                    reason: crate::SelectionReauthorizationReason::SelectedMgUnavailable,
-                    failure: Some(refusal.error),
-                })
+            .await;
+        let (signed, quote) = match quoted {
+            Ok(quoted) => quoted,
+            // A retry with the same payer and approval cannot succeed.
+            Err(error @ FaError::SelectionReauthorizationRequired { .. }) => {
+                close().await?;
+                return Err(error);
             }
+            Err(FaError::Mg(failure)) if seat_grant.is_some() => {
+                let error = SeatGrantError::from_mg_failure(&failure);
+                if error == SeatGrantError::Unreachable {
+                    return Err(failure.into());
+                }
+                close().await?;
+                return Err(code_failure(error));
+            }
+            Err(error) => return Err(error),
+        };
+        if purchase.max_msats < quote.terms.price_msats {
+            close().await?;
+            return Err(FaError::SelectionReauthorizationRequired {
+                reason: crate::SelectionReauthorizationReason::QuoteTotalExceedsLimit,
+                failure: None,
+            });
         }
+        Ok(signed)
     }
 
     /// Fund the purchase's paid quote, or replay its existing funding.
@@ -616,6 +858,13 @@ where
     }
 }
 
+/// The failure of the one guardian code a replacement uses.
+pub(crate) fn code_failure(error: SeatGrantError) -> FaError {
+    FaError::SeatGrants {
+        failures: vec![SeatGrantFailure { index: 0, error }],
+    }
+}
+
 /// Save the purchase's progress in its transfer row.
 async fn save_purchase(
     transfer: &StoredGuardianTransfer,
@@ -657,7 +906,7 @@ fn purchase_requirements(
 
 /// The Fedimint line most of the answering guardians run, and the newer one
 /// on a tie. During an upgrade the guardians can disagree.
-fn federation_dkg_line(versions: &[String]) -> FaResult<FedimintdDkgVersion> {
+pub(crate) fn federation_dkg_line(versions: &[String]) -> FaResult<FedimintdDkgVersion> {
     let mut lines = BTreeMap::<FedimintdDkgVersion, usize>::new();
     for version in versions {
         if let Ok(version) = version.parse::<FedimintdVersion>() {

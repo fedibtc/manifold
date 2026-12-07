@@ -1,11 +1,12 @@
 # REQ-seat-capacity-default: Sell only the seats the host can carry
 
 Source: MG operator sizing, the measured per-seat memory budget, the seat
-cost simulation's CPU benchmark, and operators whose hosts share a capped
-internet plan.
+cost simulation's CPU benchmark, operators whose hosts share a capped
+internet plan, and Fedi's caution that per-seat memory on long-lived
+federations is not yet measured.
 
 The MG limits seats from **available** RAM at runtime: one seat per whole
-per-seat budget, by default 1,229 MiB (about 1.2 GiB). For memory, GB means
+per-seat budget, by default 1,024 MiB (1 GiB). For memory, GB means
 GiB (2³⁰ bytes, the kernel's binary units); for data it means 10⁹ bytes. A fractional budget truncates toward fewer
 seats. Onboarding asks for no seat count: the operator limit starts
 automatic, and the operator can set one later. It does ask whether the
@@ -17,7 +18,7 @@ Available RAM is `MemAvailable`, lowered to the cgroup headroom
 
 ## Runtime limits
 
-Admission sells up to the lowest of six limits on total seats:
+Admission sells up to the lowest of seven limits on total seats:
 
 - the operator's maximum, which only the operator writes. It may be
   automatic: no operator cap, so the other limits decide. Setup leaves
@@ -26,19 +27,24 @@ Admission sells up to the lowest of six limits on total seats:
   MG's seat processes, divided by the budget. Running seats count toward
   their own budget, so they do not lower the limit as they grow. Until the
   first sample it is 4;
-- a policy limit, the setup-payment publication's `max_seats_per_mg_v2`
+- a policy limit, the effective feature policy's `max_seats_per_mg_v2`
   (default 12);
 - a CPU limit: the host's measured CPU capacity divided by the
   publication's `seat_cpu_iterations_per_sec`, rounded down. Without that
   field there is no CPU limit;
 - a disk limit: the size of the filesystem holding the MG data directory
-  divided by the publication's `seat_disk_gb` (default 80 GB), rounded down
-  ([Disk](#disk)). Without a measurement there is no disk limit;
+  divided by the publication's `seat_disk_gb` (default 80 GB), or on btrfs
+  its `seat_disk_gb_btrfs` (default 160 GB), rounded down ([Disk](#disk)).
+  Without a measurement there is no disk limit;
 - a data limit: the operator's monthly data budget divided by the
   publication's `seat_monthly_data_gb` (default 65 GB), rounded down. It
-  binds only when the operator gave a budget in GB.
+  binds only when the operator gave a budget in GB;
+- an unlock limit: the seats the MG has unlocked so far, from the
+  publication's `seat_unlock_start_seats` and `seat_unlock_per_week`
+  (default 3 and 3) ([Unlock](#unlock)).
 
-The publication's `seat_memory_budget_mib_v2` replaces the default budget
+The effective feature snapshot (37710, or the legacy 37707 projection before admission)
+supplies `seat_memory_budget_mib_v3`, which replaces the default budget
 ([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)).
 So Fedi can raise or lower capacity across MGs without an operator action
 and without a release.
@@ -103,13 +109,47 @@ stay. The replaced value stays in `offer_state.pre_automatic_max_seats`, so it
 can be restored. The migration replaces the offer epoch, because the first
 memory value of 4 can take the last free slot.
 
-The MG writes the runtime limits and the publication's inputs at start, on
+The MG writes the runtime limits and the publication's inputs at start,
+from the publication it retained, before it serves any seat request, and
+does not start if that write fails; then on
 each newly admitted publication, and every 5 minutes. The CPU and disk
-limits change only with the publication. The memory limit falls at once and rises
+limits change only with the publication, the unlock limit also with each
+whole week. The memory limit falls at once and rises
 only after three consecutive samples allow it, so a transient spike does not
 open and close the offer. A runtime or data limit below the active seat count
 only stops new sales. It does not stop a seat. Each write keeps the offer-epoch
 invariants of [SPEC-quote-settlement](./SPEC-quote-settlement.md).
+
+## Unlock
+
+A seat's memory grows with its federation's history, and the per-seat
+budget was measured on young federations ([Measurement
+basis](#measurement-basis)). Until long-lived federations are measured, an
+MG takes on seats over weeks rather than filling the host at once, so Fedi
+sees how seats grow on a host before it carries many.
+
+The MG keeps an unlock clock: when it started and the seats that were
+active (not decommissioned and not transferred out) then. The unlock limit
+is those seats plus the publication's `seat_unlock_start_seats`, plus
+`seat_unlock_per_week` for each whole week (7 × 86,400 seconds) since the
+clock started. A clock set back before the start counts no week. A host
+without a real-time clock can start near 1970 until NTP sets its time, so a
+clock that started before the release's build date started at no credible
+time. It counts no week until the MG has stored a new start, with the same
+seats, once its own time is past that date. Correcting the time then credits no week the host never ran. The clock
+starts at the first start of the release that brings the limit, so an MG
+that upgraded with seats keeps them and can sell the start figure more at
+once, so no operator sees sales stop at the upgrade; a new MG starts at the
+start figure. A restore starts it again with the restored
+seats, which already run on the host. The clock is the MG's own and is not
+in its backup.
+
+Both figures come from the publication, so Fedi can tune the ramp without a
+release: a rate of 0 holds every MG at its start, and a start of 256, the
+most seats a publication can allow one MG, turns the ramp off. Like the
+memory budget, the figures have defaults, so the caution applies from the
+release that brings the limit, before Fedi publishes. The limit joins the
+others in the `seat capacity` event as `unlock_max_seats`.
 
 ## Disk
 
@@ -143,6 +183,23 @@ seats that cost almost nothing, and one that would stop every MG.
 The figure does not model writes per seat. Fedi measures those across the
 fleet (`cgroup_block_write_bytes` in the resource sample) and moves the
 figure when they change, for example when seats sync less often.
+
+What a seat writes per sync depends on the filesystem, so btrfs has its own
+figure, `seat_disk_gb_btrfs`, by default twice the general one: 160 GB, 12
+seats on the 2 TB drive of a StartOS server. btrfs copies its metadata tree
+on every sync, about 90 KB however little the seat stores, against about
+5 KB on ext4 and 6 KB on ZFS in a lab measurement of the seats' sync
+pattern, so the same drive wears out many times sooner. On a btrfs on one
+device, the MG turns off copy-on-write for the seats' new files
+(`mg_core::nocow`); turning it off for the whole data directory halved what
+the seats wrote in the lab. On several devices (RAID1 or RAID10) it keeps
+copy-on-write, and turns it back on for new files if the filesystem gained
+a device, since btrfs repairs only copy-on-write data from a mirror, and a
+seat database's log replay stops silently at a bad record. The figure
+stays until Fedi's fleet measurements move it. StartOS formats or converts
+every data volume to btrfs, so its hosts cannot choose another filesystem. Every other kind, including one the MG cannot name, takes the
+general figure. The MG names the kind by its `statfs` magic, read at daemon
+start with the size.
 
 ## Data budget
 
@@ -209,12 +266,12 @@ averages, which is the evidence for tuning those maximums and, later, for
 relaxing the policy limit. Re-measure once seats
 carry weeks of mainnet-like history before treating the per-seat budget as
 settled; the young-federation measurement is the weakest part of this
-basis.
+basis, which is why seats unlock over weeks ([Unlock](#unlock)).
 
 The budget moved from 1.5 GiB to 1.2 GiB as a conservative first step after
 a 7-guardian federation under a 30-minute payment and ecash workload measured
-`fedimintd` at 129 MiB peak RSS per seat with a bounded blocking pool. The
-publication can move it further without a release.
+`fedimintd` at 129 MiB peak RSS per seat with a bounded blocking pool, and to
+1 GiB from 0.1.20. The publication can move it further without a release.
 
 Peak RSS depends on the host's transparent huge page mode. With
 `transparent_hugepage=always`, a local 10-guardian federation with production

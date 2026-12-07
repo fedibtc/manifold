@@ -23,6 +23,7 @@ beforeEach(() => {
       fman_name: 'blissful-chiffchaff',
       service_pubkey: 'abc',
       nostr: { state: 'not_observed', checked_at: 1_760_000_000 },
+      badgeless_mg: true,
       fman_version: { current: '0.1.0', latest: null, update_required: false }
     }
   } as ReturnType<typeof useOnboarding>);
@@ -46,8 +47,9 @@ it('should render the brand and every nav item', () => {
 
   screen.getByText('Manifold Fedimint Guardian');
   screen.getByText('blissful-chiffchaff');
+  // Mobile notifications reads "…, new" while no phone is linked.
   for (const item of NAV_ITEMS) {
-    screen.getByRole('link', { name: item.label });
+    screen.getByRole('link', { name: (name) => name.startsWith(item.label) });
   }
 });
 

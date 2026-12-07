@@ -3,10 +3,10 @@
 ## Status
 
 Paid quoting checks the authenticated common setup-payment membership and quotes a configured gross price; minimum-net-revenue pricing remains unimplemented.
+Quoting from a SeatGrant is implemented on the MG; no FA presents one yet.
 
 The guardian transfer verbs `PullSeat`, `TransferSeat`, `ReplaceSeatBinding`,
-and `RemoveSeat` are implemented in normal daemon builds. The setup-payment
-policy's `guardian_transfer_v2` flag controls whether an MG starts new
+and `RemoveSeat` are implemented in normal daemon builds. The effective feature policy's `guardian_transfer_v2` flag controls whether an MG starts new
 transfers. Without the flag, the MG uses the environment default (off only
 in production). While transfer is off, an MG answers a `PullSeat` or
 `TransferSeat` that would start a transfer with `UnsupportedVerb`;
@@ -51,7 +51,10 @@ covers every current verb, including the guardian transfer whose
 `TransferSeat` carries the destination's admission proof. Releases before
 it changed verb shapes without a version, so an MG from before `GetVersion`
 promises no current shape. A change to a verb's wire shape or a new verb
-takes the next version. The answer is a
+takes the next version. Version 2 added `GetFedimintStats`. Version 3 lets
+`TransferSeat` leave out the admission proof, which a source seat that came
+from a SeatGrant does not need, so an MG without a badge can take such a
+seat ([SPEC-guardian-transfer](./SPEC-guardian-transfer.md)). The answer is a
 constant of the build and reads no state; it describes the build, not
 whether the policy lets the MG start a transfer. A reader ignores fields it
 does not know. An MG from before `GetVersion` answers with the RPC layer's
@@ -285,11 +288,30 @@ configured the MG cannot enroll a Holder authorization, so the verb
 answers `UnsupportedVerb` rather than an empty document, which would let a
 verifier read "not participating" as "participating but untrusted".
 
-The protocol also declares `GetFedimintStats`; this daemon profile returns
-`UnsupportedVerb` for it. For each signed seat-scoped verb it first verifies
-the envelope and checks seat ownership; a missing or wrong-owner seat
-therefore remains `UnknownSeat`, while an owned seat reaches
-`UnsupportedVerb`. Unsupported operations do not create an authentication
+`GetFedimintStats` (added in MG API version 2) is a read-only projection of
+the authorized seat's own guardian. It reports custodied value (the walletv2
+audit), wallets that uploaded a backup in the last 30 days, and Lightning plus
+on-chain volume over the 1008 and 4320 module consensus blocks before the
+current 144-block bucket (about 7 and 30 days; flows appear once their bucket
+ends). Each windowed figure says whether this guardian observed the whole
+window: volume windows are complete once the module's counters started before
+the window's first bucket, and the backup window is
+complete when the seat was formed with the federation or has held the seat
+for 30 days, because client backups are guardian-local and do not move with a
+seat. The MG keeps the first successful backup-count observation for each UTC
+date in that seat's local database, even if the FA never queries it. No
+individual backup IDs enter the sample. Current and historical wallet counts
+come from those same daily readings. The comparison baseline is exactly 30 UTC
+dates earlier; a missed day or a move does not produce a zero or a backfill.
+Custody and payment volume are not sampled by this mechanism.
+
+The verb answers `WrongState` before the seat is formed and after
+decommission, and `SeatUnavailable` while its `fedimintd` cannot answer. An MG reports only its own view; the FA combines guardians'
+answers, so no single MG's figures are federation truth.
+
+For each signed seat-scoped verb the daemon first verifies the envelope and
+checks seat ownership; a missing or wrong-owner seat therefore remains
+`UnknownSeat`. Unsupported operations do not create an authentication
 bypass, signature oracle, or seat-existence oracle.
 
 The signed commitment response roster is `GetQuote` and `CreateSeat`.
@@ -319,7 +341,10 @@ Adding a wire verb without a trait method fails compilation.
 `GetQuote` applies release policy before quoting: the requested
 fedimintd version must equal the release's sole supported version, the
 federation size must be between 7 and 20 inclusive, and the selected plan must
-exactly match a currently offered plan. For a paid plan, the named payment
+exactly match a currently offered plan. A request that presents a SeatGrant
+instead allows 4 through 20 guardians and always quotes the free plan, whatever
+price the MG offers publicly
+([SPEC-seat-grant](./SPEC-seat-grant.md)). For a paid plan, the named payment
 federation must be a member of the accepted common setup-payment set — read
 from the same database snapshot as the offer epoch, so a quote can never
 outlive a removal without an epoch change — and its wallet must already be
@@ -363,7 +388,10 @@ including `UnsupportedVersion`, `UnsupportedFederationSize`,
 `PlanNotOffered`, `PaymentFederationNotAccepted` (both at `GetQuote` only),
 and retryable `PaymentFederationUnavailable`,
 `InvalidPayment`, `UnknownSeat`, `WrongState`,
-`SeatUnavailable`, `InvalidDkgInput`, and `FederationIsRunning`.
+`SeatUnavailable`, `InvalidDkgInput`, `FederationIsRunning`, and
+`SeatGrantUnusable` (a used, revoked or other-install SeatGrant, at `GetQuote` and
+`CreateSeat`; [SPEC-seat-grant](./SPEC-seat-grant.md)). An old FA never
+presents a grant, so it never receives the last.
 A refusal of a paid presentation is not an error: it is a signed `CreateSeat`
 refusal carrying the refund transaction, and `OfferChanged` — a quote presented
 under a superseded offer epoch — is the only reason one is issued.

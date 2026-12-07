@@ -25,7 +25,9 @@
 //!
 //! Bearer-token hygiene: raw OOB
 //! tokens are never logged and never persisted by this crate; a received
-//! token exists in memory only for the duration of [`Wallet::receive`].
+//! token exists in memory only for the duration of [`Wallet::receive`]. An
+//! ecash payout's token lives only in the spend's operation metadata, which
+//! the pinned client writes, and is read back from there for the operator.
 
 #[cfg(test)]
 mod authority_surface_tests;
@@ -35,6 +37,7 @@ mod guardian_fee;
 mod payee;
 #[cfg(test)]
 mod payout_contract_tests;
+mod payout_ecash;
 mod payout_job;
 mod payout_job_status;
 mod payout_native;
@@ -46,7 +49,7 @@ pub mod setup_payment_policy;
 mod wallet_drain;
 
 pub(crate) use payout_job::DestinationCap;
-pub(crate) use payout_native::{await_payout, payout_for_request, payout_status, start_payout};
+pub(crate) use payout_native::{await_payout, payout_status};
 
 pub use mg_core::db::WalletOrigin;
 pub use mg_core::guardian_fee::GuardianFeeAccountKey;
@@ -149,6 +152,18 @@ pub enum WalletError {
     JoinTimedOut {
         /// Federation whose attempt exceeded the reporting budget.
         federation_id: FederationId,
+    },
+
+    /// Another task is opening this scope's client. A status read refuses
+    /// rather than waits, because an open can be a recovery scan with no
+    /// time bound.
+    #[error("wallet client for federation {federation_id} is still opening")]
+    ClientOpening {
+        /// Federation whose client is being opened.
+        federation_id: FederationId,
+        /// The stored client is a recovery that has not finished, so the
+        /// open is that recovery's scan.
+        recovering: bool,
     },
 
     /// Any other client failure (open, join, spend, balance).
@@ -277,6 +292,26 @@ fn warn_recovery_stalled(
     );
 }
 
+/// What a caller does while another task is opening the client it needs.
+///
+/// An open can run a recovery scan, which has no time bound. Callers that act
+/// on the client wait for it; status reads refuse, so that an operator screen
+/// answers instead of hanging behind the open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OpenWait {
+    /// Wait for the open to finish.
+    Wait,
+    /// Fail with [`WalletError::ClientOpening`] instead.
+    Refuse,
+}
+
+impl OpenWait {
+    /// `Wait` for a caller that waits for its answer, `Refuse` for a read.
+    pub(crate) fn when(wait: bool) -> Self {
+        if wait { Self::Wait } else { Self::Refuse }
+    }
+}
+
 /// One payment client and, for every guarded seat, one guardian-fee client per
 /// federation under one data directory and mnemonic-derived wallet secret.
 pub struct Wallet {
@@ -384,9 +419,7 @@ impl Wallet {
         let prefixes = load_prefixes(&database).await?;
         Ok(Self {
             database,
-            connectors: ConnectorRegistry::build_from_client_defaults()
-                .bind()
-                .await?,
+            connectors: ConnectorRegistry::build_from_client_defaults().bind().await,
             prefixes: Arc::new(RwLock::new(prefixes)),
             prefix_allocation: Mutex::new(()),
             _data_dir_lock: data_dir_lock,
@@ -410,6 +443,7 @@ impl Wallet {
             ClientScope::Payment(invite_code.federation_id()),
             JOIN_ATTEMPT_TIMEOUT,
             None,
+            OpenWait::Wait,
         )
         .await
     }
@@ -420,9 +454,10 @@ impl Wallet {
         scope: ClientScope,
         timeout: std::time::Duration,
         guardian_key: Option<&GuardianFeeAccountKey>,
+        wait: OpenWait,
     ) -> Result<FederationId, WalletError> {
         ensure_public_invite(invite_code)?;
-        self.join_inner(invite_code, scope, timeout, guardian_key)
+        self.join_inner(invite_code, scope, timeout, guardian_key, wait)
             .await
     }
 
@@ -432,9 +467,15 @@ impl Wallet {
         scope: ClientScope,
         preview_timeout: std::time::Duration,
         guardian_key: Option<&GuardianFeeAccountKey>,
+        wait: OpenWait,
     ) -> Result<FederationId, WalletError> {
         let federation_id = scope.federation_id();
-        let _joining = self.join_exclusion(scope.clone()).await;
+        // Checked before the exclusion too, so a caller that refuses to wait
+        // is refused only while an open is really running.
+        if self.federations.read().await.contains_key(&scope) {
+            return Ok(federation_id);
+        }
+        let _joining = self.open_exclusion(scope.clone(), wait).await?;
         if self.federations.read().await.contains_key(&scope) {
             return Ok(federation_id);
         }
@@ -637,10 +678,7 @@ impl Wallet {
         validate_scope_config(scope, &config)?;
         let required_mints = required_mint_modules(&config)?;
         ensure_mint_recoveries_finished(database, &required_mints).await?;
-        client
-            .wait_for_all_active_state_machines()
-            .await
-            .context("settle output state machines from completed federation recovery")?;
+        client.wait_for_all_active_state_machines().await;
         mark_recovery_ready(database).await
     }
 
@@ -682,10 +720,7 @@ impl Wallet {
         validate_scope_config(scope, &client.config().await)?;
         // Mint recovery can create output state machines. Their notes are not
         // spendable until they finish, so do not publish a premature balance.
-        client
-            .wait_for_all_active_state_machines()
-            .await
-            .with_context(|| format!("settle recovered mint outputs for {operation}"))?;
+        client.wait_for_all_active_state_machines().await;
         mark_recovery_ready(database).await?;
         Ok(client)
     }
@@ -695,13 +730,20 @@ impl Wallet {
         invite_code: &InviteCode,
         seat_id: &fedi_decentralized_service_manifold_guardian::SeatId,
         key: &GuardianFeeAccountKey,
+        wait: OpenWait,
     ) -> anyhow::Result<ClientHandleArc> {
         let scope = ClientScope::Guardian {
             federation_id: invite_code.federation_id(),
             seat_id: seat_id.to_string(),
         };
-        self.join_with_timeout(invite_code, scope.clone(), JOIN_ATTEMPT_TIMEOUT, Some(key))
-            .await?;
+        self.join_with_timeout(
+            invite_code,
+            scope.clone(),
+            JOIN_ATTEMPT_TIMEOUT,
+            Some(key),
+            wait,
+        )
+        .await?;
         self.federations
             .read()
             .await
@@ -710,15 +752,62 @@ impl Wallet {
             .context("open guardian-fee client")
     }
 
-    async fn join_exclusion(&self, scope: ClientScope) -> tokio::sync::OwnedMutexGuard<()> {
-        let join_lock = {
-            let mut locks = self.join_locks.lock().await;
-            locks
-                .entry(scope)
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
+    /// Whether `scope` has a client to open from its own database, so opening
+    /// it needs no config download.
+    pub(crate) async fn scope_initialized(&self, scope: &ClientScope) -> bool {
+        if self.federations.read().await.contains_key(scope) {
+            return true;
+        }
+        let Some(prefix) = self.prefixes.read().await.get(scope).copied() else {
+            return false;
         };
-        join_lock.lock_owned().await
+        Client::is_initialized(&self.database.with_prefix(prefix.consensus_encode_to_vec())).await
+    }
+
+    async fn join_exclusion(&self, scope: ClientScope) -> tokio::sync::OwnedMutexGuard<()> {
+        self.join_lock(scope).await.lock_owned().await
+    }
+
+    /// The join exclusion for `scope`, or, for a caller that refuses to wait,
+    /// [`WalletError::ClientOpening`] while another task holds it.
+    async fn open_exclusion(
+        &self,
+        scope: ClientScope,
+        wait: OpenWait,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, WalletError> {
+        match wait {
+            OpenWait::Wait => Ok(self.join_exclusion(scope).await),
+            OpenWait::Refuse => {
+                let lock = self.join_lock(scope.clone()).await;
+                match lock.try_lock_owned() {
+                    Ok(guard) => Ok(guard),
+                    Err(_) => Err(WalletError::ClientOpening {
+                        federation_id: scope.federation_id(),
+                        recovering: self.stored_recovery_unfinished(&scope).await,
+                    }),
+                }
+            }
+        }
+    }
+
+    /// Whether `scope`'s stored client is a recovery the MG has not marked
+    /// ready. Reads the stored state only; a scope with none is not recovering.
+    async fn stored_recovery_unfinished(&self, scope: &ClientScope) -> bool {
+        let Some(prefix) = self.prefixes.read().await.get(scope).copied() else {
+            return false;
+        };
+        let database = self.database.with_prefix(prefix.consensus_encode_to_vec());
+        recovery_needs_ready_marker(&database)
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn join_lock(&self, scope: ClientScope) -> Arc<Mutex<()>> {
+        let mut locks = self.join_locks.lock().await;
+        locks
+            .entry(scope)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     /// Exclude concurrent payout starts in one wallet scope.
@@ -742,10 +831,13 @@ impl Wallet {
         federation_id: FederationId,
         raw_token: &str,
     ) -> Result<Amount, WalletError> {
-        let notes: OOBNotes = raw_token
-            .trim()
-            .parse()
-            .map_err(WalletError::InvalidToken)?;
+        let notes: OOBNotes =
+            raw_token
+                .trim()
+                .parse()
+                .map_err(|err: fedimint_mint_client::OOBNotesParseError| {
+                    WalletError::InvalidToken(err.into())
+                })?;
         if notes.federation_id_prefix() != federation_id.to_prefix() {
             return Err(WalletError::WrongFederation {
                 selected: federation_id,
@@ -764,14 +856,7 @@ impl Wallet {
             // instead of failing: the reissue operation id is deterministic
             // in the notes, so the retry can find it (see
             // [`reissue_operation_id`]).
-            Err(err)
-                if matches!(
-                    err.downcast_ref::<ReissueExternalNotesError>(),
-                    Some(ReissueExternalNotesError::AlreadyReissued)
-                ) =>
-            {
-                reissue_operation_id(&notes)
-            }
+            Err(ReissueExternalNotesError::AlreadyReissued) => reissue_operation_id(&notes),
             Err(err) => return Err(WalletError::ReceiveFailed(format!("{err:#}"))),
         };
         let mut updates = mint
@@ -816,7 +901,10 @@ impl Wallet {
     /// Current ecash balance in one federation.
     pub async fn balance(&self, federation_id: FederationId) -> Result<Amount, WalletError> {
         let client = self.client(federation_id).await?;
-        Ok(client.get_balance_for_btc().await?)
+        Ok(client
+            .get_balance_for_btc()
+            .await
+            .map_err(anyhow::Error::from)?)
     }
 
     /// Every federation this wallet has joined.
@@ -841,6 +929,16 @@ impl Wallet {
             .read()
             .await
             .contains_key(&ClientScope::Payment(federation_id))
+    }
+
+    /// Whether this process started opening the payment client of
+    /// `federation_id`. Once it has, [`client_open_once`] refuses every
+    /// further open, so only a restart can make a failed join succeed.
+    pub(crate) async fn payment_open_attempted(&self, federation_id: FederationId) -> bool {
+        self.open_attempted
+            .lock()
+            .await
+            .contains(&ClientScope::Payment(federation_id))
     }
 
     /// Every durable payment scope, whether or not its client is open now.
@@ -955,11 +1053,21 @@ impl Wallet {
     }
 
     async fn client(&self, federation_id: FederationId) -> Result<ClientHandleArc, WalletError> {
+        self.client_with(federation_id, OpenWait::Wait).await
+    }
+
+    /// The payment client, opening a retained one if needed. `wait` decides
+    /// what happens while another task is opening it.
+    pub(crate) async fn client_with(
+        &self,
+        federation_id: FederationId,
+        wait: OpenWait,
+    ) -> Result<ClientHandleArc, WalletError> {
         let scope = ClientScope::Payment(federation_id);
         if let Some(client) = self.federations.read().await.get(&scope).cloned() {
             return Ok(client);
         }
-        let _opening = self.join_exclusion(scope.clone()).await;
+        let _opening = self.open_exclusion(scope.clone(), wait).await?;
         if let Some(client) = self.federations.read().await.get(&scope).cloned() {
             return Ok(client);
         }
@@ -1202,9 +1310,30 @@ async fn load_prefixes(database: &Database) -> anyhow::Result<BTreeMap<ClientSco
     Ok(prefixes)
 }
 
+/// The durable prefix of `scope`, allocating one if it has none.
+///
+/// A join cancelled between this commit and the in-memory record leaves a
+/// mapping the wallet does not know about yet; reusing it keeps a retried join
+/// from mapping one scope twice, which [`load_prefixes`] refuses at the next
+/// open.
 async fn reserve_prefix(database: &Database, scope: &ClientScope) -> anyhow::Result<u64> {
     let global = global_db(database);
     let mut tx = global.begin_transaction().await;
+    let encoded_scope = scope.consensus_encode_to_vec();
+    let existing = tx
+        .raw_find_by_prefix(&[PREFIX_FEDERATION_KEY])
+        .await?
+        .filter(|(_, value)| std::future::ready(*value == encoded_scope))
+        .map(|(key, _)| key)
+        .collect::<Vec<_>>()
+        .await;
+    if let Some(key) = existing.first() {
+        anyhow::ensure!(key.len() > 1, "invalid federation prefix mapping key");
+        return Ok(u64::consensus_decode_whole(
+            &key[1..],
+            &ModuleDecoderRegistry::default(),
+        )?);
+    }
     let next = match tx.raw_get_bytes(NEXT_PREFIX_KEY).await? {
         Some(value) => u64::consensus_decode_whole(&value, &ModuleDecoderRegistry::default())?,
         None => 1,
@@ -1215,7 +1344,7 @@ async fn reserve_prefix(database: &Database, scope: &ClientScope) -> anyhow::Res
         .context("federation prefix counter exhausted")?;
     tx.raw_insert_bytes(NEXT_PREFIX_KEY, &following.consensus_encode_to_vec())
         .await?;
-    tx.raw_insert_bytes(&scope_key(next), &scope.consensus_encode_to_vec())
+    tx.raw_insert_bytes(&scope_key(next), &encoded_scope)
         .await?;
     tx.commit_tx().await;
     Ok(next)
@@ -1491,7 +1620,7 @@ fn v1_gateway_unavailable(
 async fn client_builder(
     guardian_key: Option<&GuardianFeeAccountKey>,
 ) -> anyhow::Result<fedimint_client::ClientBuilder> {
-    let mut builder = Client::builder().await?;
+    let mut builder = Client::builder().await;
     builder.with_module(MintClientInit);
     builder.with_module(MintV2ClientInit);
     builder.with_module(LightningClientInit::default());

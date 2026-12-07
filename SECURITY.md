@@ -14,13 +14,12 @@ The default development shell's PeerBadge SDK, Fedi, and Fedimint source
 inputs are public and pinned in the lockfiles. Neither local builds nor CI need
 a cross-repository GitHub token to fetch them.
 
-SelfCI configures the public `fedibtc` Cachix cache as pull-only with
-`skipPush: true`; pull-request jobs must never hold cache write access, because
-a fork or compromised PR that can push to the cache can poison binaries every
-consumer substitutes. The publish workflow — which runs only on `master` pushes
-and manual dispatch — pushes the built release image closures with an explicit
-`cachix push` of named paths, deliberately avoiding daemon/watch-store modes
-that could pick up other jobs' paths on the shared runner.
+The flake and Docker CI wrapper advertise the public `fedibtc-public` Cachix
+cache alongside the Fedimint cache. SelfCI and the release workflow read
+`fedibtc-public` and retain `fedibtc` for existing cached paths. Both workflows
+use anonymous reads with `skipPush: true`. CI must not hold cache write access:
+anyone who can publish signed paths can affect the binaries consumers
+substitute. The release workflow still delivers container images to GHCR.
 
 ## Cloud MG telemetry private listener
 
@@ -86,15 +85,18 @@ should not be exposed to untrusted networks. Treat paths, process binaries,
 environment variables, and resource descriptors as local trusted inputs from
 the same developer or CI job.
 
-`MG_E2E_PAUSE_AFTER_GUARDIAN_FEE_PAYOUT_START` is a local fault-injection
+`MG_E2E_PAUSE_AFTER_PAYOUT_START` is a local fault-injection
 seam honored only alongside `MG_E2E_LOCAL_IROH`: it writes a caller-selected
 marker after a native payout commit and then deliberately stops making
-progress before the MG database link. Never set either variable in a
+progress before the MG database link. `MG_E2E_LEGACY_MODULES`, honored only
+alongside it too, names a file whose presence makes the MG form federations
+with Fedimint's v1 mint, Lightning, and wallet modules, as the payment
+federations an MG joins may have. Never set any of these variables in a
 production Manifold Guardian process.
 
-The MG uses its environment's admitted setup-payment policy to decide whether
-to start a guardian transfer; production defaults to disabled without an
-admitted policy. The MG resumes stored transfers regardless of the current
+The MG uses the effective feature policy (37710, or the legacy 37707
+projection) to decide whether to start a guardian transfer; production defaults
+to disabled without an admitted policy. The MG resumes stored transfers regardless of the current
 start policy and keeps binding replacement and retired-seat removal available
 to finish an existing move. The source durably fences and stops its guardian
 and confirms its exact retirement backup before releasing the package. The
@@ -290,10 +292,15 @@ KDF and stores only its global monotone generation in SQLite. There is no
 per-seat secret, generation, rotation, or re-enrollment state; rotation is one
 MG-wide operation.
 
-Registration sends the capability only with current Holder authorization and an
-exact-body NIP-98 proof. The receiver must completely verify the Holder
-credential and require the NIP-98 signer to equal its subject before encrypted
-persistence. Receiver databases and backups contain the capability and require
+Registration sends the capability with an exact-body NIP-98 proof. In badged
+admission mode it also carries current Holder authorization, and the receiver
+must completely verify the Holder credential and require the NIP-98 signer to
+equal its subject before encrypted persistence. An MG without a badge registers
+only with the separate unbadged deployment described in the
+[unbadged instance section of `ARCH-cloud-mg-telemetry`](specs/ARCH-cloud-mg-telemetry.md#unbadged-instance).
+That deployment keeps the NIP-98 signature, freshness and replay checks but
+skips Holder verification, so it relies on its own database, its resource
+limits and relay-only connections instead. Receiver databases and backups contain the capability and require
 credential-grade encryption and access control. Periodic idempotent
 registration is the recovery mechanism after receiver state loss.
 
@@ -365,7 +372,7 @@ restored telemetry journals; do not start the restored daemon before the reset.
 
 Secure MG exposure is not cloud collection. The standalone collector described
 by [`ARCH-cloud-mg-telemetry`](specs/ARCH-cloud-mg-telemetry.md) now owns
-exact-body NIP-98 and live Holder verification, encrypted target admission,
+exact-body NIP-98, live Holder verification in badged mode, encrypted target admission,
 leases, and revision fences. It directly polls the typed safe-journal list/fetch
 API and the authenticated guardian metrics proxy, archives validated exact
 JSONL, retains bounded latest metric snapshots, and exposes them only on its
@@ -376,7 +383,7 @@ Operators must configure every immediate proxy CIDR the collector may trust and
 must make those proxies overwrite `Forwarded`/`X-Forwarded-For`; untrusted peers'
 forwarding headers are ignored. Admission applies a hard connection lifetime and
 connection cap before body or cryptographic work, then bounded source-prefix,
-request, replay, and PeerBadge-verification admission. Every accepted connection
+request, replay, and, in badged mode, PeerBadge-verification admission. Every accepted connection
 retains the exclusive data-root lock, and shutdown aborts and joins tracked
 connections before the lock can be released.
 
@@ -435,7 +442,7 @@ raw stored timestamp. Readiness covers the local database and
 ability to serve. Quarantined/expired targets are suppressed immediately and
 their latest metric snapshots are deleted rather than reappearing after renewal.
 
-Metrics persistence is capped globally at 64 MiB and 200,000 samples. A
+Metrics persistence is capped globally at 128 MiB and 400,000 samples. A
 commit stores the snapshots that fit, refreshing already stored seats first,
 and leaves the other seats on their previous, aging snapshot. One
 immutable exposition generation may be live at a time; concurrent scrapes
@@ -504,7 +511,9 @@ abuse and backlog guardrails (source-prefix, per-hook, hook creation,
 registration writes, active resource caps, and outbox backlog caps). These
 counters reset on restart and are not distributed. Source-prefix limits use the
 direct socket peer unless that peer is in configured trusted-proxy CIDRs; trusted
-proxies must strip/overwrite inbound `X-Forwarded-For`/`Forwarded` headers.
+proxies must strip/overwrite the forwarding headers they write
+(`X-Forwarded-For` and/or RFC `Forwarded`); a trusted-proxy request whose two
+headers name different clients is refused.
 These controls are not a substitute for a distributed rate-limit/replay backend,
 deployment hardening, or multi-replica worker coordination before public
 production exposure. Management and registration endpoints use Nostr/NIP-98
@@ -609,9 +618,9 @@ with over NIP-17
 ([SPEC-mg-support-chat](crates/mg/specs/SPEC-mg-support-chat.md)).
 Development and staging pin known-secret test keys, so anyone can write as
 "Fedi support" there. Production pins a key that Fedi support holds. The
-signed setup-payment policy can name another support key, which then wins, so
-the setup-payment publisher key is also a trust root of the chat: whoever
-holds that key can make MGs talk to a key of their choice. The MG shows
+effective feature policy can name another support key, which then wins. The
+feature publisher (or the legacy setup-payment publisher before the first
+feature snapshot) can make MGs talk to a key of its choice. The MG shows
 only messages sealed by that key or by itself, as plain text. Fedi support
 sees the MG's service public key and the operator's words. Relays cannot
 read messages, but they see each wrap's recipient key, its size, when it was
@@ -966,7 +975,7 @@ accounts from the environment profile. Never accept a caller-provided fallback
 for the Guardian Verification Fee account.
 
 Each remittance carries an accounting breakdown sealed to the recipient account
-key. Decrypted breakdowns and `WithdrawGuardianFees` tokens are operator-only
+key. Decrypted breakdowns and ecash payout tokens are operator-only
 output: bearer notes and their plaintext must never be logged, put in `Debug`
 output, or persisted outside the client database. A remittance whose breakdown
 fails to decrypt is reported with its amount and an error, never dropped —
@@ -1037,6 +1046,38 @@ the event format does not authorize its own replacement key. See
 That production CLI must durably create a no-overwrite receipt, enforce current
 addressable replacement order, publish the same signed event to every canonical
 Production relay, and verify canonical readback before reporting success.
+
+MG and FA take feature policy from a separate authenticated address when its
+publisher is pinned and has published a feature snapshot. That key controls
+release and readiness gates, resource limits, transfer and notification
+switches, and the support-chat recipient. Compromise can disrupt new seats or expose support correspondence;
+the key is not harmless. It cannot authorize payment membership, set the fee
+floor, or change the telemetry registration URL. Only the original payment
+publisher can do that. Keep the signing keys in distinct custody. Neither
+publication can select its own or the other's trust root. Staging and production have no
+feature key until a separately reviewed profile change.
+
+## MG guardian link
+
+The operator's linked phone
+([SPEC-guardian-link](crates/mg/specs/SPEC-guardian-link.md)) holds guardian
+authority over social recovery: over a connection from the Iroh endpoint it
+linked from, it can read any member's recovery video and release the
+decryption share of every seat this MG runs whose federation has `fedi-social`.
+That is one guardian's share per federation, the same authority a guardian
+password typed into the app's guardian mode gives, but the MG calls the
+seat's `fedimintd` with the seat's own API password, which never leaves the
+host. The device key is that endpoint's secret key, generated at random for
+each link and kept in the app's local database with the link; whoever copies
+it acts as the linked phone until the link ends. The link ends when the host
+revokes it, links another phone, or the push gateway rejects the link's hook
+for good: the MG then clears the device key with the hook. When the phone
+switches to another MG, it deletes the old link's key as soon as the new link
+commits and revokes the old hook at the gateway. The old MG holds the stale
+endpoint until its next delivery attempt finds that hook gone, but no phone
+holds its key any more. Only the one-time dashboard
+secret, which the dashboard's authentication protects, links a phone. A link
+made before this authority existed has no device key and grants nothing.
 
 ## Reporting
 

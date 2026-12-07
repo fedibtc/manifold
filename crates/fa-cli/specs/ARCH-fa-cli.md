@@ -59,6 +59,13 @@ never places the URL bearer in argv, persists it, or emits it.
 `--poll-interval-secs` and `--poll-timeout-secs` set the driver timing of
 every `create`.
 
+`create-from-codes` takes one `--guardian-code` per guardian (4 through 20)
+and calls `create_from_seat_grants`: no preview of the registry, no payment
+wallet, and no spending cap, because every grant seat is free. It accepts
+the same `--fa-spv2-account-file`, Fedimint release bounds and driver timing
+as `create`, but no completion callback, and writes one `FaStatus` like
+`create`.
+
 Advertisements name only an MG Iroh endpoint id. Every endpoint the CLI binds
 uses n0 address lookup, except when the test-only `MG_E2E_LOCAL_IROH` is set:
 then it disables relays and seeds a memory address lookup from
@@ -227,6 +234,10 @@ it with the cap, and starts the transfer through
 seat, in the same process, so the sealed approval never leaves it. It refuses
 a guardian that is not eligible now. A paid seat takes the same
 payment-wallet flags as `resume`, and `--payment-federation-id` is the payer.
+`transfer replace-from-code --seat-index N --guardian-code CODE` does the
+same for a code-based federation through
+`fa-client::request_guardian_replacement_from_seat_grant`: no preview,
+approval, cap or wallet, since the seat is free.
 `transfer run` drives `fa-client::run_guardian_transfer` without a
 reconciliation, because the seat list can lag consensus during a transfer. It
 returns when `observe_guardian_transfer` shows the transfer completed or
@@ -243,7 +254,7 @@ against hostile local filesystem behavior.
 
 `--json` is a stable, newline-delimited output contract. Successful `init`
 writes exactly one stdout object with `fiPubkey` and `state`; `status`, `create`,
-`resume`, and successful `authorize-payments` write exactly one stdout `FaStatus`
+`create-from-codes`, `resume`, and successful `authorize-payments` write exactly one stdout `FaStatus`
 value. A formation intent carries `fedimintd_versions` as its inclusive-minimum,
 exclusive-maximum range and `fedimintd_dkg_version` as the selected
 major/minor/vendor identity. Successful `discover` and `preview`
@@ -269,10 +280,15 @@ consensus readback. Every successful liquidity subcommand likewise writes exactl
 one stdout JSON value: discovery writes `{providers,rejected}`, request/resume/
 status write one `LiquidityOperationSnapshot`, and list writes one
 `LiquidityOperationPage`. `transfer preview` writes `{seat,validUntil}` with
-one preview seat row. `transfer start`, `replace`, `resume`, and `status` write one
+one preview seat row. `transfer start`, `replace`, `replace-from-code`, `resume`, and `status` write one
 transfer object with `seatIndex`, `sourceFmanPubkey`, `sourceSeatId`,
 `destinationFmanPubkey`, `destinationSeatId`, and the
 lower-snake-case `phase`, or `null` when no transfer is open.
+`stats` writes one object with `guardians`, `custodiedMsats`, `activeWallets30d`,
+`volume1008BlocksMsats`, and `volume4320BlocksMsats`. It includes `activeWalletsComparison`
+only when `fa-client` has a comparable cohort: `utcDay` (days since the Unix
+epoch), `current30d`, `previous30d`, `basedOn`, `delta`, and `deltaPercent`
+(`null` when the earlier count is zero).
 Human-readable output may change independently.
 Every successful `payment-wallet` command likewise writes exactly one stdout
 JSON object and leaves stderr empty: join/balance expose `federationId` and
@@ -292,8 +308,9 @@ the local caller; wallet root-secret bytes are never rendered.
 
 ## Guardian replacement eligibility
 
-`replacement-candidates` asks `fa-client` for eligible seats and reasons.
+`replacement-candidates` reconciles a formed federation, then asks `fa-client`
+for eligible seats and reasons.
 `--watch` drives the library's hourly checker and prints each successful
-snapshot; the CLI does not schedule its own polls. `transfer replace` acts on
-a candidate (see Guardian transfer). JSON contains only display data, never
+snapshot; the CLI does not schedule its own polls. `transfer replace` and
+`transfer replace-from-code` act on a candidate (see Guardian transfer). JSON contains only display data, never
 receipts; approvals are not portable between runs.

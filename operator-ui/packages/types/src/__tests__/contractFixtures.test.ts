@@ -37,6 +37,10 @@ import mgCollectGuardianFeesIncompleteJson from '../../fixtures/mg_collect_guard
 import mgCollectGuardianFeesIncompleteIdleJson from '../../fixtures/mg_collect_guardian_fees_incomplete_idle.json';
 import mgCollectGuardianFeesIncompleteRefreshJson from '../../fixtures/mg_collect_guardian_fees_incomplete_refresh.json';
 import mgDecommissionSeatJson from '../../fixtures/mg_decommission_seat.json';
+import mgEcashPayoutAlreadySpentJson from '../../fixtures/mg_ecash_payout_already_spent.json';
+import mgEcashPayoutIssuedJson from '../../fixtures/mg_ecash_payout_issued.json';
+import mgEcashPayoutJobConfirmedJson from '../../fixtures/mg_ecash_payout_job_confirmed.json';
+import mgEcashPayoutReclaimedJson from '../../fixtures/mg_ecash_payout_reclaimed.json';
 import mgGuardianFeesJson from '../../fixtures/mg_guardian_fees.json';
 import mgGuardianFeesPolicyErrorJson from '../../fixtures/mg_guardian_fees_policy_error.json';
 import mgGuardianLinkJson from '../../fixtures/mg_guardian_link.json';
@@ -54,9 +58,10 @@ import mgPayoutDestinationJson from '../../fixtures/mg_payout_destination.json';
 import mgPayoutJobJson from '../../fixtures/mg_payout_job.json';
 import mgPayoutJobCappedJson from '../../fixtures/mg_payout_job_capped.json';
 import mgPayoutJobStatusJson from '../../fixtures/mg_payout_job_status.json';
+import mgPayoutsJson from '../../fixtures/mg_payouts.json';
 import mgPlansJson from '../../fixtures/mg_plans.json';
 import mgReenrollTelemetryJson from '../../fixtures/mg_reenroll_telemetry.json';
-import mgResetUptimeJson from '../../fixtures/mg_reset_uptime.json';
+import mgSeatGrantsJson from '../../fixtures/mg_seat_grants.json';
 import mgSeatGuardianFeesJson from '../../fixtures/mg_seat_guardian_fees.json';
 import mgSeatReadinessJson from '../../fixtures/mg_seat_readiness.json';
 import mgSeatReportsJson from '../../fixtures/mg_seat_reports.json';
@@ -73,7 +78,9 @@ import type {
   AttestationListResponse,
   BackupManifest,
   CollectGuardianFeesResponse,
+  ConfirmEcashPayoutResponse,
   DecommissionSeatResponse,
+  EcashPayoutStatus,
   GetAdvertisementStateResponse,
   GetFundsResponse,
   GetHealthResponse,
@@ -81,6 +88,8 @@ import type {
   GuardianLinkResponse,
   GuardianLinkTestResponse,
   ListPaymentFederationsResponse,
+  ListPayoutsResponse,
+  ListSeatGrantsResponse,
   ListSeatsResponse,
   ListWalletOperationsResponse,
   MarkSupportReadResponse,
@@ -92,7 +101,6 @@ import type {
   PayoutJobStatusResponse,
   ReenrollTelemetryResponse,
   RefreshHolderAuthorizationsResponse,
-  ResetUptimeResponse,
   SeatGuardianFee,
   SeatReport,
   SeatStatusResponse,
@@ -283,7 +291,6 @@ const adminRequestsMirror = {
   SetPrice: { SetPrice: { price_msats: 50_000_000 } },
   ShowCapacity: 'ShowCapacity',
   ShowSeatReadiness: 'ShowSeatReadiness',
-  ResetUptime: 'ResetUptime',
   SetCapacity: { SetCapacity: { max_seats: 4 } },
   SetDataBudget: { SetDataBudget: { monthly_data_budget: '500' } },
   ConfigureInitialOffer: {
@@ -299,14 +306,21 @@ const adminRequestsMirror = {
   SweepPaymentFees: {
     SweepPaymentFees: {
       federation_id: 'fed1fixturepaymentfederation',
-      request_id: 'fixture-payment-payout'
+      request_id: 'fixture-payment-payout',
+      method: 'ecash'
     }
   },
   PayoutStatus: { PayoutStatus: { request_id: 'fixture-payment-payout' } },
   AwaitPayout: { AwaitPayout: { request_id: 'fixture-payment-payout' } },
+  ListPayouts: 'ListPayouts',
+  ConfirmEcashPayout: { ConfirmEcashPayout: { request_id: 'fixture-ecash-payout' } },
+  CancelEcashPayout: { CancelEcashPayout: { request_id: 'fixture-ecash-payout' } },
   ListSeats: 'ListSeats',
   SeatStatus: { SeatStatus: { seat_id: SEAT_ID } },
   DecommissionSeat: { DecommissionSeat: { seat_id: SEAT_ID } },
+  ListSeatGrants: 'ListSeatGrants',
+  CreateSeatGrant: { CreateSeatGrant: { label: 'Book club' } },
+  RevokeSeatGrant: { RevokeSeatGrant: { grant_nonce: '5a'.repeat(32) } },
   ReenrollTelemetry: 'ReenrollTelemetry',
   GuardianLink: 'GuardianLink',
   CreateGuardianLinkOffer: 'CreateGuardianLinkOffer',
@@ -318,10 +332,15 @@ const adminRequestsMirror = {
   GuardianFees: { GuardianFees: { seat_id: SEAT_ID, limit: 20 } },
   CollectGuardianFees: { CollectGuardianFees: { seat_id: SEAT_ID } },
   SweepGuardianFees: {
-    SweepGuardianFees: { seat_id: SEAT_ID, request_id: 'fixture-guardian-payout' }
+    SweepGuardianFees: {
+      seat_id: SEAT_ID,
+      request_id: 'fixture-guardian-payout',
+      method: 'lightning'
+    }
   },
   Onboarding: 'Onboarding',
   RefreshHolderAuthorizations: 'RefreshHolderAuthorizations',
+  SkipHolderAuthorization: 'SkipHolderAuthorization',
   ShowMnemonic: 'ShowMnemonic',
   OnboardAsNew: { OnboardAsNew: { if_needed: true } },
   OnboardFromBackup: {
@@ -373,6 +392,10 @@ const mgSeatReadinessMirror = {
       io: { '6h': 100, '3.5d': 50 },
       memory: { '6h': 700, '3.5d': 650 }
     },
+    ordering_latency: 'ordering_latency_high',
+    // Milliseconds: 6.2 s over the 5 s maximum.
+    ordering_latency_6h_ms: 6200,
+    max_ordering_latency_6h_ms: 5000,
     uptime: 'uptime_7d_low',
     uptime_comparison: {
       scores: { '1d': 887, '7d': 899, '30d': 935 },
@@ -405,7 +428,8 @@ const mgPaymentFederationsMirror = {
             state: 'pending'
           }
         ],
-        query_errors: []
+        query_errors: [],
+        recovering: false
       }
     },
     {
@@ -419,7 +443,23 @@ const mgPaymentFederationsMirror = {
         economically_sweepable_recipient_msat: null,
         encumbered_outgoing_msat: null,
         outgoing: null,
-        query_errors: ['available_ecash', 'economically_sweepable', 'outgoing_operations']
+        query_errors: ['available_ecash', 'economically_sweepable', 'outgoing_operations'],
+        recovering: false
+      }
+    },
+    {
+      accepted: true,
+      federation_id: 'fed1fixturerecoveringfederation',
+      receivable: false,
+      wallet: {
+        active_operation_count: 0,
+        available_ecash_msat: null,
+        drain_state: 'unknown',
+        economically_sweepable_recipient_msat: null,
+        encumbered_outgoing_msat: null,
+        outgoing: null,
+        query_errors: ['available_ecash', 'economically_sweepable', 'outgoing_operations'],
+        recovering: true
       }
     },
     {
@@ -433,7 +473,8 @@ const mgPaymentFederationsMirror = {
         economically_sweepable_recipient_msat: 0,
         encumbered_outgoing_msat: 0,
         outgoing: [],
-        query_errors: []
+        query_errors: [],
+        recovering: false
       }
     }
   ]
@@ -446,10 +487,12 @@ const mgPayoutDestinationMirror = {
 const mgPayoutJobMirror = {
   created_at_ms: 1_753_600_001_000,
   destination: 'operator@example.com',
+  method: 'lightning',
   operation: {
     amount_msat: 250_000,
     capped: null,
     committed_at_ms: 1_753_600_002_000,
+    confirmed_at_ms: null,
     operation_id: '0f7c1b9a3e5d4c2b8a6f0e1d2c3b4a5960718293a4b5c6d7e8f90a1b2c3d4e5f'
   },
   request_id: 'fixture-payout-request',
@@ -477,17 +520,79 @@ const mgPayoutJobStatusMirror = {
   }
 } satisfies PayoutJobStatusResponse;
 
+const mgEcashPayoutJobMirror = {
+  created_at_ms: 1_753_600_061_000,
+  method: 'ecash',
+  operation: {
+    amount_msat: 1_234_000,
+    capped: null,
+    committed_at_ms: 1_753_600_062_000,
+    confirmed_at_ms: null,
+    operation_id: '5e1d2c3b4a5960718293a4b5c6d7e8f90a1b2c3d4e5f0f7c1b9a3e5d4c2b8a6f'
+  },
+  request_id: 'fixture-ecash-payout',
+  scope: { federation_id: 'fed1fixturepayment', kind: 'payment_federation' }
+} satisfies EcashPayoutStatus['job'];
+
+// The ConfirmEcashPayout answer: the job with the operator's mark.
+const mgEcashPayoutJobConfirmedMirror = {
+  ...mgEcashPayoutJobMirror,
+  operation: { ...mgEcashPayoutJobMirror.operation, confirmed_at_ms: 1_753_600_090_000 }
+} satisfies ConfirmEcashPayoutResponse;
+
+// A list never carries a token: an issued item is `{ state: 'issued', token: null }`.
+const mgPayoutsMirror = {
+  ecash_payouts: 'enabled',
+  payouts: [
+    {
+      ecash: { state: 'issued', token: null },
+      job: {
+        ...mgEcashPayoutJobMirror,
+        request_id: 'fixture-guardian-ecash-payout',
+        scope: {
+          federation_id: '0b0dc4f1bf47d72e3fc7f62c2e6a5a1b0f3dcd8b2a0e2f9a47d4a3c0f18a2d01',
+          invite_code: 'fed11fixtureguardianinvite',
+          kind: 'guardian_fee',
+          seat_id: '0707070707070707070707070707070707070707070707070707070707070707'
+        }
+      }
+    },
+    { ecash: { state: 'reclaiming' }, job: mgEcashPayoutJobMirror },
+    {
+      ecash: { state: 'issued', token: null },
+      job: { ...mgEcashPayoutJobConfirmedMirror, request_id: 'fixture-confirmed-ecash-payout' }
+    },
+    mgPayoutJobStatusMirror
+  ]
+} satisfies ListPayoutsResponse;
+
+const mgEcashPayoutIssuedMirror = {
+  ecash: { state: 'issued', token: 'fedimint1fixtureecashtokenplaceholder' },
+  job: mgEcashPayoutJobMirror
+} satisfies EcashPayoutStatus;
+
+const mgEcashPayoutReclaimedMirror = {
+  ecash: { state: 'reclaimed' },
+  job: mgEcashPayoutJobMirror
+} satisfies EcashPayoutStatus;
+
+const mgEcashPayoutAlreadySpentMirror = {
+  ecash: { state: 'already_spent', token: 'fedimint1fixtureecashtokenplaceholder' },
+  job: mgEcashPayoutJobMirror
+} satisfies EcashPayoutStatus;
+
 const mgSeatsMirror = {
   seats: [
     {
       seat_id: SEAT_ID,
       fi_id: FA_ID,
-      plan: PLAN,
+      plan: { InfiniteBestEffort: { price_msats: 0 } },
       created_at_ms: CREATED_AT_MS,
       payment_claim: { state: 'not_paid' },
       decommissioned: false,
       completion_callback: { state: 'not_configured' },
-      backup: null
+      backup: null,
+      seat_grant: { grant_nonce: '3c'.repeat(32), label: 'Cedar family' }
     },
     {
       seat_id: SEAT_ID,
@@ -502,7 +607,8 @@ const mgSeatsMirror = {
         next_attempt_at_ms: 1_753_600_060_000,
         last_reason: 'network'
       },
-      backup: { published_at_ms: 1_753_600_010_000, archive_confirmed: false }
+      backup: { published_at_ms: 1_753_600_010_000, archive_confirmed: false },
+      seat_grant: null
     },
     {
       seat_id: SEAT_ID,
@@ -512,7 +618,8 @@ const mgSeatsMirror = {
       payment_claim: { state: 'success', at_ms: 1_753_600_000_000 },
       decommissioned: false,
       completion_callback: { state: 'delivered', attempts: 1, at_ms: 1_753_600_030_000 },
-      backup: { published_at_ms: 1_753_600_020_000, archive_confirmed: true }
+      backup: { published_at_ms: 1_753_600_020_000, archive_confirmed: true },
+      seat_grant: null
     },
     {
       seat_id: SEAT_ID,
@@ -526,7 +633,8 @@ const mgSeatsMirror = {
         attempts: 3,
         reason: 'gateway_origin_missing'
       },
-      backup: null
+      backup: null,
+      seat_grant: null
     },
     {
       seat_id: DECOMMISSIONED_SEAT_ID,
@@ -541,7 +649,8 @@ const mgSeatsMirror = {
         at_ms: CREATED_AT_MS,
         reason: 'decommissioned'
       },
-      backup: { published_at_ms: 1_753_600_040_000, archive_confirmed: true }
+      backup: { published_at_ms: 1_753_600_040_000, archive_confirmed: true },
+      seat_grant: null
     }
   ],
   backup_scan: { completed_at_ms: 1_753_600_050_000, pending_seats: 1 }
@@ -558,7 +667,10 @@ const mgSeatReportsMirror = [
     health: 'unavailable',
     phase: 'data_loss',
     invite_code: 'fed11fixturelostinvite'
-  }
+  },
+  { state: 'active', health: 'unavailable', phase: 'AwaitingTransfer' },
+  { state: 'active', health: 'unavailable', phase: 'Transferred' },
+  { state: 'active', health: 'unavailable', phase: 'Removed' }
 ] satisfies SeatReport[];
 
 const readGuardianFee = {
@@ -586,6 +698,7 @@ const mgSeatStatusMirror = {
   decommissioned: false,
   completion_callback: { state: 'delivered', attempts: 1, at_ms: 1_753_600_030_000 },
   backup: { published_at_ms: 1_753_600_020_000, archive_confirmed: true },
+  seat_grant: null,
   report: {
     state: 'active',
     health: 'healthy',
@@ -595,6 +708,39 @@ const mgSeatStatusMirror = {
   guardian_fee: readGuardianFee
 } satisfies SeatStatusResponse;
 
+const mgSeatGrantsMirror = {
+  grants: [
+    {
+      grant_nonce: '77'.repeat(32),
+      issued_at: 1_753_300_000,
+      label: null,
+      status: { state: 'revoked' }
+    },
+    {
+      grant_nonce: '3c'.repeat(32),
+      issued_at: 1_753_400_000,
+      label: 'Cedar family',
+      status: { state: 'used', seat_id: SEAT_ID }
+    },
+    {
+      grant_nonce: '5a'.repeat(32),
+      issued_at: 1_753_500_000,
+      label: 'Book club',
+      status: {
+        state: 'unused',
+        uri:
+          'manifold:seat-grant?v=1' +
+          '&env=development' +
+          '&node=a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0' +
+          '&key=4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa' +
+          '&grant=eyJncmFudF9ub25jZSI6IjVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNW' +
+          'E1YTVhNWE1YTVhNWEiLCJpbnN0YWxsYXRpb24iOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlIiwiaXNzdWVkX2F0IjoxNzUzNTAwMDAwLCJsYWJlbCI6IkJvb2sgY2x1YiJ9' +
+          '&sig=33dd2ff96722771034eb6659b0891ed820eecdccfeb9f74dfa677631682c8c7b5cba389ca3997cddd264472fc44cf624755fe1f3cd4b82f4d0c91858e1e1b02f'
+      }
+    }
+  ]
+} satisfies ListSeatGrantsResponse;
+
 const mgDecommissionSeatMirror = {
   decommissioned: true,
   already_decommissioned: false
@@ -603,10 +749,6 @@ const mgDecommissionSeatMirror = {
 const mgReenrollTelemetryMirror = {
   telemetry_reenrollment: 'scheduled'
 } satisfies ReenrollTelemetryResponse;
-
-const mgResetUptimeMirror = {
-  uptime_reset: 'rechecking'
-} satisfies ResetUptimeResponse;
 
 const supportOperatorMessage = {
   id: 'a'.repeat(64),
@@ -652,7 +794,8 @@ const mgGuardianFeesMirror = {
     economically_sweepable_recipient_msat: 7_950_000,
     encumbered_outgoing_msat: 0,
     outgoing: [],
-    query_errors: []
+    query_errors: [],
+    recovering: false
   },
   // Deliberately larger than the two remittances below add up to: the lifetime
   // total is not a sum of the window, and a fixture where the two agreed would
@@ -738,6 +881,7 @@ const mgOnboardingMirror = {
     holders: [HOLDER_PUBKEY],
     checked_at: 1_760_000_000
   },
+  badgeless_mg: true,
   fman_version: { current: '0.1.0', latest: '0.2.0', update_required: true },
   stage: 'complete',
   runtime: 'ready'
@@ -855,8 +999,21 @@ describe('committed MG fixtures match their type-checked mirrors', () => {
     expect(mgPayoutJobStatusJson).toEqual(mgPayoutJobStatusMirror);
   });
 
+  it('should keep mg ecash payout fixtures equal to the typed mirrors', () => {
+    expect(mgPayoutsJson).toEqual(mgPayoutsMirror);
+    expect(mgEcashPayoutIssuedJson).toEqual(mgEcashPayoutIssuedMirror);
+    expect(JSON.stringify(mgPayoutsJson)).not.toContain('fedimint1');
+    expect(mgEcashPayoutJobConfirmedJson).toEqual(mgEcashPayoutJobConfirmedMirror);
+    expect(mgEcashPayoutReclaimedJson).toEqual(mgEcashPayoutReclaimedMirror);
+    expect(mgEcashPayoutAlreadySpentJson).toEqual(mgEcashPayoutAlreadySpentMirror);
+  });
+
   it('should keep mg_seats.json equal to the typed mirror', () => {
     expect(mgSeatsJson).toEqual(mgSeatsMirror);
+  });
+
+  it('should keep mg_seat_grants.json equal to the typed mirror', () => {
+    expect(mgSeatGrantsJson).toEqual(mgSeatGrantsMirror);
   });
 
   it('should keep mg_seat_reports.json equal to the typed mirror', () => {
@@ -880,10 +1037,6 @@ describe('committed MG fixtures match their type-checked mirrors', () => {
     expect(mgSupportChatJson).toEqual(mgSupportChatMirror);
     expect(mgSendSupportMessageJson).toEqual(mgSendSupportMessageMirror);
     expect(mgMarkSupportReadJson).toEqual(mgMarkSupportReadMirror);
-  });
-
-  it('should keep mg_reset_uptime.json equal to the typed mirror', () => {
-    expect(mgResetUptimeJson).toEqual(mgResetUptimeMirror);
   });
 
   it('should keep mg_guardian_fees.json equal to the typed mirror', () => {

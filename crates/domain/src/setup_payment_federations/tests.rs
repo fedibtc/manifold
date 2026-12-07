@@ -42,27 +42,39 @@ fn content(invites: Vec<String>) -> Vec<u8> {
 fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
     serde_json::to_vec(&SetupPaymentFederationsContent {
         version: ProtocolV1,
-        mg_version: "0.1.0".parse().expect("valid MG version"),
         federations: invites.into_iter().map(InviteCode).collect(),
         telemetry_registration_url: Url(
             "https://push.fedi.example/v1/telemetry/registrations".to_owned()
         ),
+        unbadged_telemetry_registration_url: None,
         min_fee_ppm,
-        min_uptime_percent: None,
-        max_guardian_offline_secs: None,
-        support_nostr_pubkey: None,
-        seat_memory_budget_mib: None,
-        seat_cpu_iterations_per_sec: None,
-        seat_monthly_data_gb: None,
-        seat_disk_gb: None,
-        max_seats_per_mg: None,
-        seat_memory_budget_mib_v2: None,
-        max_seats_per_mg_v2: None,
-        max_pressure_percent: None,
-        guardian_transfer_v2: None,
-        guardian_link: None,
-        min_mg_version: None,
-        recommended_min_mg_version: None,
+        legacy_features: crate::FeaturePolicy {
+            mg_version: "0.1.0".parse().expect("valid MG version"),
+            min_uptime_percent: None,
+            max_guardian_offline_secs: None,
+            support_nostr_pubkey: None,
+            seat_memory_budget_mib: None,
+            seat_cpu_iterations_per_sec: None,
+            seat_monthly_data_gb: None,
+            seat_disk_gb: None,
+            seat_disk_gb_btrfs: None,
+            max_seats_per_mg: None,
+            seat_memory_budget_mib_v2: None,
+            seat_memory_budget_mib_v3: None,
+            max_seats_per_mg_v2: None,
+            seat_unlock_start_seats: None,
+            seat_unlock_per_week: None,
+            max_pressure_percent: None,
+            guardian_transfer_v2: None,
+            guardian_link: None,
+            aleph_idle_round_delay_ms: None,
+            iroh_legacy_timeouts: None,
+            walletv2_legacy_vote_delay: None,
+            p2p_sequential_frame_reads: None,
+            ecash_payouts_disabled: None,
+            min_mg_version: None,
+            recommended_min_mg_version: None,
+        },
     })
     .expect("test content serializes")
 }
@@ -136,7 +148,7 @@ fn omitted_min_uptime_defaults_to_70_90_93_percent() {
     let admitted = AdmittedSetupPaymentFederations::parse(content_with_min_uptime("").as_bytes())
         .expect("content without the field is admitted");
     assert_eq!(
-        admitted.min_uptime_percent(),
+        admitted.features().min_uptime_percent(),
         MinUptimePercent {
             day: 70,
             week: 90,
@@ -154,7 +166,7 @@ fn a_published_window_overrides_only_itself() {
     )
     .expect("a partial minimum is admitted");
     assert_eq!(
-        admitted.min_uptime_percent(),
+        admitted.features().min_uptime_percent(),
         MinUptimePercent {
             day: 70,
             week: 90,
@@ -166,7 +178,7 @@ fn a_published_window_overrides_only_itself() {
     ))
     .unwrap();
     assert_eq!(
-        content.min_uptime_percent,
+        content.legacy_features.min_uptime_percent,
         Some(MinUptimePercent {
             day: 75,
             week: 85,
@@ -201,13 +213,14 @@ fn support_nostr_pubkey_is_optional_and_admitted_when_valid() {
         .expect("a valid support key is admitted");
     assert_eq!(
         admitted
+            .features()
             .support_nostr_pubkey()
             .map(nostr::PublicKey::to_hex),
         Some(hex.to_owned())
     );
 
     let without = AdmittedSetupPaymentFederations::parse(&content(vec![])).unwrap();
-    assert_eq!(without.support_nostr_pubkey(), None);
+    assert_eq!(without.features().support_nostr_pubkey(), None);
     // Absent stays absent on the wire, so today's publications re-serialize
     // byte for byte.
     assert!(
@@ -236,25 +249,37 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
     ] {
         let raw = serde_json::to_vec(&SetupPaymentFederationsContent {
             version: ProtocolV1,
-            mg_version: "0.1.0".parse().unwrap(),
             federations: Vec::new(),
             telemetry_registration_url: Url(invalid.to_owned()),
+            unbadged_telemetry_registration_url: None,
             min_fee_ppm: DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
-            min_uptime_percent: None,
-            max_guardian_offline_secs: None,
-            support_nostr_pubkey: None,
-            seat_memory_budget_mib: None,
-            seat_cpu_iterations_per_sec: None,
-            seat_monthly_data_gb: None,
-            seat_disk_gb: None,
-            max_seats_per_mg: None,
-            seat_memory_budget_mib_v2: None,
-            max_seats_per_mg_v2: None,
-            max_pressure_percent: None,
-            guardian_transfer_v2: None,
-            guardian_link: None,
-            min_mg_version: None,
-            recommended_min_mg_version: None,
+            legacy_features: crate::FeaturePolicy {
+                mg_version: "0.1.0".parse().unwrap(),
+                min_uptime_percent: None,
+                max_guardian_offline_secs: None,
+                support_nostr_pubkey: None,
+                seat_memory_budget_mib: None,
+                seat_cpu_iterations_per_sec: None,
+                seat_monthly_data_gb: None,
+                seat_disk_gb: None,
+                seat_disk_gb_btrfs: None,
+                max_seats_per_mg: None,
+                seat_memory_budget_mib_v2: None,
+                seat_memory_budget_mib_v3: None,
+                max_seats_per_mg_v2: None,
+                seat_unlock_start_seats: None,
+                seat_unlock_per_week: None,
+                max_pressure_percent: None,
+                guardian_transfer_v2: None,
+                guardian_link: None,
+                aleph_idle_round_delay_ms: None,
+                iroh_legacy_timeouts: None,
+                walletv2_legacy_vote_delay: None,
+                p2p_sequential_frame_reads: None,
+                ecash_payouts_disabled: None,
+                min_mg_version: None,
+                recommended_min_mg_version: None,
+            },
         })
         .unwrap();
         assert_eq!(
@@ -262,6 +287,61 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
             SetupPaymentFederationsContentError::InvalidTelemetryRegistrationUrl
         );
     }
+}
+
+#[test]
+fn unbadged_telemetry_registration_url_is_optional_and_checked_like_the_badged_one() {
+    let absent = AdmittedSetupPaymentFederations::parse(content_with_min_uptime("").as_bytes())
+        .expect("a publication without the field is admitted");
+    assert_eq!(absent.unbadged_telemetry_registration_url(), None);
+
+    let present = AdmittedSetupPaymentFederations::parse(
+        content_with_min_uptime(
+            r#","unbadged_telemetry_registration_url":"https://unbadged.fedi.example/v1/telemetry/registrations""#,
+        )
+        .as_bytes(),
+    )
+    .expect("a credential-free HTTPS URL is admitted");
+    assert_eq!(
+        present.unbadged_telemetry_registration_url(),
+        Some(&Url(
+            "https://unbadged.fedi.example/v1/telemetry/registrations".to_owned()
+        ))
+    );
+    // The badged URL stays where it was.
+    assert_eq!(
+        present.telemetry_registration_url().0,
+        "https://push.fedi.example/v1/telemetry/registrations"
+    );
+
+    for invalid in [
+        "http://unbadged.fedi.example/v1/telemetry/registrations",
+        "https://user:pass@unbadged.fedi.example/v1/telemetry/registrations",
+        "https://unbadged.fedi.example/v1/telemetry/registrations?secret=value",
+        "not-a-url",
+    ] {
+        assert_eq!(
+            AdmittedSetupPaymentFederations::parse(
+                content_with_min_uptime(&format!(
+                    r#","unbadged_telemetry_registration_url":"{invalid}""#
+                ))
+                .as_bytes(),
+            )
+            .unwrap_err(),
+            SetupPaymentFederationsContentError::InvalidTelemetryRegistrationUrl,
+            "{invalid}"
+        );
+    }
+    // A known field appears once, like every other one.
+    assert!(
+        AdmittedSetupPaymentFederations::parse(
+            content_with_min_uptime(
+                r#","unbadged_telemetry_registration_url":"https://a.example/r","unbadged_telemetry_registration_url":"https://b.example/r""#,
+            )
+            .as_bytes(),
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -289,7 +369,7 @@ fn admits_empty_set() {
     let admitted =
         AdmittedSetupPaymentFederations::parse(&content(vec![])).expect("empty set is valid");
     assert!(admitted.is_empty());
-    assert_eq!(admitted.mg_version().to_string(), "0.1.0");
+    assert_eq!(admitted.features().mg_version().to_string(), "0.1.0");
 }
 
 #[test]
@@ -437,27 +517,41 @@ fn parse_with_fields(
 }
 
 #[test]
-fn seat_memory_budget_comes_from_v2_only_and_both_fields_are_bounded() {
-    let budget = |fields: &str| parse_with_fields(fields).unwrap().seat_memory_budget_mib();
-    assert_eq!(budget(""), DEFAULT_SEAT_MEMORY_BUDGET_MIB);
-    // The field for older MGs does not reach this release, not even as a
-    // fallback when v2 is absent.
+fn seat_memory_budget_comes_from_v3_only_and_every_field_is_bounded() {
+    let budget = |fields: &str| {
+        parse_with_fields(fields)
+            .unwrap()
+            .features()
+            .seat_memory_budget_mib()
+    };
+    // Written out rather than taken from the constant, so a changed default
+    // fails here.
+    assert_eq!(budget(""), 1_024);
+    // The fields for older MGs do not reach this release, not even as a
+    // fallback when v3 is absent.
+    assert_eq!(budget(r#","seat_memory_budget_mib_v2":750"#), 1_024);
     assert_eq!(
-        budget(r#","seat_memory_budget_mib":2048"#),
-        DEFAULT_SEAT_MEMORY_BUDGET_MIB
+        budget(r#","seat_memory_budget_mib":2048,"seat_memory_budget_mib_v2":750"#),
+        1_024
     );
     assert_eq!(
-        budget(r#","seat_memory_budget_mib":2048,"seat_memory_budget_mib_v2":512"#),
-        512
+        budget(
+            r#","seat_memory_budget_mib":2048,"seat_memory_budget_mib_v2":1229,"seat_memory_budget_mib_v3":750"#
+        ),
+        750
     );
     for mib in [256, 16_384] {
         assert_eq!(
-            budget(&format!(r#","seat_memory_budget_mib_v2":{mib}"#)),
+            budget(&format!(r#","seat_memory_budget_mib_v3":{mib}"#)),
             mib
         );
     }
 
-    for field in ["seat_memory_budget_mib", "seat_memory_budget_mib_v2"] {
+    for field in [
+        "seat_memory_budget_mib",
+        "seat_memory_budget_mib_v2",
+        "seat_memory_budget_mib_v3",
+    ] {
         for mib in ["0", "255", "16385"] {
             assert_eq!(
                 parse_with_fields(&format!(r#","{field}":{mib}"#)),
@@ -466,9 +560,15 @@ fn seat_memory_budget_comes_from_v2_only_and_both_fields_are_bounded() {
             );
         }
     }
+    // An out-of-range v3 is refused even beside in-range older fields.
+    assert_eq!(
+        parse_with_fields(
+            r#","seat_memory_budget_mib":1024,"seat_memory_budget_mib_v2":1024,"seat_memory_budget_mib_v3":255"#
+        ),
+        Err(SetupPaymentFederationsContentError::SeatMemoryBudgetOutOfRange)
+    );
 }
 
-/// Like the memory budget, an absent data figure takes the built-in default.
 #[test]
 fn seat_monthly_data_defaults_to_65_and_is_bounded() {
     let raw = |gb: &str| {
@@ -477,15 +577,15 @@ fn seat_monthly_data_defaults_to_65_and_is_bounded() {
         )
     };
     let absent = AdmittedSetupPaymentFederations::parse(&content(vec![])).unwrap();
-    assert_eq!(absent.seat_monthly_data_gb().get(), 65);
+    assert_eq!(absent.features().seat_monthly_data_gb().get(), 65);
     assert_eq!(DEFAULT_SEAT_MONTHLY_DATA_GB, 65);
     assert!(SETUP_PAYMENT_SEAT_MONTHLY_DATA_GB_RANGE.contains(&DEFAULT_SEAT_MONTHLY_DATA_GB));
     let published = AdmittedSetupPaymentFederations::parse(raw("60").as_bytes()).unwrap();
-    assert_eq!(published.seat_monthly_data_gb().get(), 60);
+    assert_eq!(published.features().seat_monthly_data_gb().get(), 60);
     for gb in [1, 60, 10_000] {
         let admitted = AdmittedSetupPaymentFederations::parse(raw(&gb.to_string()).as_bytes())
             .expect("an in-range figure is admitted");
-        assert_eq!(admitted.seat_monthly_data_gb().get(), gb);
+        assert_eq!(admitted.features().seat_monthly_data_gb().get(), gb);
     }
     for gb in ["0", "10001"] {
         assert_eq!(
@@ -505,16 +605,42 @@ fn seat_disk_defaults_to_80_and_is_bounded() {
         )
     };
     let absent = AdmittedSetupPaymentFederations::parse(&content(vec![])).unwrap();
-    assert_eq!(absent.seat_disk_gb().get(), 80);
+    assert_eq!(absent.features().seat_disk_gb().get(), 80);
     assert_eq!(DEFAULT_SEAT_DISK_GB, 80);
     for gb in [1, 75, 100_000] {
         let admitted = AdmittedSetupPaymentFederations::parse(raw(&gb.to_string()).as_bytes())
             .expect("an in-range figure is admitted");
-        assert_eq!(admitted.seat_disk_gb().get(), gb);
+        assert_eq!(admitted.features().seat_disk_gb().get(), gb);
     }
     for gb in ["0", "100001"] {
         assert_eq!(
             AdmittedSetupPaymentFederations::parse(raw(gb).as_bytes()),
+            Err(SetupPaymentFederationsContentError::SeatDiskOutOfRange),
+            "{gb}"
+        );
+    }
+}
+
+/// The btrfs figure has its own default, which the general figure does not
+/// move, and the same bounds.
+#[test]
+fn seat_disk_on_btrfs_defaults_to_160_independently_and_is_bounded() {
+    let raw = |fields: &str| {
+        format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{fields}}}"#
+        )
+    };
+    let parse = |fields: &str| AdmittedSetupPaymentFederations::parse(raw(fields).as_bytes());
+    assert_eq!(DEFAULT_SEAT_DISK_GB_BTRFS, 160);
+    let general_only = parse(r#","seat_disk_gb":100"#).unwrap();
+    assert_eq!(general_only.features().seat_disk_gb().get(), 100);
+    assert_eq!(general_only.features().seat_disk_gb_btrfs().get(), 160);
+    let btrfs_only = parse(r#","seat_disk_gb_btrfs":240"#).unwrap();
+    assert_eq!(btrfs_only.features().seat_disk_gb().get(), 80);
+    assert_eq!(btrfs_only.features().seat_disk_gb_btrfs().get(), 240);
+    for gb in ["0", "100001"] {
+        assert_eq!(
+            parse(&format!(r#","seat_disk_gb_btrfs":{gb}"#)),
             Err(SetupPaymentFederationsContentError::SeatDiskOutOfRange),
             "{gb}"
         );
@@ -531,13 +657,16 @@ fn seat_cpu_budget_is_optional_with_no_default_and_bounded() {
     // Absent means no CPU limit, not a default budget.
     let absent = AdmittedSetupPaymentFederations::parse(&content(vec![]))
         .expect("content without a CPU budget is admitted");
-    assert_eq!(absent.seat_cpu_iterations_per_sec(), None);
+    assert_eq!(absent.features().seat_cpu_iterations_per_sec(), None);
 
     for budget in [1, 40, 100_000] {
         let admitted = AdmittedSetupPaymentFederations::parse(raw(&budget.to_string()).as_bytes())
             .expect("an in-range CPU budget is admitted");
         assert_eq!(
-            admitted.seat_cpu_iterations_per_sec().map(NonZeroU32::get),
+            admitted
+                .features()
+                .seat_cpu_iterations_per_sec()
+                .map(NonZeroU32::get),
             Some(budget)
         );
     }
@@ -545,7 +674,10 @@ fn seat_cpu_budget_is_optional_with_no_default_and_bounded() {
         let parsed = AdmittedSetupPaymentFederations::parse(raw(budget).as_bytes());
         match budget {
             // `null` is the same as absent.
-            "null" => assert_eq!(parsed.unwrap().seat_cpu_iterations_per_sec(), None),
+            "null" => assert_eq!(
+                parsed.unwrap().features().seat_cpu_iterations_per_sec(),
+                None
+            ),
             "-1" | "0.5" => assert_eq!(
                 parsed,
                 Err(SetupPaymentFederationsContentError::MalformedContent),
@@ -562,7 +694,12 @@ fn seat_cpu_budget_is_optional_with_no_default_and_bounded() {
 
 #[test]
 fn max_seats_per_mg_comes_from_v2_only_and_both_fields_are_bounded() {
-    let seats = |fields: &str| parse_with_fields(fields).unwrap().max_seats_per_mg();
+    let seats = |fields: &str| {
+        parse_with_fields(fields)
+            .unwrap()
+            .features()
+            .max_seats_per_mg()
+    };
     assert_eq!(seats(""), 12);
     assert_eq!(seats(r#","max_seats_per_mg":4"#), 12);
     assert_eq!(
@@ -583,6 +720,70 @@ fn max_seats_per_mg_comes_from_v2_only_and_both_fields_are_bounded() {
     }
 }
 
+/// Absent figures take the defaults, each on its own; 0 is a real figure, not
+/// absence, and both are bounded by the per-MG seat maximum.
+#[test]
+fn seat_unlock_defaults_each_figure_apart_and_is_bounded() {
+    let unlock = |fields: &str| parse_with_fields(fields).unwrap().features().seat_unlock();
+    let unlock_of = |start_seats, per_week| SeatUnlock {
+        start_seats,
+        per_week,
+    };
+    assert_eq!(unlock(""), unlock_of(3, 3));
+    assert_eq!(unlock(r#","seat_unlock_per_week":0"#), unlock_of(3, 0));
+    assert_eq!(unlock(r#","seat_unlock_start_seats":0"#), unlock_of(0, 3));
+    assert_eq!(
+        unlock(r#","seat_unlock_start_seats":5,"seat_unlock_per_week":7"#),
+        unlock_of(5, 7)
+    );
+    let most = SETUP_PAYMENT_MAX_SEATS_PER_MG;
+    assert_eq!(
+        unlock(&format!(
+            r#","seat_unlock_start_seats":{most},"seat_unlock_per_week":{most}"#
+        )),
+        unlock_of(most, most)
+    );
+    for field in ["seat_unlock_start_seats", "seat_unlock_per_week"] {
+        assert_eq!(
+            parse_with_fields(&format!(r#","{field}":{}"#, most + 1)),
+            Err(SetupPaymentFederationsContentError::SeatUnlockTooHigh),
+            "{field}"
+        );
+        assert_eq!(
+            parse_with_fields(&format!(r#","{field}":-1"#)),
+            Err(SetupPaymentFederationsContentError::MalformedContent),
+            "{field}"
+        );
+    }
+}
+
+/// The start adds to the seats running when the clock started, so an MG
+/// that upgrades with seats can still sell, and each whole week adds the
+/// rate.
+#[test]
+fn seat_unlock_grows_from_the_larger_of_the_start_and_the_base() {
+    let unlock = SeatUnlock {
+        start_seats: 3,
+        per_week: 2,
+    };
+    assert_eq!(unlock.max_seats(0, 0), 3);
+    assert_eq!(unlock.max_seats(1, 0), 4);
+    assert_eq!(unlock.max_seats(7, 0), 10);
+    assert_eq!(unlock.max_seats(0, 1), 5);
+    assert_eq!(unlock.max_seats(7, 4), 18);
+    let frozen = SeatUnlock {
+        start_seats: 3,
+        per_week: 0,
+    };
+    assert_eq!(frozen.max_seats(0, 1_000), 3);
+    assert_eq!(frozen.max_seats(5, 1_000), 8);
+    let most = SeatUnlock {
+        start_seats: 256,
+        per_week: 256,
+    };
+    assert_eq!(most.max_seats(u32::MAX, u64::MAX), u32::MAX);
+}
+
 #[test]
 fn omitted_max_pressure_defaults_per_window_and_must_be_bounded() {
     let raw = |field: &str| {
@@ -601,7 +802,10 @@ fn omitted_max_pressure_defaults_per_window_and_must_be_bounded() {
         memory: windows(70, 70),
     };
     assert_eq!(MaxPressurePercent::default(), defaults);
-    assert_eq!(parse("").unwrap().max_pressure_percent(), defaults);
+    assert_eq!(
+        parse("").unwrap().features().max_pressure_percent(),
+        defaults
+    );
     assert!(
         !String::from_utf8(content(vec![]))
             .unwrap()
@@ -612,7 +816,7 @@ fn omitted_max_pressure_defaults_per_window_and_must_be_bounded() {
             r#","max_pressure_percent":{"cpu":{"6h":30,"3.5d":20},"io":{"6h":40,"3.5d":25},"memory":{"6h":50,"3.5d":45}}"#
         )
         .unwrap()
-        .max_pressure_percent(),
+        .features().max_pressure_percent(),
         MaxPressurePercent {
             cpu: windows(30, 20),
             io: windows(40, 25),
@@ -624,6 +828,7 @@ fn omitted_max_pressure_defaults_per_window_and_must_be_bounded() {
     assert_eq!(
         parse(r#","max_pressure_percent":{"io":{"3.5d":8,"1h":1}}"#)
             .unwrap()
+            .features()
             .max_pressure_percent(),
         MaxPressurePercent {
             cpu: windows(15, 10),
@@ -634,6 +839,7 @@ fn omitted_max_pressure_defaults_per_window_and_must_be_bounded() {
     assert_eq!(
         parse(r#","max_pressure_percent":{"memory":{"6h":40}}"#)
             .unwrap()
+            .features()
             .max_pressure_percent(),
         MaxPressurePercent {
             memory: windows(40, 70),
@@ -643,6 +849,7 @@ fn omitted_max_pressure_defaults_per_window_and_must_be_bounded() {
     assert_eq!(
         parse(r#","max_pressure_percent":{}"#)
             .unwrap()
+            .features()
             .max_pressure_percent(),
         defaults
     );
@@ -678,6 +885,7 @@ fn unset_seat_limits_stay_off_the_wire() {
     assert!(!encoded.contains("seat_cpu_iterations_per_sec"));
     assert!(!encoded.contains("seat_monthly_data_gb"));
     assert!(!encoded.contains("max_seats_per_mg"));
+    assert!(!encoded.contains("seat_unlock"));
     assert!(!encoded.contains("guardian_transfer_v2"));
     assert!(!encoded.contains("min_mg_version"));
     assert!(!encoded.contains("recommended_min_mg_version"));
@@ -694,11 +902,12 @@ fn min_mg_version_is_optional_semver_and_at_most_the_latest() {
         )
     };
     let admitted = |field: &str| AdmittedSetupPaymentFederations::parse(raw(field).as_bytes());
-    assert_eq!(admitted("").unwrap().min_mg_version(), None);
+    assert_eq!(admitted("").unwrap().features().min_mg_version(), None);
     // 0.9.0 sorts above 0.10.0 as text but below it as a version.
     assert_eq!(
         admitted(r#","min_mg_version":"0.9.0""#)
             .unwrap()
+            .features()
             .min_mg_version()
             .map(ToString::to_string),
         Some("0.9.0".to_owned())
@@ -708,15 +917,17 @@ fn min_mg_version_is_optional_semver_and_at_most_the_latest() {
     // Equality stays exact, so a re-published build still reads as a change.
     let with_build = admitted(r#","min_mg_version":"0.10.0+build.7""#).unwrap();
     assert_ne!(
-        with_build.min_mg_version(),
+        with_build.features().min_mg_version(),
         admitted(r#","min_mg_version":"0.10.0""#)
             .unwrap()
+            .features()
             .min_mg_version()
     );
     // An explicit null is the same as an absent field: no minimum.
     assert_eq!(
         admitted(r#","min_mg_version":null"#)
             .unwrap()
+            .features()
             .min_mg_version(),
         None
     );
@@ -743,15 +954,23 @@ fn recommended_min_mg_version_is_optional_and_at_most_the_latest() {
         )
     };
     let admitted = |field: &str| AdmittedSetupPaymentFederations::parse(raw(field).as_bytes());
-    assert_eq!(admitted("").unwrap().recommended_min_mg_version(), None);
+    assert_eq!(
+        admitted("")
+            .unwrap()
+            .features()
+            .recommended_min_mg_version(),
+        None
+    );
     let both =
         admitted(r#","min_mg_version":"0.2.0","recommended_min_mg_version":"0.9.0""#).unwrap();
     assert_eq!(
-        both.recommended_min_mg_version().map(ToString::to_string),
+        both.features()
+            .recommended_min_mg_version()
+            .map(ToString::to_string),
         Some("0.9.0".to_owned())
     );
     assert_eq!(
-        both.min_mg_version().map(ToString::to_string),
+        both.features().min_mg_version().map(ToString::to_string),
         Some("0.2.0".to_owned())
     );
     assert_eq!(
@@ -772,16 +991,21 @@ fn guardian_transfer_v2_is_absent_unless_the_policy_sets_it() {
         )
     };
     let admitted = |field: &str| AdmittedSetupPaymentFederations::parse(raw(field).as_bytes());
-    assert_eq!(admitted("").unwrap().guardian_transfer_v2(), None);
+    assert_eq!(
+        admitted("").unwrap().features().guardian_transfer_v2(),
+        None
+    );
     assert_eq!(
         admitted(r#","guardian_transfer_v2":false"#)
             .unwrap()
+            .features()
             .guardian_transfer_v2(),
         Some(false)
     );
     assert_eq!(
         admitted(r#","guardian_transfer_v2":true"#)
             .unwrap()
+            .features()
             .guardian_transfer_v2(),
         Some(true)
     );
@@ -792,6 +1016,116 @@ fn guardian_transfer_v2_is_absent_unless_the_policy_sets_it() {
 }
 
 #[test]
+fn aleph_idle_rounds_are_off_unless_the_policy_sets_an_admitted_delay() {
+    let raw = |field: &str| {
+        format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+        )
+    };
+    let admitted = |field: &str| AdmittedSetupPaymentFederations::parse(raw(field).as_bytes());
+    let delay = |field: &str| {
+        admitted(field)
+            .unwrap()
+            .features()
+            .aleph_idle_round_delay_ms()
+    };
+    assert_eq!(delay(""), None);
+    assert_eq!(delay(r#","aleph_idle_round_delay_ms":1"#), Some(1));
+    assert_eq!(delay(r#","aleph_idle_round_delay_ms":900"#), Some(900));
+    for out_of_range in ["0", "901", "3000"] {
+        assert_eq!(
+            admitted(&format!(r#","aleph_idle_round_delay_ms":{out_of_range}"#)),
+            Err(SetupPaymentFederationsContentError::AlephIdleRoundDelayOutOfRange),
+            "{out_of_range} ms"
+        );
+    }
+    for malformed in ["true", r#""900""#, "-1", "0.5"] {
+        assert_eq!(
+            admitted(&format!(r#","aleph_idle_round_delay_ms":{malformed}"#)),
+            Err(SetupPaymentFederationsContentError::MalformedContent),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn fedimintd_kill_switches_are_off_unless_the_policy_turns_each_on() {
+    let raw = |field: &str| {
+        format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+        )
+    };
+    let switches = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(raw(field).as_bytes()).map(|admitted| {
+            let features = admitted.features();
+            (
+                features.iroh_legacy_timeouts(),
+                features.walletv2_legacy_vote_delay(),
+                features.p2p_sequential_frame_reads(),
+            )
+        })
+    };
+    assert_eq!(switches(""), Ok((false, false, false)));
+    assert_eq!(
+        switches(r#","iroh_legacy_timeouts":true"#),
+        Ok((true, false, false))
+    );
+    assert_eq!(
+        switches(r#","walletv2_legacy_vote_delay":true"#),
+        Ok((false, true, false))
+    );
+    assert_eq!(
+        switches(r#","p2p_sequential_frame_reads":true"#),
+        Ok((false, false, true))
+    );
+    assert_eq!(
+        switches(
+            r#","iroh_legacy_timeouts":false,"walletv2_legacy_vote_delay":false,"p2p_sequential_frame_reads":false"#
+        ),
+        Ok((false, false, false))
+    );
+    assert_eq!(
+        switches(r#","iroh_legacy_timeouts":1"#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+    assert_eq!(
+        switches(r#","p2p_sequential_frame_reads":"yes""#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
+#[test]
+fn ecash_payouts_are_on_unless_the_policy_disables_them() {
+    let legacy = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+            )
+            .as_bytes(),
+        )
+        .map(|set| set.features().ecash_payouts_disabled())
+    };
+    let feature_config = |field: &str| {
+        serde_json::from_str::<FeatureConfigContent>(&format!(
+            r#"{{"version":1,"fman_version":"0.1.0"{field}}}"#
+        ))
+        .map_err(|_| SetupPaymentFederationsContentError::MalformedContent)
+        .and_then(|content| content.features.admit())
+        .map(|policy| policy.ecash_payouts_disabled())
+    };
+    for parse in [&legacy as &dyn Fn(&str) -> _, &feature_config] {
+        assert_eq!(parse(""), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":false"#), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":null"#), Ok(false));
+        assert_eq!(parse(r#","ecash_payouts_disabled":true"#), Ok(true));
+        assert_eq!(
+            parse(r#","ecash_payouts_disabled":"true""#),
+            Err(SetupPaymentFederationsContentError::MalformedContent)
+        );
+    }
+}
+
+#[test]
 fn guardian_link_is_absent_unless_the_policy_sets_it() {
     let raw = |field: &str| {
         format!(
@@ -799,16 +1133,18 @@ fn guardian_link_is_absent_unless_the_policy_sets_it() {
         )
     };
     let admitted = |field: &str| AdmittedSetupPaymentFederations::parse(raw(field).as_bytes());
-    assert_eq!(admitted("").unwrap().guardian_link(), None);
+    assert_eq!(admitted("").unwrap().features().guardian_link(), None);
     assert_eq!(
         admitted(r#","guardian_link":false"#)
             .unwrap()
+            .features()
             .guardian_link(),
         Some(false)
     );
     assert_eq!(
         admitted(r#","guardian_link":true"#)
             .unwrap()
+            .features()
             .guardian_link(),
         Some(true)
     );
@@ -822,15 +1158,19 @@ fn guardian_link_is_absent_unless_the_policy_sets_it() {
 fn guardian_absence_policy_defaults_and_round_trips() {
     let old = content_with_min_uptime("");
     let admitted = AdmittedSetupPaymentFederations::parse(old.as_bytes()).unwrap();
-    assert_eq!(admitted.max_guardian_offline_secs(), 86_400);
+    assert_eq!(admitted.features().max_guardian_offline_secs(), 86_400);
     for seconds in [1, 3_600, 172_800] {
         let raw = content_with_min_uptime(&format!(",\"max_guardian_offline_secs\":{seconds}"));
         let parsed: SetupPaymentFederationsContent = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed.max_guardian_offline_secs, Some(seconds));
+        assert_eq!(
+            parsed.legacy_features.max_guardian_offline_secs,
+            Some(seconds)
+        );
         let encoded = serde_json::to_vec(&parsed).unwrap();
         assert_eq!(
             AdmittedSetupPaymentFederations::parse(&encoded)
                 .unwrap()
+                .features()
                 .max_guardian_offline_secs(),
             seconds
         );

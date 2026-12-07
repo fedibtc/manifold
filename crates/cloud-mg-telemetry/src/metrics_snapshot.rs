@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, fmt::Write as _};
 
-use crate::{metrics_observability::MetricsObservability, metrics_policy::exposition_family};
+use crate::{
+    metrics_observability::MetricsObservability, metrics_policy::exposition_family,
+    metrics_types::ListedSeatState,
+};
 
 type ForwardedFamilies = BTreeMap<&'static str, (&'static str, Vec<(String, i64)>)>;
 
@@ -29,11 +32,39 @@ pub(crate) struct MetricsTargetHealth {
     pub(crate) mg_name: String,
     /// Whether the MG completed a full metrics poll within the freshness threshold.
     pub(crate) fresh: bool,
-    /// Seat ids from the MG's latest successful seat listing.
-    pub(crate) seats: Vec<String>,
+    /// Seats from the MG's latest successful seat listing.
+    pub(crate) seats: Vec<ListedSeat>,
+}
+
+/// One seat of an MG's latest successful seat listing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ListedSeat {
+    pub(crate) guardian_seat_id: String,
+    /// The lifecycle state the MG stated for it.
+    pub(crate) state: ListedSeatState,
+}
+
+/// Whether the collector admitted its MGs on a verified badge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MgVerification {
+    /// Every MG proved a Holder authorization at registration.
+    Badged,
+    /// Any key could register, so every MG series is labelled unverified.
+    Unbadged,
+}
+
+impl MgVerification {
+    /// Label prepended to every label set that names an MG.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Badged => "",
+            Self::Unbadged => "fman_verified=\"false\",",
+        }
+    }
 }
 
 /// Render durable sparse observations without changing their observation time.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_metrics(
     mut snapshots: Vec<MetricsSnapshot>,
     mut targets: Vec<MetricsTargetHealth>,
@@ -42,10 +73,12 @@ pub(crate) fn render_metrics(
     stale_after_ms: i64,
     method_source_ready: bool,
     observability: &MetricsObservability,
+    verification: MgVerification,
 ) -> Result<String, ExpositionError> {
     if stale_after_ms <= 0 {
         return Err(ExpositionError);
     }
+    let verified = verification.label();
     snapshots.sort_by(|left, right| {
         (&left.mg_id, &left.guardian_seat_id).cmp(&(&right.mg_id, &right.guardian_seat_id))
     });
@@ -66,26 +99,29 @@ pub(crate) fn render_metrics(
         .collect();
     targets.sort_by(|left, right| left.mg_id.cmp(&right.mg_id));
     for mut target in targets {
-        target.seats.sort();
+        target
+            .seats
+            .sort_by(|left, right| left.guardian_seat_id.cmp(&right.guardian_seat_id));
         for seat in &target.seats {
             let fresh = observed
-                .get(&(target.mg_id.as_str(), seat.as_str()))
+                .get(&(target.mg_id.as_str(), seat.guardian_seat_id.as_str()))
                 .is_some_and(|&observed_at_ms| {
                     (0..=stale_after_ms).contains(&now_ms.saturating_sub(observed_at_ms))
                 });
             writeln!(
                 seat_samples,
-                "cloud_fman_telemetry_seat_fresh{{fman_id=\"{}\",fman_name=\"{}\",guardian_seat_id=\"{}\"}} {} {now_ms}",
+                "cloud_fman_telemetry_seat_fresh{{{verified}fman_id=\"{}\",fman_name=\"{}\",guardian_seat_id=\"{}\",state=\"{}\"}} {} {now_ms}",
                 escape(&target.mg_id),
                 escape(&target.mg_name),
-                escape(seat),
+                escape(&seat.guardian_seat_id),
+                seat.state.as_str(),
                 i64::from(fresh),
             )
             .map_err(|_| ExpositionError)?;
         }
         writeln!(
             target_samples,
-            "cloud_fman_telemetry_target_fresh{{fman_id=\"{}\",fman_name=\"{}\"}} {} {now_ms}",
+            "cloud_fman_telemetry_target_fresh{{{verified}fman_id=\"{}\",fman_name=\"{}\"}} {} {now_ms}",
             escape(&target.mg_id),
             escape(&target.mg_name),
             i64::from(target.fresh),
@@ -97,7 +133,7 @@ pub(crate) fn render_metrics(
         if snapshot.observed_at_ms < 0 || snapshot.observed_at_ms > now_ms {
             return Err(ExpositionError);
         }
-        let labels = identity_labels(&snapshot);
+        let labels = format!("{verified}{}", identity_labels(&snapshot));
         let stale = i64::from(now_ms.saturating_sub(snapshot.observed_at_ms) > stale_after_ms);
         writeln!(
             observation_samples,
@@ -120,6 +156,14 @@ pub(crate) fn render_metrics(
             if group.0 != kind {
                 return Err(ExpositionError);
             }
+            let sample = match verification {
+                MgVerification::Badged => sample,
+                // Every admitted sample carries the collector's identity labels.
+                MgVerification::Unbadged => {
+                    let (name, labels) = sample.split_once('{').ok_or(ExpositionError)?;
+                    format!("{name}{{{verified}{labels}")
+                }
+            };
             group.1.push((sample, snapshot.observed_at_ms));
         }
     }
@@ -127,7 +171,7 @@ pub(crate) fn render_metrics(
     output.push_str("# HELP cloud_fman_telemetry_target_fresh Whether the active MG completed a full metrics poll within two configured polling intervals.\n");
     output.push_str("# TYPE cloud_fman_telemetry_target_fresh gauge\n");
     output.push_str(&target_samples);
-    output.push_str("# HELP cloud_fman_telemetry_seat_fresh Whether a seat from the MG's latest seat listing has an admitted observation within two configured polling intervals.\n");
+    output.push_str("# HELP cloud_fman_telemetry_seat_fresh Whether a seat from the MG's latest seat listing has an admitted observation within two configured polling intervals; state is the lifecycle state the MG stated for it, and only running seats are collected.\n");
     output.push_str("# TYPE cloud_fman_telemetry_seat_fresh gauge\n");
     output.push_str(&seat_samples);
     output.push_str("# HELP cloud_fman_telemetry_snapshot_observation_timestamp_seconds Unix time of the latest admitted guardian observation.\n");

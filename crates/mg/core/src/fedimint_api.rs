@@ -7,19 +7,28 @@
 use std::future::Future;
 use std::time::Duration;
 
+use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
 use fedimint_api_client::api::{DynGlobalApi, FederationApiExt as _, FederationError, ServerError};
 use fedimint_connectors::ConnectorRegistry;
+use fedimint_core::backup::BackupStatistics;
 use fedimint_core::config::ClientConfig;
 use fedimint_core::core::ModuleInstanceId;
 use fedimint_core::endpoint_constants::{
-    CLIENT_CONFIG_ENDPOINT, SHUTDOWN_AFTER_CURRENT_SESSION_ENDPOINT,
+    AUDIT_ENDPOINT, BACKUP_STATISTICS_ENDPOINT, CLIENT_CONFIG_ENDPOINT,
+    SHUTDOWN_AFTER_CURRENT_SESSION_ENDPOINT,
 };
+use fedimint_core::module::audit::AuditSummary;
 use fedimint_core::module::{ApiAuth, ApiRequestErased};
 use fedimint_core::peer_availability::ResetPeerAvailabilityRequest;
 use fedimint_core::util::SafeUrl;
-use fedimint_lnv2_common::endpoint_constants::ADD_GATEWAY_ENDPOINT;
+use fedimint_lnv2_common::LightningVolumeStats;
+use fedimint_lnv2_common::endpoint_constants::{
+    ADD_GATEWAY_ENDPOINT, VOLUME_STATS_ENDPOINT as LNV2_VOLUME_STATS_ENDPOINT,
+};
 use fedimint_meta_client::api::MetaFederationApi as _;
 use fedimint_meta_common::{MetaConsensusValue, MetaKey, MetaValue};
+use fedimint_walletv2_common::WalletVolumeStats;
+use fedimint_walletv2_common::endpoint_constants::VOLUME_STATS_ENDPOINT as WALLETV2_VOLUME_STATS_ENDPOINT;
 use thiserror::Error;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,8 +60,7 @@ impl FedimintApi {
     pub fn new(connectors: ConnectorRegistry, api_port: u16, api_auth: &str) -> Self {
         let url = SafeUrl::parse(&format!("ws://127.0.0.1:{api_port}"))
             .expect("a loopback URL with a u16 port is valid");
-        let api = DynGlobalApi::new_admin_setup(connectors, url)
-            .expect("the local setup API endpoint is valid");
+        let api = DynGlobalApi::new_admin_setup(connectors, url);
         Self {
             api,
             auth: ApiAuth::new(api_auth.to_owned()),
@@ -155,6 +163,86 @@ impl FedimintApi {
         .map(|_| ())
     }
 
+    /// The federation's balance sheet, which carries the on-chain wallet value.
+    pub async fn audit(&self) -> Result<AuditSummary, FedimintApiError> {
+        self.request(AUDIT_ENDPOINT, self.api.clone().audit(self.auth.clone()))
+            .await
+    }
+
+    /// Counts of the client backups this guardian stores.
+    pub async fn backup_statistics(&self) -> Result<BackupStatistics, FedimintApiError> {
+        self.request(
+            BACKUP_STATISTICS_ENDPOINT,
+            self.api.clone().backup_statistics(self.auth.clone()),
+        )
+        .await
+    }
+
+    pub async fn lnv2_volume_stats(
+        &self,
+        lnv2_id: ModuleInstanceId,
+    ) -> Result<LightningVolumeStats, FedimintApiError> {
+        self.request(
+            LNV2_VOLUME_STATS_ENDPOINT,
+            self.api.clone().with_module(lnv2_id).request_admin(
+                LNV2_VOLUME_STATS_ENDPOINT,
+                ApiRequestErased::default(),
+                self.auth.clone(),
+            ),
+        )
+        .await
+    }
+
+    pub async fn walletv2_volume_stats(
+        &self,
+        walletv2_id: ModuleInstanceId,
+    ) -> Result<WalletVolumeStats, FedimintApiError> {
+        self.request(
+            WALLETV2_VOLUME_STATS_ENDPOINT,
+            self.api.clone().with_module(walletv2_id).request_admin(
+                WALLETV2_VOLUME_STATS_ENDPOINT,
+                ApiRequestErased::default(),
+                self.auth.clone(),
+            ),
+        )
+        .await
+    }
+
+    /// The verification document of a member's social recovery, if this
+    /// guardian's `fedi-social` module holds that recovery.
+    pub async fn social_recovery_document(
+        &self,
+        fedi_social_id: ModuleInstanceId,
+        id: RecoveryId,
+    ) -> Result<Option<VerificationDocument>, FedimintApiError> {
+        self.request(
+            "get_verification",
+            self.api.clone().with_module(fedi_social_id).request_admin(
+                "get_verification",
+                ApiRequestErased::new(id),
+                self.auth.clone(),
+            ),
+        )
+        .await
+    }
+
+    /// Store this guardian's decryption share for a member's social recovery.
+    pub async fn approve_social_recovery(
+        &self,
+        fedi_social_id: ModuleInstanceId,
+        id: RecoveryId,
+    ) -> Result<(), FedimintApiError> {
+        self.request(
+            "approve_recovery",
+            self.api.clone().with_module(fedi_social_id).request_admin(
+                "approve_recovery",
+                ApiRequestErased::new(id),
+                self.auth.clone(),
+            ),
+        )
+        .await
+    }
+
     pub async fn add_gateway(&self, gateway_api: SafeUrl) -> Result<bool, FedimintApiError> {
         let config = self.client_config().await?;
         let lnv2_id = config
@@ -180,19 +268,12 @@ impl FedimintApi {
 
 fn map_federation_error(error: FederationError) -> FedimintApiError {
     let method = error.method.clone();
-    if let Some((
-        _,
-        ServerError::ResponseDeserialization(detail) | ServerError::InvalidResponse(detail),
-    )) = error.get_peer_errors().find(|(_, error)| {
-        matches!(
-            error,
-            ServerError::ResponseDeserialization(_) | ServerError::InvalidResponse(_)
-        )
+    if let Some(detail) = error.get_peer_errors().find_map(|(_, error)| match error {
+        ServerError::ResponseDeserialization(detail) => Some(detail.to_string()),
+        ServerError::InvalidResponse(detail) => Some(detail.clone()),
+        _ => None,
     }) {
-        return FedimintApiError::InvalidResponse {
-            method,
-            detail: detail.to_string(),
-        };
+        return FedimintApiError::InvalidResponse { method, detail };
     }
 
     let peer_errors = error.get_peer_errors().collect::<Vec<_>>();

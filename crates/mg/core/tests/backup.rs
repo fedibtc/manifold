@@ -24,6 +24,7 @@ fn seat_facts() -> SeatFacts {
         plan: Plan::InfiniteBestEffort { price_msats: 0 },
         federation_size: FederationSize(7),
         created_at_ms: 1_700_000_000_000,
+        seat_grant: None,
     }
 }
 
@@ -140,6 +141,7 @@ async fn a_publication_carries_the_archive_its_document_names() {
             plan: facts.plan.clone(),
             federation_size: facts.federation_size,
             payment: None,
+            seat_grant: None,
         },
     )
     .await;

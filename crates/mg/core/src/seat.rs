@@ -16,7 +16,9 @@
 //! The immutable formed row and final data directory make missing guardian
 //! data detectable after every crash window.
 
+mod active_wallets;
 mod import;
+mod social_recovery;
 mod transfer;
 mod transfer_binding;
 
@@ -33,10 +35,11 @@ use fedi_decentralized_domain::{
     parse_protocol_peer_id, protocol_peer_id,
 };
 use fedi_decentralized_service_manifold_guardian::{
-    FEDERATION_METADATA_OBJECT_MAX_BYTES, FaId, FederationName, FormationSeatBinding, GuardianCode,
-    InviteCode, MetaConsensusBase, MetaFieldKey, MetaFieldValue, Plan, SeatHealth, SeatId,
-    ServiceStatus,
+    FEDERATION_METADATA_OBJECT_MAX_BYTES, FaId, FederationName, FedimintStats,
+    FormationSeatBinding, GuardianCode, GuardianTelemetrySeatState, InviteCode, MetaConsensusBase,
+    MetaFieldKey, MetaFieldValue, Plan, SeatHealth, SeatId, ServiceStatus,
 };
+use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
 use fedimint_core::base32::{self, FEDIMINT_PREFIX};
 use fedimint_core::config::ClientConfig;
 use fedimint_core::core::{ModuleInstanceId, ModuleKind};
@@ -44,7 +47,9 @@ use fedimint_core::invite_code::InviteCode as FedimintInviteCode;
 use fedimint_core::setup_code::{PeerEndpoints, PeerSetupCode};
 use fedimint_core::util::SafeUrl;
 use fedimint_meta_common::{DEFAULT_META_KEY, MetaValue};
-use fedimint_server::config::driven::{ChildState, DrivenDkgClient, DrivenDkgEvent, RunDkgParams};
+use fedimint_server::config::driven::{
+    ChildState, DrivenDkgClient, DrivenDkgEvent, DrivenFeatures, RunDkgParams,
+};
 use mg_meta_fields::{MetaFieldError, validate_meta_field};
 use stability_pool_client::common::Account;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -53,6 +58,8 @@ use crate::backup_worker::BackupWorker;
 use crate::db::Db;
 use crate::facts::{CompletionCallbackStatus, DkgCodeSet, SeatFacts, SeatPorts};
 use crate::fedimint_api::{FedimintApi, FedimintApiError};
+use crate::fedimint_stats::{GuardianReadings, fedimint_stats};
+use crate::fedimintd_features::Features;
 use crate::guardian_fee::{AccountId, FeePolicy};
 use crate::identity::SeatKeys;
 use crate::push_callback::{CompletionHookWake, ValidatedDkgCompletionCallback};
@@ -61,7 +68,7 @@ use crate::seat_process::{
     SeatProcessError, SeatProcessSpawner, effective_iroh_api_key, effective_iroh_p2p_key,
     seat_data_dir,
 };
-use crate::transfer_state::TransferPhase;
+use crate::transfer_state::{TransferPhase, TransferStatus};
 
 /// Content digest of one candidate whole-object metadata target.
 ///
@@ -184,6 +191,9 @@ pub struct SeatSummary {
     /// nothing current for this seat — the absence an operator needs to see,
     /// not infer.
     pub backup: Option<SeatBackupStatus>,
+    /// The SeatGrant the seat was redeemed from, for a seat the operator
+    /// gave away rather than sold.
+    pub seat_grant: Option<crate::facts::SeatGrantRedemption>,
 }
 
 /// What the semi-trusted relay demonstrably serves for one seat
@@ -221,11 +231,43 @@ pub enum SeatReport {
     },
 }
 
+impl SeatReport {
+    /// The lifecycle state the telemetry seat listing states for this seat.
+    /// Projected from the report, so telemetry and `GetStatus` cannot
+    /// disagree about a seat.
+    #[must_use]
+    pub fn telemetry_state(self) -> GuardianTelemetrySeatState {
+        match self {
+            Self::Decommissioned { .. } => GuardianTelemetrySeatState::Decommissioned,
+            Self::Active { phase, .. } => match phase {
+                SeatPhase::Created | SeatPhase::DkgInProgress => {
+                    GuardianTelemetrySeatState::Forming
+                }
+                SeatPhase::Transfer {
+                    status: TransferStatus::AwaitingTransfer,
+                } => GuardianTelemetrySeatState::TransferringIn,
+                SeatPhase::Transfer {
+                    status: TransferStatus::Transferred,
+                } => GuardianTelemetrySeatState::Transferred,
+                SeatPhase::Transfer {
+                    status: TransferStatus::Removed,
+                } => GuardianTelemetrySeatState::Removed,
+                SeatPhase::DataLoss { invite_code } => {
+                    GuardianTelemetrySeatState::DataLoss { invite_code }
+                }
+                SeatPhase::Running { invite_code } => {
+                    GuardianTelemetrySeatState::Running { invite_code }
+                }
+            },
+        }
+    }
+}
+
 /// A created seat's ceremony phase derived from runtime and durable evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SeatPhase {
     /// Durable transfer work or retirement, preceding formed/directory status.
-    Transfer { status: ServiceStatus },
+    Transfer { status: TransferStatus },
     /// fedimintd holds no local params yet.
     Created,
     /// DKG was started and fedimintd is inside its API gap.
@@ -263,6 +305,7 @@ struct SeatLoop {
     own_mg_pubkey: Pubkey,
     ports: SeatPorts,
     fedimint_api: FedimintApi,
+    wallet_samples: Arc<active_wallets::DailyWalletSamples>,
     state: watch::Sender<SeatRuntimeFacts>,
     /// Where this seat's recovery-document publication is hinted. The loop
     /// marks; nothing here ever waits on, or reads back from, a relay.
@@ -287,6 +330,9 @@ struct SeatLoop {
     /// answered.
     unresponsive_since: Option<tokio::time::Instant>,
     backoff: Duration,
+    /// The switches the child should run with. After the fleet's watch is
+    /// gone it keeps the last set.
+    fedimintd_features: watch::Receiver<Features>,
 }
 
 enum ProcessSlot {
@@ -301,11 +347,19 @@ enum ProcessSlot {
     },
     Configured {
         child: SeatProcess,
-        client: Option<DrivenDkgClient<tokio::net::UnixStream>>,
+        control: ConfiguredControl,
     },
     /// A consuming stop failed, so exit was not proved and replacement is
     /// permanently refused for this daemon lifetime.
     ExitUnproven,
+}
+
+/// The driven control channel of a configured child.
+enum ConfiguredControl {
+    /// Lifecycle events until consensus starts.
+    Setup(DrivenDkgClient<tokio::net::UnixStream>),
+    /// Runtime switches once consensus runs ([`crate::fedimintd_features`]).
+    Running(DrivenFeatures<tokio::net::UnixStream>),
 }
 
 #[derive(Clone, Copy)]
@@ -344,7 +398,7 @@ impl ProcessSlot {
             }
             Self::Configured {
                 child,
-                client: Some(client),
+                control: ConfiguredControl::Setup(client),
             } => tokio::select! {
                 biased;
                 event = client.next_event() => ProcessObservation::Driven(event),
@@ -352,7 +406,7 @@ impl ProcessSlot {
             },
             Self::Configured {
                 child,
-                client: None,
+                control: ConfiguredControl::Running(_),
             } => ProcessObservation::Exited(child.wait().await),
             Self::Empty | Self::ExitUnproven => unreachable!("live child guard"),
         }
@@ -361,16 +415,22 @@ impl ProcessSlot {
     fn client(&self) -> Option<&DrivenDkgClient<tokio::net::UnixStream>> {
         match self {
             Self::Parked { client, .. } | Self::DkgAcknowledged { client, .. } => Some(client),
-            Self::Configured { client, .. } => client.as_ref(),
-            Self::Empty | Self::ExitUnproven => None,
+            Self::Configured {
+                control: ConfiguredControl::Setup(client),
+                ..
+            } => Some(client),
+            Self::Configured { .. } | Self::Empty | Self::ExitUnproven => None,
         }
     }
 
     fn client_mut(&mut self) -> Option<&mut DrivenDkgClient<tokio::net::UnixStream>> {
         match self {
             Self::Parked { client, .. } | Self::DkgAcknowledged { client, .. } => Some(client),
-            Self::Configured { client, .. } => client.as_mut(),
-            Self::Empty | Self::ExitUnproven => None,
+            Self::Configured {
+                control: ConfiguredControl::Setup(client),
+                ..
+            } => Some(client),
+            Self::Configured { .. } | Self::Empty | Self::ExitUnproven => None,
         }
     }
 
@@ -416,6 +476,9 @@ pub(crate) struct SeatRuntimeDependencies {
     pub(crate) completion_hooks: CompletionHookWake,
     pub(crate) transfer_wake: crate::transfer_worker::TransferWake,
     pub(crate) process_spawner: SeatProcessSpawner,
+    /// The runtime switches the child should run with
+    /// ([`crate::fedimintd_features`]).
+    pub(crate) fedimintd_features: watch::Receiver<Features>,
 }
 
 #[derive(Clone)]
@@ -491,6 +554,17 @@ enum SeatCommand {
     RegisterGateway {
         gateway_api: SafeUrl,
         reply: oneshot::Sender<Result<bool, SeatVerbError>>,
+    },
+    FedimintStats {
+        reply: oneshot::Sender<Result<FedimintStats, SeatVerbError>>,
+    },
+    SocialRecoveryDocument {
+        id: RecoveryId,
+        reply: oneshot::Sender<Result<Option<VerificationDocument>, SeatVerbError>>,
+    },
+    ApproveSocialRecovery {
+        id: RecoveryId,
+        reply: oneshot::Sender<Result<(), SeatVerbError>>,
     },
     GuardianFeePolicy {
         our_account_id: AccountId,
@@ -579,6 +653,7 @@ impl Seat {
             completion_hooks,
             transfer_wake,
             process_spawner,
+            fedimintd_features,
         } = runtime;
         let facts = Arc::new(facts);
         let data_dir = seat_data_dir(&process, facts.seat_no);
@@ -595,6 +670,12 @@ impl Seat {
         if decommissioned_at_ms.is_none() {
             let fedimint_api =
                 FedimintApi::new(fedimint_connectors.clone(), ports.api(), &keys.api_auth);
+            let samples = Arc::new(active_wallets::DailyWalletSamples::new(
+                db.clone(),
+                facts.seat_id.clone(),
+                fedimint_api.clone(),
+            ));
+            let runtime = state.subscribe();
             let seat_loop = SeatLoop {
                 facts: facts.clone(),
                 db,
@@ -605,6 +686,7 @@ impl Seat {
                 own_mg_pubkey,
                 ports,
                 fedimint_api,
+                wallet_samples: samples.clone(),
                 state: state.clone(),
                 backup,
                 meta_admission: None,
@@ -617,9 +699,14 @@ impl Seat {
                 watchdog_at: None,
                 unresponsive_since: None,
                 backoff: policy.initial_backoff,
+                fedimintd_features,
             };
             tokio::spawn(async move {
-                seat_loop.run(command_rx).await;
+                // Sampling is independent of lifecycle commands, but ends with this seat.
+                tokio::select! {
+                    () = seat_loop.run(command_rx) => {}
+                    () = samples.run(runtime) => {}
+                }
             });
         } else {
             // Closing the receiver makes every lifecycle request fail without
@@ -758,6 +845,13 @@ impl Seat {
     }
 
     pub(crate) async fn report(&self) -> Result<SeatReport, SeatVerbError> {
+        self.current_report()
+    }
+
+    /// The report from the shared runtime mirror and one data-directory
+    /// check. It never probes the child or waits behind a lifecycle command,
+    /// so telemetry discovery can read it synchronously.
+    pub(crate) fn current_report(&self) -> Result<SeatReport, SeatVerbError> {
         let final_data_exists = self.data_dir.try_exists().map_err(|error| {
             SeatVerbError::internal(anyhow!("inspect final seat data dir: {error}"))
         })?;
@@ -780,6 +874,7 @@ impl Seat {
             decommissioned: self.is_decommissioned(),
             completion_callback,
             backup,
+            seat_grant: self.facts.seat_grant.clone(),
         }
     }
 
@@ -815,13 +910,6 @@ impl Seat {
     pub(crate) async fn invite_code(&self) -> Result<InviteCode, SeatVerbError> {
         self.verb_request(|reply| SeatCommand::InviteCode { reply })
             .await
-    }
-
-    /// Invite already present in the shared runtime mirror. Telemetry
-    /// discovery must never turn listing into a child probe or wait behind a
-    /// lifecycle command.
-    pub(crate) fn cached_invite_code(&self) -> Option<InviteCode> {
-        self.state.borrow().formed_invite.clone()
     }
 
     /// `GetPeerAttestation`'s unsigned material: what this seat can prove
@@ -889,6 +977,12 @@ impl Seat {
             .await
     }
 
+    /// Read the FA Stats figures through this seat's own fedimintd.
+    pub(crate) async fn fedimint_stats(&self) -> Result<FedimintStats, SeatVerbError> {
+        self.verb_request(|reply| SeatCommand::FedimintStats { reply })
+            .await
+    }
+
     /// Read guardian-fee policy through this seat's own fedimintd.
     pub(crate) async fn guardian_fee_policy(
         &self,
@@ -905,13 +999,13 @@ impl Seat {
 }
 
 impl SeatRuntimeFacts {
-    fn transfer_status(&self) -> Option<ServiceStatus> {
-        self.transfer_phase.and_then(TransferPhase::service_status)
+    fn transfer_status(&self) -> Option<TransferStatus> {
+        self.transfer_phase.and_then(TransferPhase::transfer_status)
     }
 
     fn unformed_status(&self) -> ServiceStatus {
         if let Some(status) = self.transfer_status() {
-            return status;
+            return status.service_status();
         }
         match self.process_slot {
             ProcessSlotPhase::DkgAcknowledged => ServiceStatus::DkgInProcess,
@@ -930,7 +1024,9 @@ impl SeatRuntimeFacts {
 
     fn reject_transfer_work(&self) -> Result<(), SeatVerbError> {
         if let Some(status) = self.transfer_status() {
-            return Err(SeatVerbError::WrongState { status });
+            return Err(SeatVerbError::WrongState {
+                status: status.service_status(),
+            });
         }
         Ok(())
     }
@@ -939,7 +1035,7 @@ impl SeatRuntimeFacts {
         if self.decommissioned_at_ms.is_some() {
             ServiceStatus::Decommissioned
         } else if let Some(status) = self.transfer_status() {
-            status
+            status.service_status()
         } else if self.formed_invite.is_some() {
             if final_data_exists {
                 ServiceStatus::Running
@@ -1073,6 +1169,59 @@ impl SeatLoop {
         }
     }
 
+    /// Turn a configured child's control channel into its feature channel
+    /// once it reports that consensus started, and send it the current
+    /// switches.
+    async fn start_fedimintd_features(&mut self) {
+        let slot = std::mem::replace(&mut self.child, ProcessSlot::Empty);
+        let slot = match slot {
+            ProcessSlot::Configured {
+                child,
+                control: ConfiguredControl::Setup(client),
+            } => ProcessSlot::Configured {
+                child,
+                control: ConfiguredControl::Running(
+                    client
+                        .into_features()
+                        .expect("called after the client reported ConsensusStarted"),
+                ),
+            },
+            other => other,
+        };
+        self.set_process_slot(slot);
+        self.send_fedimintd_features().await;
+    }
+
+    /// Send the current switches to a child whose consensus runs. A failed
+    /// write means the child is exiting; its replacement gets them when its
+    /// consensus starts.
+    async fn send_fedimintd_features(&mut self) {
+        let ProcessSlot::Configured {
+            control: ConfiguredControl::Running(channel),
+            ..
+        } = &mut self.child
+        else {
+            return;
+        };
+        let features = self.fedimintd_features.borrow_and_update().clone();
+        match channel.set(&features).await {
+            Ok(()) => tracing::info!(
+                safe_to_share = true,
+                seat_id = %self.facts.seat_id,
+                aleph_idle_round_delay_ms = features.aleph_idle_round_delay_ms,
+                iroh_legacy_timeouts = features.iroh_legacy_timeouts,
+                walletv2_legacy_vote_delay = features.walletv2_legacy_vote_delay,
+                p2p_sequential_frame_reads = features.p2p_sequential_frame_reads,
+                "seat fedimintd features set"
+            ),
+            Err(error) => tracing::warn!(
+                seat_id = %self.facts.seat_id,
+                error = format_args!("{error:#}"),
+                "seat fedimintd features not set"
+            ),
+        }
+    }
+
     /// Kill and respawn a configured child whose local API has failed every
     /// probe for the policy's limit. Probe failures alone never prove the
     /// child is gone, so without this a wedged child would stay up forever.
@@ -1201,6 +1350,12 @@ impl SeatLoop {
                     self.watchdog_tick().await;
                     continue;
                 }
+                changed = self.fedimintd_features.changed(), if self.fedimintd_features.has_changed().is_ok() => {
+                    if changed.is_ok() {
+                        self.send_fedimintd_features().await;
+                    }
+                    continue;
+                }
                 command = commands.recv() => command,
             };
             let Some(command) = command else {
@@ -1302,6 +1457,18 @@ impl SeatLoop {
                     let result = self.register_gateway(gateway_api).await;
                     let _ = reply.send(result);
                 }
+                SeatCommand::FedimintStats { reply } => {
+                    let result = self.fedimint_stats().await;
+                    let _ = reply.send(result);
+                }
+                SeatCommand::SocialRecoveryDocument { id, reply } => {
+                    let result = self.social_recovery_document(id).await;
+                    let _ = reply.send(result);
+                }
+                SeatCommand::ApproveSocialRecovery { id, reply } => {
+                    let result = self.approve_social_recovery(id).await;
+                    let _ = reply.send(result);
+                }
                 SeatCommand::GuardianFeePolicy {
                     our_account_id,
                     guardian_verification_fee_account,
@@ -1348,7 +1515,7 @@ impl SeatLoop {
                         event,
                         DrivenDkgEvent::ParamsRejected { .. } | DrivenDkgEvent::DkgFailed { .. }
                     );
-                    let retired = event == DrivenDkgEvent::ControlChannelRetired;
+                    let consensus_started = event == DrivenDkgEvent::ConsensusStarted;
                     if let Err(error) = self.handle_driven_event(Ok(event)).await {
                         tracing::warn!(seat_id = %self.facts.seat_id, error = format_args!("{error:#}"), "driven-DKG event handling failed");
                     }
@@ -1356,8 +1523,8 @@ impl SeatLoop {
                         if let Err(error) = self.retire_failed_ceremony().await {
                             tracing::warn!(seat_id = %self.facts.seat_id, %error, "failed to retire failed ceremony child");
                         }
-                    } else if retired {
-                        self.retire_control_channel();
+                    } else if consensus_started {
+                        self.start_fedimintd_features().await;
                     }
                 }
                 Some(Err(error)) => {
@@ -1385,7 +1552,14 @@ impl SeatLoop {
             ProcessSlot::Parked { client, .. } | ProcessSlot::DkgAcknowledged { client, .. } => {
                 Some(client)
             }
-            ProcessSlot::Configured { client, .. } => client,
+            ProcessSlot::Configured {
+                control: ConfiguredControl::Setup(client),
+                ..
+            } => Some(client),
+            ProcessSlot::Configured {
+                control: ConfiguredControl::Running(_),
+                ..
+            } => None,
             ProcessSlot::Empty | ProcessSlot::ExitUnproven => unreachable!("live child guard"),
         };
         if let Some(mut client) = client.take() {
@@ -1461,19 +1635,7 @@ impl SeatLoop {
             ProcessSlot::Parked { child, client }
             | ProcessSlot::DkgAcknowledged { child, client } => ProcessSlot::Configured {
                 child,
-                client: Some(client),
-            },
-            other => other,
-        };
-        self.set_process_slot(slot);
-    }
-
-    fn retire_control_channel(&mut self) {
-        let slot = std::mem::replace(&mut self.child, ProcessSlot::Empty);
-        let slot = match slot {
-            ProcessSlot::Configured { child, .. } => ProcessSlot::Configured {
-                child,
-                client: None,
+                control: ConfiguredControl::Setup(client),
             },
             other => other,
         };
@@ -1522,6 +1684,7 @@ impl SeatLoop {
                 "child replacement requires a proved empty process slot"
             )));
         }
+        let features = self.fedimintd_features.borrow().clone();
         let mut child = self
             .process_spawner
             .start(
@@ -1530,6 +1693,7 @@ impl SeatLoop {
                 self.facts.seat_no,
                 self.ports,
                 &self.keys.api_auth,
+                &features,
             )
             .await
             .map_err(SeatVerbError::internal)?;
@@ -1561,7 +1725,7 @@ impl SeatLoop {
             ChildState::NeedsParams => ProcessSlot::Parked { child, client },
             ChildState::AlreadyConfigured { .. } => ProcessSlot::Configured {
                 child,
-                client: Some(client),
+                control: ConfiguredControl::Setup(client),
             },
         });
         self.child_started = Some(tokio::time::Instant::now());
@@ -1656,7 +1820,7 @@ impl SeatLoop {
             }
             DrivenDkgEvent::ParamsRejected { .. } => {}
             DrivenDkgEvent::DkgFailed { reason: _ } => {}
-            DrivenDkgEvent::ConsensusStarted | DrivenDkgEvent::ControlChannelRetired => {}
+            DrivenDkgEvent::ConsensusStarted => {}
         }
         Ok(())
     }
@@ -1879,6 +2043,7 @@ impl SeatLoop {
                     return Ok(());
                 }
                 DrivenDkgEvent::ConsensusStarted if self.state.borrow().formed_invite.is_some() => {
+                    self.start_fedimintd_features().await;
                     return Ok(());
                 }
                 DrivenDkgEvent::ParamsRejected { reason } => {
@@ -1887,10 +2052,15 @@ impl SeatLoop {
                 DrivenDkgEvent::DkgFailed { reason } => {
                     return Err(SeatVerbError::Internal(anyhow!("DKG failed: {reason}")));
                 }
-                other => self
-                    .handle_driven_event(Ok(other))
-                    .await
-                    .map_err(SeatVerbError::internal)?,
+                other => {
+                    let consensus_started = other == DrivenDkgEvent::ConsensusStarted;
+                    self.handle_driven_event(Ok(other))
+                        .await
+                        .map_err(SeatVerbError::internal)?;
+                    if consensus_started {
+                        self.start_fedimintd_features().await;
+                    }
+                }
             }
         }
     }
@@ -2216,6 +2386,30 @@ impl SeatLoop {
             .map_err(SeatVerbError::child_needed)
     }
 
+    async fn fedimint_stats(&mut self) -> Result<FedimintStats, SeatVerbError> {
+        let (client, config) = self.running_client_config().await?;
+        let lnv2_id = module_id(&config, &fedimint_lnv2_common::KIND)?;
+        let walletv2_id = module_id(&config, &fedimint_walletv2_common::KIND)?;
+        let balances_and_flows = async {
+            tokio::try_join!(
+                client.audit(),
+                client.lnv2_volume_stats(lnv2_id),
+                client.walletv2_volume_stats(walletv2_id)
+            )
+            .map_err(SeatVerbError::child_needed)
+        };
+        let ((audit, lnv2_volume, walletv2_volume), (active_wallets, history)) =
+            tokio::try_join!(balances_and_flows, self.wallet_samples.report())?;
+        let readings = GuardianReadings {
+            audit,
+            active_wallets,
+            history,
+            lnv2_volume,
+            walletv2_volume,
+        };
+        fedimint_stats(&readings).map_err(SeatVerbError::internal)
+    }
+
     /// Guarded read/merge/canonicalize/submit primitive for one FA field write.
     async fn submit_meta_patch(
         &mut self,
@@ -2460,18 +2654,7 @@ impl SeatLoop {
             Some(name) => (
                 Some(name.0.clone()),
                 Some(u32::from(self.facts.federation_size.0)),
-                Some(
-                    [
-                        "lnv2",
-                        "meta",
-                        "mintv2",
-                        "multi_sig_stability_pool",
-                        "walletv2",
-                    ]
-                    .into_iter()
-                    .map(ModuleKind::clone_from_str)
-                    .collect::<BTreeSet<_>>(),
-                ),
+                Some(formation_module_kinds(&self.facts)),
             ),
             None => (None, None, None),
         };
@@ -2495,14 +2678,44 @@ impl SeatLoop {
             enabled_modules,
             federation_size,
             network: self.process.bitcoin_network,
-            fedimint_version: fedi_decentralized_service_manifold_guardian::FEDIMINTD_VERSION_0_1
-                .to_owned(),
+            fedimint_version: fedimint_core::version::DkgVersion::parse(
+                fedi_decentralized_service_manifold_guardian::FEDIMINTD_VERSION_0_1,
+            )
+            .expect("FEDIMINTD_VERSION_0_1 is valid SemVer"),
         };
         Ok(GuardianCode(base32::encode_prefixed(
             FEDIMINT_PREFIX,
             &setup,
         )))
     }
+}
+
+/// The module kinds a federation this seat leads is formed with: the Manifold
+/// v2 set, plus Fedi's `fedi-social` module when the seat was redeemed from a
+/// SeatGrant ([SPEC-seat-grant](../../specs/SPEC-seat-grant.md#modules)).
+/// The local formation harness can instead form one with Fedimint's v1 mint,
+/// Lightning, and wallet modules, as a payment federation the MG joins may
+/// have, while the file `MG_E2E_LEGACY_MODULES` names exists.
+fn formation_module_kinds(facts: &SeatFacts) -> BTreeSet<ModuleKind> {
+    let legacy = std::env::var_os("MG_E2E_LOCAL_IROH").is_some()
+        && std::env::var_os("MG_E2E_LEGACY_MODULES")
+            .is_some_and(|marker| std::path::Path::new(&marker).is_file());
+    let base: &[&str] = if legacy {
+        &["ln", "meta", "mint", "multi_sig_stability_pool", "wallet"]
+    } else {
+        &[
+            "lnv2",
+            "meta",
+            "mintv2",
+            "multi_sig_stability_pool",
+            "walletv2",
+        ]
+    };
+    base.iter()
+        .copied()
+        .chain(facts.seat_grant.is_some().then_some("fedi-social"))
+        .map(ModuleKind::clone_from_str)
+        .collect()
 }
 
 /// Return each authenticated guardian account from the verified directory.
@@ -2548,6 +2761,17 @@ fn derive_federation_seats(config: &ClientConfig) -> Result<FederationSeats, Sea
     federation_seats(config).map_err(|err| {
         SeatVerbError::internal(anyhow!("seat's own federation config is unusable: {err}"))
     })
+}
+
+fn module_id(config: &ClientConfig, kind: &ModuleKind) -> Result<ModuleInstanceId, SeatVerbError> {
+    config
+        .modules
+        .iter()
+        .find(|(_, module)| &module.kind == kind)
+        .map(|(instance_id, _)| *instance_id)
+        .ok_or_else(|| {
+            SeatVerbError::internal(anyhow!("federation config carries no {kind} module"))
+        })
 }
 
 /// The instance id of the federation's `meta` module, if it has one.

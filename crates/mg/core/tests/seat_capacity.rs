@@ -15,6 +15,89 @@ fn runtime_limit_counts_memory_the_seats_already_hold() {
     assert_eq!(memory_max_seats(u64::MAX, u64::MAX, 1), u32::MAX);
 }
 
+/// Each whole week since the clock started adds the rate, on the week's
+/// turn and not a second before; a clock set back counts no week.
+#[test]
+fn unlock_limit_adds_the_rate_for_each_whole_week_since_the_clock_started() {
+    let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let clock = |base_seats| SeatUnlockClock {
+        started_at,
+        base_seats,
+    };
+    let unlock = SeatUnlock {
+        start_seats: 3,
+        per_week: 3,
+    };
+    let at = |secs: u64| started_at + Duration::from_secs(secs);
+    let week = WEEK.as_secs();
+    assert_eq!(clock(0).max_seats(unlock, at(0), SystemTime::UNIX_EPOCH), 3);
+    assert_eq!(
+        clock(0).max_seats(unlock, at(week - 1), SystemTime::UNIX_EPOCH),
+        3
+    );
+    assert_eq!(
+        clock(0).max_seats(unlock, at(week), SystemTime::UNIX_EPOCH),
+        6
+    );
+    assert_eq!(
+        clock(0).max_seats(unlock, at(3 * week - 1), SystemTime::UNIX_EPOCH),
+        9
+    );
+    assert_eq!(
+        clock(0).max_seats(unlock, at(3 * week), SystemTime::UNIX_EPOCH),
+        12
+    );
+    assert_eq!(
+        clock(0).max_seats(
+            unlock,
+            started_at - Duration::from_secs(week),
+            SystemTime::UNIX_EPOCH
+        ),
+        3
+    );
+    // An MG that upgraded with 5 seats keeps them, gets the start on top,
+    // and grows from there.
+    assert_eq!(clock(5).max_seats(unlock, at(0), SystemTime::UNIX_EPOCH), 8);
+    assert_eq!(
+        clock(5).max_seats(unlock, at(2 * week), SystemTime::UNIX_EPOCH),
+        14
+    );
+    // A week is 7 days of 86,400 seconds, not a calendar week.
+    assert_eq!(week, 604_800);
+}
+
+/// A start before credible time counts no week, however far the host's
+/// clock moves, before or after credible time, until it starts again.
+#[test]
+fn unlock_limit_counts_no_week_from_a_start_before_credible_time() {
+    let credible_from = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_342_400);
+    let unlock = SeatUnlock {
+        start_seats: 3,
+        per_week: 3,
+    };
+    let in_1970 = SeatUnlockClock {
+        started_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+        base_seats: 2,
+    };
+    // The clock jumped to 2000, still before credible time.
+    let in_2000 = SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+    assert_eq!(in_1970.max_seats(unlock, in_2000, credible_from), 5);
+    // Credible time, but the start was not written again.
+    assert_eq!(
+        in_1970.max_seats(unlock, credible_from + 10 * WEEK, credible_from),
+        5
+    );
+    // A start at credible time counts its weeks.
+    let restarted = SeatUnlockClock {
+        started_at: credible_from,
+        ..in_1970
+    };
+    assert_eq!(
+        restarted.max_seats(unlock, credible_from + 10 * WEEK, credible_from),
+        35
+    );
+}
+
 #[test]
 fn cpu_limit_is_whole_budgets_of_the_measured_capacity() {
     let budget = |iterations| NonZeroU32::new(iterations);
@@ -42,6 +125,49 @@ fn disk_limit_is_whole_per_seat_figures_of_the_filesystem_size() {
     assert_eq!(disk_max_seats(3 * 80 * GB - 1, gb(80)), 2);
     assert_eq!(disk_max_seats(80 * GB - 1, gb(80)), 0);
     assert_eq!(disk_max_seats(u64::MAX, gb(1)), u32::MAX);
+}
+
+#[test]
+fn btrfs_takes_its_own_disk_figure_and_every_other_kind_the_general_one() {
+    let gb = |gb| NonZeroU32::new(gb).unwrap();
+    // What a 2 TB StartOS drive reports as its btrfs size.
+    let filesystem = |kind| DataFilesystem {
+        kind,
+        bytes: 1_974_502_162_432,
+    };
+    assert_eq!(
+        filesystem(FilesystemKind::BTRFS).max_seats(gb(80), gb(160)),
+        12
+    );
+    for kind in [
+        FilesystemKind::Known("ext4"),
+        FilesystemKind::Known("zfs"),
+        FilesystemKind::Other(0x1234_5678),
+        FilesystemKind::Unknown,
+    ] {
+        assert_eq!(filesystem(kind).max_seats(gb(80), gb(160)), 24, "{kind}");
+    }
+}
+
+#[test]
+fn names_filesystems_by_statfs_magic() {
+    assert_eq!(
+        FilesystemKind::from_magic(0x9123_683E),
+        FilesystemKind::BTRFS
+    );
+    assert_eq!(FilesystemKind::from_magic(0x2FC1_2FC1).to_string(), "zfs");
+    assert_eq!(
+        FilesystemKind::from_magic(0x1234_5678).to_string(),
+        "0x12345678"
+    );
+    assert_ne!(
+        FilesystemKind::of(&std::env::temp_dir()),
+        FilesystemKind::Unknown
+    );
+    assert_eq!(
+        FilesystemKind::of(Path::new("/nonexistent/mg-data")),
+        FilesystemKind::Unknown
+    );
 }
 
 #[test]

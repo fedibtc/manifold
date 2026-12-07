@@ -5,10 +5,10 @@
 # `x86_64-linux` / `aarch64-linux` CI derivations without a native Linux builder.
 #
 # Why Docker: on a host where you are not a Nix `trusted-user`, the
-# `fedimint.cachix.org` binary cache is ignored, so the fedimint closure compiles
+# `fedimint.cachix.org` binary cache can be ignored, so the fedimint closure compiles
 # from source (very slow) — and `selfci` / some `iroh` deps do not build on
 # darwin at all. Inside the container we run as root = a trusted user, so the
-# cache is honored and the closure is fetched prebuilt.
+# configured caches can supply prebuilt paths.
 #
 # Usage:
 #   scripts/ci-in-docker.sh [TARGET ...]
@@ -78,8 +78,8 @@ exec docker run --rm \
   bash -c '
 set -euo pipefail
 export NIX_CONFIG="experimental-features = nix-command flakes
-substituters = https://cache.nixos.org https://fedimint.cachix.org
-trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= fedimint.cachix.org-1:FpJJjy1iPVlvyv4OMiN5y9+/arFLPcnZhZVVCHCDYTs="
+substituters = https://cache.nixos.org https://fedibtc-public.cachix.org https://fedimint.cachix.org
+trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= fedibtc-public.cachix.org-1:mfQdWhP6FRvPKgQJ02b7K14BWZTll/nZx64E/7AU9KE= fedimint.cachix.org-1:FpJJjy1iPVlvyv4OMiN5y9+/arFLPcnZhZVVCHCDYTs="
 cd /work
 # shellcheck disable=SC2086  # ATTRS is intentionally word-split into multiple attrs
 nix build $ATTRS -L --no-link --print-out-paths --max-jobs "$MAXJOBS" --cores "$CORES"

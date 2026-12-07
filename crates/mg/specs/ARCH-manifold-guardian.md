@@ -1,5 +1,12 @@
 # ARCH-manifold-guardian: Manifold Guardian daemon
 
+## Status
+
+The MG issues and redeems SeatGrants
+([SPEC-seat-grant](./SPEC-seat-grant.md)), so an MG run without a badge opens
+its fleet unadvertised and takes seats through them. Badgeless setup stays off
+in production until the dashboard and the FA side of grants ship.
+
 The MG daemon is one process that hosts up to its durable operator-configured
 guardian-seat capacity,
 spawning a `fedimintd` child for every non-decommissioned seat. The daemon exposes
@@ -171,7 +178,9 @@ direction is strictly bottom-up; each layer only knows the ones below it.
   accepted evidence against Fedimint's durable operation log with periodic
   retries, `guardian_fee` is the fee vault, and
   `setup_payment_policy` the join reconciler consuming the Nostr boundary's
-  admitted-set watch. Its clients share one RocksDB, partitioned by a
+  admitted-set watch; it retries joins that fail before a client open with a
+  bounded backoff, while the wallet's per-process open fence leaves a failed
+  open to a restart. Its clients share one RocksDB, partitioned by a
   monotonically allocated prefix per client scope, with the allocator and its
    prefix-to-scope map under prefix zero. The prefix is reserved before
   Fedimint is handed the database and never reused, so a join that fails
@@ -217,13 +226,16 @@ direction is strictly bottom-up; each layer only knows the ones below it.
   `backup`, and the seat data directories
   ([SPEC-nostr-backup-restore](./SPEC-nostr-backup-restore.md)).
 - `onboarding` — the daemon's first phase: it durably walks identity creation
-  or recovery, verified Holder authorization, and initial price/capacity. It is
+  or recovery, verified Holder authorization (which the operator may skip to
+  run without a badge), and initial price/capacity. It is
   the only writer of the onboarding state and identity row, and sits above
   `restore` and below `fleet`, which cannot open until every stage has finished
   ([SPEC-admin-socket](./SPEC-admin-socket.md)).
 - `admin` — operator admin socket ([SPEC-admin-socket](./SPEC-admin-socket.md)).
 - `guardian_link` — the operator's linked Fedi app: the one-time link offer,
-  the device-signed Iroh service, the attention evaluator over fleet state,
+  the Iroh service keyed to the phone's endpoint, through which the phone also
+  approves members' social recoveries on the seats that hold them, the
+  attention evaluator over fleet state,
   and the edge-triggered notifier that invokes the app's push-gateway hook
   through the same origin-pinned `CompletionCallbackInvoker`
   ([SPEC-guardian-link](./SPEC-guardian-link.md)).
@@ -238,12 +250,13 @@ direction is strictly bottom-up; each layer only knows the ones below it.
 - the `nostr` runtime — implements `directory`'s traits and owns
   relay connections, periodic signed
   advertisements, Holder-authorization discovery and verification, and
-  authenticated setup-payment publication refresh. The binary supplies an
+  independently authenticated payment and feature publication refresh. The
+  binary supplies an
   advertisement-snapshot source and a policy-store callback that persists each
   admitted event atomically with the fleet's derived membership and epoch
   policy; consumers subscribe directly to the boundary's admitted-set watch
-  (the wallet's join reconciler is one such subscriber). The relay set and the
-  setup-payment publisher come from the resolved `ManifoldEnvironmentProfile`
+  (the wallet's join reconciler is one such subscriber). The relay set and both
+  publisher pins come from the resolved `ManifoldEnvironmentProfile`
   — there is no relay or publisher CLI argument, and development-only
   environment overrides are resolved inside `manifold-environment` itself.
   The daemon does not evaluate its own badge; advertisement consumers own
@@ -254,7 +267,8 @@ direction is strictly bottom-up; each layer only knows the ones below it.
   database to that environment; every later open checks the immutable binding
   and refuses a different environment before using its identity, policy,
   wallet, seats, admin socket, or network service. Retained setup-payment policy
-  is revalidated under the selected profile's publisher before the RPC router
+  and the feature snapshot selected by the profile’s feature pin are revalidated
+  before the RPC router
   is spawned, so publisher rotation has no old-policy serving window. The
   binding was added by an intentional pre-deployment rewrite of the initial
   migration: preceding experimental databases fail checksum validation and
@@ -311,7 +325,7 @@ serialized decisions
 ([ARCH-manifold-guardian-storage](./ARCH-manifold-guardian-storage.md)); seat facts are loaded
 at startup and operator settings remain database-owned.
 
-An MG starts a new guardian transfer only while the setup-payment policy it
+An MG starts a new guardian transfer only while the effective feature policy it
 holds enables transfer, or, without a published flag, while its environment
 defaults to it (development and staging); a transfer it already stored
 always runs to completion through the machinery below
@@ -397,16 +411,21 @@ Six kinds of state, six owners:
 - **Wallet-implementation-owned payout jobs**: the `mg-fedimint` payout
   worker operates the shared SQLite ledger containing the caller request ID, immutable
   wallet scope (including the public guardian invite needed after seat
-  decommission), destination snapshot, and the set-once link to a native
-  operation. The schema remains in core's single migration set; no lifecycle
-  transition deletes or retargets a job.
+  decommission), payout method (Lightning with its destination snapshot, or
+  ecash), the set-once link to a native operation, and an ecash job's set-once
+  operator confirmation. The schema remains in core's single migration set; no
+  lifecycle transition deletes or retargets a job.
 - **Fedimint-wallet-owned payout operations**: each wallet database owns the
-  native v1/v2 operation, its state machines, and MG request metadata. MG
-  reconciles a missing SQLite link by enumerating the immutable stored wallet
-  scope. The two databases are separate commits and must be backed up and
-  restored as one consistent data root. A mismatched restore is unsupported;
-  native destination binding makes detectable skew fail closed rather than
-  misassociate an old operation with a retargeted job.
+  native v1/v2 operation, its state machines, and MG request metadata. For an
+  ecash payout that operation's metadata is the only copy of the bearer token,
+  and the reclaim a cancel starts is a further operation found by its
+  note-derived id; MG derives every ecash state from these rather than storing
+  it. MG
+  reconciles a missing SQLite link by looking up the one operation id the
+  ledger names: derived from the request id for ecash, and from the recorded
+  attempt's invoice for Lightning. The two databases are separate commits and
+  must be backed up and restored as one consistent data root. A mismatched
+  restore is unsupported.
 - **fedimintd-owned runtime state** (setup conversation, formed health):
   never persisted by MG; validated inputs are stored separately. Setup
   observations arrive through the driven-child stream, while formed health is

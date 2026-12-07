@@ -80,3 +80,45 @@ it('should describe a created seat as awaiting setup, not unavailable', () => {
     tone: 'neutral'
   });
 });
+
+// A transfer report always arrives as `unavailable`: the daemon cannot serve a
+// guardian it is still pulling in or has handed away. None of that is a fault.
+it('should describe an incoming transfer as in progress, not unavailable', () => {
+  expect(
+    describeSeatReport({ state: 'active', health: 'unavailable', phase: 'AwaitingTransfer' })
+  ).toEqual({ label: 'Transfer in progress', tone: 'neutral' });
+});
+
+it('should describe a transferred seat as moved, not unavailable', () => {
+  expect(
+    describeSeatReport({ state: 'active', health: 'unavailable', phase: 'Transferred' })
+  ).toEqual({ label: 'Moved to another host', tone: 'neutral' });
+});
+
+it('should describe a removed seat as moved with its data removed', () => {
+  expect(describeSeatReport({ state: 'active', health: 'unavailable', phase: 'Removed' })).toEqual({
+    label: 'Moved, data removed',
+    tone: 'neutral'
+  });
+});
+
+it('should label every transfer phase', () => {
+  expect(describeSeatPhase('AwaitingTransfer')).toBe('Transferring in');
+  expect(describeSeatPhase('Transferred')).toBe('Transferred');
+  expect(describeSeatPhase('Removed')).toBe('Removed');
+});
+
+// Removed is the end of a transferred seat. Transferred is not: the seat stays
+// stopped, but its report still changes to Removed once its data is deleted.
+// An incoming transfer becomes a running seat.
+it('should call a removed report final, and a transferred or incoming one not', () => {
+  expect(isSeatReportFinal({ state: 'active', health: 'unavailable', phase: 'Removed' })).toBe(
+    true
+  );
+  expect(isSeatReportFinal({ state: 'active', health: 'unavailable', phase: 'Transferred' })).toBe(
+    false
+  );
+  expect(
+    isSeatReportFinal({ state: 'active', health: 'unavailable', phase: 'AwaitingTransfer' })
+  ).toBe(false);
+});

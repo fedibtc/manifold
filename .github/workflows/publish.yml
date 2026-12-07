@@ -129,13 +129,10 @@ jobs:
       - name: Root archived Nix inputs
         run: .github/scripts/root-flake-archive "$RUNNER_TEMP/publish-flake-archive.json" "$RUNNER_TEMP/publish-nix-roots"
 
-      # Consumes the public cache here; the explicit push step below publishes
-      # the built image closures back. `skipPush: true` keeps the action's
-      # implicit whole-profile upload off this shared runner: only the paths
-      # named by the push step leave the machine.
       - uses: cachix/cachix-action@ad2ddac53f961de1989924296a1f236fcfbaa4fc # v15
         with:
-          name: fedibtc
+          name: fedibtc-public
+          extraPullNames: fedibtc
           skipPush: true
         continue-on-error: true
 
@@ -149,30 +146,6 @@ jobs:
           nix build --accept-flake-config -L \
             ".#${{ matrix.package }}" \
             -o result-release-images
-
-      # This workflow only runs on master pushes and manual dispatch, never on
-      # pull requests, so pushing from here cannot be reached by untrusted
-      # code. Pushes exactly the built release closure -- no daemon or
-      # watch-store mode that could pick up other jobs' paths on this shared
-      # runner. A cache outage should not fail a publish.
-      - name: Push release image closure to Cachix
-        continue-on-error: true
-        env:
-          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "$CACHIX_AUTH_TOKEN" ]; then
-            echo "CACHIX_AUTH_TOKEN not available; skipping cache push"
-            exit 0
-          fi
-          # cachix comes from the cachix-action step, which is itself
-          # continue-on-error; skip cleanly rather than dying on a missing
-          # binary when that step failed.
-          if ! command -v cachix > /dev/null; then
-            echo "cachix not on PATH (cachix-action step failed?); skipping cache push"
-            exit 0
-          fi
-          cachix push fedibtc "$(readlink -f result-release-images)"
 
       # The images go from the Nix-built archives straight to the registry
       # with skopeo, without the runner's Docker daemon. The legs run in

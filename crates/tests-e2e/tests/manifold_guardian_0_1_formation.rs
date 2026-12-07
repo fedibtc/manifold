@@ -24,7 +24,7 @@ use fedi_decentralized_nostr::setup_payment_federations::{
 use fedi_decentralized_nostr_clients::NostrRelayClient;
 use fedi_decentralized_service_manifold_guardian::{
     FaId, FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GUARDIAN_TELEMETRY_ALPN,
-    GatewayApiUrl, GuardianTelemetryApi as _, GuardianTelemetryApiClient,
+    GatewayApiUrl, GetFedimintStatsRequest, GuardianTelemetryApi as _, GuardianTelemetryApiClient,
     ListGuardianTelemetrySeatsRequest, ListSafeEventJournalsRequest, Locator,
     MANIFOLD_GUARDIAN_ALPN, ManifoldGuardianError, ManifoldGuardianServiceClient,
     RegisterGatewayRequest, RegisterGatewayResponse, SafeEventJournal,
@@ -43,10 +43,18 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 
+#[path = "manifold_guardian_0_1_formation/code_based_formation.rs"]
+mod code_based_formation;
+#[path = "manifold_guardian_0_1_formation/code_based_replacement.rs"]
+mod code_based_replacement;
+#[path = "manifold_guardian_0_1_formation/fedimintd_mixed_release.rs"]
+mod fedimintd_mixed_release;
 #[path = "manifold_guardian_0_1_formation/guardian_transfer.rs"]
 mod guardian_transfer;
 #[path = "manifold_guardian_0_1_formation/restart_dkg.rs"]
 mod restart_dkg;
+#[path = "manifold_guardian_0_1_formation/setup_payment_join_retry.rs"]
+mod setup_payment_join_retry;
 
 const OPT_IN_ENV: &str = "MG_E2E";
 const MANIFOLD_GUARDIAN_BIN_ENV: &str = "MG_E2E_MANIFOLD_GUARDIAN_BIN";
@@ -54,8 +62,18 @@ const MG_CLI_BIN_ENV: &str = "MG_E2E_MG_CLI_BIN";
 const FA_CLI_BIN_ENV: &str = "MG_E2E_FA_CLI_BIN";
 const FEDIMINT_CLI_BIN_ENV: &str = "MG_E2E_FEDIMINT_CLI_BIN";
 const BITCOIN_CLI_BIN_ENV: &str = "MG_E2E_BITCOIN_CLI_BIN";
+const ESPLORA_BIN_ENV: &str = "MG_E2E_ESPLORA_BIN";
 const REPLAY_INVITE_ENV: &str = "MG_E2E_REPLAY_INVITE";
 const REPLAY_TOKEN_FILE_ENV: &str = "MG_E2E_REPLAY_TOKEN_FILE";
+/// Blocks to mine before a WalletV2 peg-in is claimable: the containing block
+/// plus the 0.13 line's `BLOCK_COUNT_VOTE_DELAY`, the finality delay of six
+/// and one block of slack. 0.12 voted without the slack, so seven sufficed.
+const WALLETV2_PEGIN_BLOCKS: &str = "8";
+/// The release the bundled fedimintd reports in its metrics and the source it
+/// is built from: `fedimintdMetricVersion` and `fedimintSourceRev` in
+/// `flake.nix`.
+const FEDIMINTD_VERSION: &str = "0.13.1";
+const FEDIMINTD_SOURCE_REV: &str = "e025b194424451cb07c7ccfeeb23b3b39d453ada";
 const REPLAY_WALLET_DIR_ENV: &str = "MG_E2E_REPLAY_WALLET_DIR";
 const GATEWAY_CLI_BIN_ENV: &str = "FLIP_E2E_GATEWAY_CLI_BIN";
 /// fa-cli's local-E2E routes from advertised MG endpoint ids to loopback
@@ -63,13 +81,25 @@ const GATEWAY_CLI_BIN_ENV: &str = "FLIP_E2E_GATEWAY_CLI_BIN";
 const MG_ENDPOINT_ADDRS_ENV: &str = "MG_E2E_MG_ENDPOINT_ADDRS";
 const PAYOUT_CRASH_SEAM_ENABLE: &str = "enable-payout-crash-seam";
 const PAYOUT_CRASH_SEAM_REACHED: &str = "payout-crash-seam-reached";
+/// While this file is in an MG's data dir, federations it leads form with
+/// Fedimint's v1 modules.
+const LEGACY_MODULES_ENABLE: &str = "enable-legacy-modules";
+/// A certificate beside the MG data dirs. When a test writes it, the MGs it
+/// starts trust it for HTTPS, so they reach a loopback telemetry collector
+/// that serves it.
+const TELEMETRY_CA_FILE: &str = "telemetry-ca.pem";
 const GUARDIAN_COUNT: usize = 7;
+/// The smallest federation guardian codes form.
+const CODE_GUARDIAN_COUNT: usize = 4;
 /// Ports between consecutive MGs of one test's port grid: room for an MG's
 /// seat blocks and, in the transfer tests, its pinned endpoint.
 const MG_PORT_STRIDE: u16 = 100;
 const PAID_GUARDIAN_COUNT: usize = 7;
 const LOCATOR_TIMEOUT: Duration = Duration::from_secs(5);
-const FA_CLI_TIMEOUT: Duration = Duration::from_secs(60);
+/// One fa-cli formation run. Its DKG alone took 8 to 40 s, 24 s median, on 16
+/// CPUs shared with the rest of the local suite. A 60 s bound left little
+/// room for startup and the first session, and loaded runs overran it.
+const FA_CLI_TIMEOUT: Duration = Duration::from_secs(150);
 const FEDIMINT_CLI_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// One consensus meta read against an already-joined federation.
 const FEDIMINT_CLI_META_TIMEOUT: Duration = Duration::from_secs(15);
@@ -203,18 +233,19 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
     let temp = mg_e2e_temp_dir()?;
     eprintln!("Manifold Guardian E2E data dir: {}", temp.display());
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
-    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
+    // A second seat on each MG takes a code seat beside the sold one.
+    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 2, GUARDIAN_COUNT);
     let (daemons, locators) = start_daemons(
         &manifold_guardian_bin,
         &temp,
         bitcoind,
-        1,
+        2,
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
+            holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         None,
@@ -253,6 +284,7 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
         bin: &fedimint_cli_bin,
         data_dir: temp.join("fedimint-cli-client"),
         iroh_overrides: &iroh_overrides,
+        esplora_url: None,
     };
     fedimint_cli
         .run(
@@ -269,6 +301,18 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
     exercise_guardian_telemetry(&manifold_guardian_bin, &temp, &locators[0])
         .await
         .expect("the exact bundled guardian exposes every reviewed v2 metric");
+    code_based_formation::form_code_federation_beside_sold_seats(
+        &manifold_guardian_bin,
+        &fa_cli_bin,
+        &fedimint_cli_bin,
+        &temp,
+        &locators,
+        &nostr_relay.url,
+        &iroh_overrides,
+        &fedimint_cli,
+    )
+    .await
+    .expect("badged MGs that sold seats also form a federation from guardian codes");
     shutdown_daemons(daemons)
         .await
         .expect("Manifold Guardians shut down cleanly before journal inspection");
@@ -279,6 +323,274 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
         .expect("release bitcoind lease");
     std::fs::remove_dir_all(&temp).expect("remove Manifold Guardian E2E tempdir after success");
 
+    Ok(())
+}
+
+/// Four operators each hand the FA one guardian code, and the FA forms from
+/// those codes alone: no discovery, no selection, no payment. No operator has
+/// a badge (REQ-bring-your-own-guardians *Operators without a badge*), so no
+/// MG advertises, and each registers its telemetry with the unbadged
+/// collector. After formation the FA registers a custom gateway
+/// (REQ-bring-your-own-guardians *Lightning*).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manifold_guardian_0_1_forms_four_guardians_from_codes_under_defe() {
+    if env::var_os(OPT_IN_ENV).is_none() {
+        eprintln!("skipping Manifold Guardian 0.1 E2E; set {OPT_IN_ENV}=1 to run");
+        return;
+    }
+
+    tokio::time::timeout(FORMATION_TIMEOUT, run_formation_from_guardian_codes())
+        .await
+        .expect("guardian-code formation E2E timed out")
+        .expect("guardian-code formation E2E failed");
+}
+
+async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
+    let manifold_guardian_bin = locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")?;
+    let fa_cli_bin = locate_binary(FA_CLI_BIN_ENV, "fa-cli")?;
+    let fedimint_cli_bin = locate_binary(FEDIMINT_CLI_BIN_ENV, "fedimint-cli")?;
+
+    let mut defe = AsyncDefeClient::connect_from_env()
+        .await
+        .context("connect to defe from env; run under `defe exec` or a persistent defe server")?;
+    let bitcoind_lease = defe
+        .request_bitcoind(SharingMode::Exclusive)
+        .await
+        .context("allocate real regtest bitcoind through defe")?;
+    let ResourceDescriptor::Bitcoind(bitcoind) = &bitcoind_lease.descriptor else {
+        anyhow::bail!("expected bitcoind descriptor from defe");
+    };
+    // The MGs read the setup-payment policy here. Exclusive: the absence of
+    // advertisements is asserted by event kind.
+    let nostr_relay_lease = defe
+        .request_nostr_relay(SharingMode::Exclusive)
+        .await
+        .context("allocate Nostr relay through defe")?;
+    let ResourceDescriptor::NostrRelay(nostr_relay) = &nostr_relay_lease.descriptor else {
+        anyhow::bail!("expected Nostr relay descriptor");
+    };
+    let setup_payment_keys =
+        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
+    let setup_payment_publisher = setup_payment_keys.public_key().to_string();
+
+    let temp = mg_e2e_temp_dir()?;
+    eprintln!("guardian-code formation E2E data dir: {}", temp.display());
+    let collectors = code_based_formation::LocalTelemetryCollectors::start(&temp).await?;
+    NostrRelayClient::connect(
+        &nostr_relay.url,
+        setup_payment_keys,
+        Duration::from_secs(10),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("connect setup-payment publisher to relay: {err}"))?
+    .publish_event(
+        EventBuilder::new(
+            Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
+            serde_json::json!({
+                "version": 1,
+                "fman_version": "0.1.0",
+                "federations": [],
+                "telemetry_registration_url": collectors.badged_url(),
+                "unbadged_telemetry_registration_url": collectors.unbadged_url(),
+            })
+            .to_string(),
+        )
+        .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("publish setup-payment policy: {err}"))?;
+
+    let port_base = reserve_mg_port_grid(CODE_GUARDIAN_COUNT)?;
+    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, CODE_GUARDIAN_COUNT);
+    let (daemons, locators) = start_daemons(
+        &manifold_guardian_bin,
+        &temp,
+        bitcoind,
+        1,
+        port_base,
+        Some(&iroh_overrides),
+        CODE_GUARDIAN_COUNT,
+        Some(NostrEnv {
+            relay_urls: &nostr_relay.url,
+            holder_relay_url: None,
+            setup_payment_publisher: &setup_payment_publisher,
+        }),
+        None,
+    )
+    .await;
+
+    let mgs = (0..CODE_GUARDIAN_COUNT).collect::<Vec<_>>();
+    let codes = issue_guardian_codes(&manifold_guardian_bin, &temp, &mgs).await?;
+    let state_dir = temp.join("fa-codes");
+    let invite_code = form_from_guardian_codes(
+        &fa_cli_bin,
+        &state_dir,
+        &codes,
+        &locators,
+        &nostr_relay.url,
+        &iroh_overrides,
+    )
+    .await?;
+    assert_guardian_codes_used(&manifold_guardian_bin, &temp, &mgs).await?;
+
+    assert_code_based_module_set(&temp, &mgs, 0)?;
+    let fedimint_cli = FedimintCli {
+        bin: &fedimint_cli_bin,
+        data_dir: temp.join("fedimint-cli-client"),
+        iroh_overrides: &iroh_overrides,
+        esplora_url: None,
+    };
+    fedimint_cli
+        .run(
+            &["join-federation", &invite_code],
+            FEDIMINT_CLI_JOIN_TIMEOUT,
+        )
+        .await
+        .context("fedimint-cli joins the federation formed from guardian codes")?;
+    wait_for_seat_bindings_consensus(&fedimint_cli, CODE_GUARDIAN_COUNT).await?;
+
+    // Every MG registers with the unbadged collector and none with the badged
+    // one. Registration needs the policy, which an MG reads from the relay
+    // beside its advertisement loop, so by then a badged MG would also have
+    // advertised; none did.
+    let mut service_pubkeys = BTreeSet::new();
+    for index in 0..CODE_GUARDIAN_COUNT {
+        let status = manifold_guardian_admin(
+            &manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &["onboarding"],
+        )
+        .await?;
+        service_pubkeys.insert(
+            status["service_nostr_pubkey"]
+                .as_str()
+                .with_context(|| format!("MG {index} reports its service key: {status}"))?
+                .to_owned(),
+        );
+    }
+    collectors
+        .wait_for_unbadged_targets(&service_pubkeys)
+        .await?;
+    anyhow::ensure!(
+        collectors.badged_connections() == 0,
+        "an MG without a badge dialed the badged collector"
+    );
+    code_based_formation::assert_no_mg_advertisements(&nostr_relay.url).await?;
+
+    // The FA attaches a custom gateway it found itself; every guardian lists
+    // it.
+    register_gateway_with_every_guardian(&state_dir, &locators).await?;
+    assert_every_guardian_lists_gateway(&fedimint_cli, CODE_GUARDIAN_COUNT).await?;
+
+    shutdown_daemons(daemons).await?;
+    drop(collectors);
+    defe.release(nostr_relay_lease.handle_id).await?;
+    defe.release(bitcoind_lease.handle_id).await?;
+    std::fs::remove_dir_all(&temp)?;
+    Ok(())
+}
+
+/// Seat number `seat` of every MG at `mgs` committed the modules of a
+/// code-based federation, Fedi's social backup module among them
+/// (SPEC-seat-grant *Modules*).
+fn assert_code_based_module_set(temp: &Path, mgs: &[usize], seat: usize) -> anyhow::Result<()> {
+    assert_formation_module_set(
+        temp,
+        mgs,
+        seat,
+        &[
+            "fedi-social",
+            "lnv2",
+            "meta",
+            "mintv2",
+            stability_pool_common::KIND.as_str(),
+            "walletv2",
+        ],
+    )
+}
+
+/// Have the MGs at `mgs` each issue one guardian code; returns their URIs.
+async fn issue_guardian_codes(
+    manifold_guardian_bin: &Path,
+    temp: &Path,
+    mgs: &[usize],
+) -> anyhow::Result<Vec<String>> {
+    let mut codes = Vec::with_capacity(mgs.len());
+    for &index in mgs {
+        let label = format!("e2e code {index}");
+        let issued = manifold_guardian_admin(
+            manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &["guardian-codes", "create", "--label", &label],
+        )
+        .await?;
+        let uri = issued["status"]["uri"]
+            .as_str()
+            .with_context(|| format!("a new guardian code carries its URI: {issued}"))?;
+        codes.push(uri.to_owned());
+    }
+    Ok(codes)
+}
+
+/// Form a federation in a new FA state from `codes` alone; returns its invite.
+async fn form_from_guardian_codes(
+    fa_cli_bin: &Path,
+    state_dir: &Path,
+    codes: &[String],
+    locators: &[String],
+    relay_url: &str,
+    iroh_overrides: &str,
+) -> anyhow::Result<String> {
+    let mut init = Command::new(fa_cli_bin);
+    init.arg("--state-dir").arg(state_dir).arg("init");
+    run_expect_success(init, "fa-cli init", Duration::from_secs(10)).await?;
+    let fa_fee_account_file = write_fa_fee_account_fixture(state_dir)?;
+    let mut create = Command::new(fa_cli_bin);
+    create
+        .arg("--state-dir")
+        .arg(state_dir)
+        .arg("--json")
+        .arg("create-from-codes")
+        .arg("--fa-spv2-account-file")
+        .arg(fa_fee_account_file)
+        .arg("--poll-timeout-secs")
+        .arg("120");
+    for code in codes {
+        create.arg("--guardian-code").arg(code);
+    }
+    create
+        .env("MG_E2E_LOCAL_IROH", "1")
+        .env(MG_ENDPOINT_ADDRS_ENV, mg_endpoint_addrs(locators))
+        .env(
+            fedi_decentralized_manifold_environment::DEV_NOSTR_RELAYS_ENV,
+            relay_url,
+        )
+        .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", iroh_overrides);
+    let output = run_expect_success(create, "fa-cli create-from-codes", FA_CLI_TIMEOUT).await?;
+    let output: serde_json::Value = serde_json::from_str(output.trim())?;
+    formed_invite(&output)
+        .map(ToOwned::to_owned)
+        .with_context(|| format!("the FA forms from {} guardian codes: {output}", codes.len()))
+}
+
+/// Each MG at `mgs` lists its one guardian code as used.
+async fn assert_guardian_codes_used(
+    manifold_guardian_bin: &Path,
+    temp: &Path,
+    mgs: &[usize],
+) -> anyhow::Result<()> {
+    for &index in mgs {
+        let grants = manifold_guardian_admin(
+            manifold_guardian_bin,
+            &temp.join(format!("mg-{index}")),
+            &["guardian-codes", "list"],
+        )
+        .await?;
+        anyhow::ensure!(
+            grants["grants"][0]["status"]["state"] == "used",
+            "MG {index} records its code as used by the formation: {grants}"
+        );
+    }
     Ok(())
 }
 
@@ -336,7 +648,7 @@ async fn run_multi_relay_liveness() -> anyhow::Result<()> {
         1,
         Some(NostrEnv {
             relay_urls: &relay_urls,
-            holder_relay_url: &live_relay.url,
+            holder_relay_url: Some(&live_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         None,
@@ -428,7 +740,7 @@ async fn run_formed_fleet_restore() -> anyhow::Result<()> {
             .to_string();
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
 
@@ -658,7 +970,7 @@ async fn run_diverged_hosts_restore() -> anyhow::Result<()> {
             .to_string();
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
 
@@ -885,7 +1197,7 @@ async fn run_real_seat_lifecycle() -> anyhow::Result<()> {
         GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
+            holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         None,
@@ -1132,23 +1444,53 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
             nostr_relay_lease.descriptor
         );
     };
-    let setup_payment_publisher =
-        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?
-            .public_key()
-            .to_string();
+    let setup_payment_keys =
+        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
+    let setup_payment_publisher = setup_payment_keys.public_key().to_string();
+    // The seats run with slow idle Aleph rounds, so the pegin, Lightning
+    // payments and fee remittance below are ordered by guardians that keep
+    // the normal pace only while they have work.
+    NostrRelayClient::connect(
+        &nostr_relay.url,
+        setup_payment_keys,
+        Duration::from_secs(10),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("connect setup-payment publisher to relay: {err}"))?
+    .publish_event(
+        EventBuilder::new(
+            Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
+            serde_json::json!({
+                "version": 1,
+                "fman_version": "0.1.0",
+                "federations": [],
+                "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
+                "aleph_idle_round_delay_ms": 900,
+            })
+            .to_string(),
+        )
+        .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("publish setup-payment feature policy: {err}"))?;
 
     let temp = mg_e2e_temp_dir()?;
     let bitcoin_cli = BitcoinCli::new(&bitcoin_cli_bin, bitcoind)?;
     let miner_address = bitcoin_cli.funded_miner_address().await?;
     let state_dir = temp.join("fi-state");
     #[cfg(target_os = "linux")]
-    {
+    if upgrade_from.is_none() {
         let mg0 = temp.join("mg-0");
         std::fs::create_dir_all(&mg0)?;
         std::fs::write(mg0.join(PAYOUT_CRASH_SEAM_ENABLE), b"enabled\n")?;
     }
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
+    let nostr = NostrEnv {
+        relay_urls: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
+        setup_payment_publisher: &setup_payment_publisher,
+    };
     let (mut daemons, locators) = start_daemons(
         manifold_guardian_bin,
         &temp,
@@ -1157,11 +1499,7 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(NostrEnv {
-            relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
-            setup_payment_publisher: &setup_payment_publisher,
-        }),
+        Some(nostr),
         None,
     )
     .await;
@@ -1214,11 +1552,51 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
         &invite,
         &mut daemons,
         &locators,
+        nostr,
         upgrade_to,
     )
     .await?;
+    // The binary an upgrade starts from predates ecash payouts.
+    #[cfg(target_os = "linux")]
+    if upgrade_to.is_none() {
+        let seats = manifold_guardian_admin(
+            manifold_guardian_bin,
+            &temp.join("mg-0"),
+            &["seats", "list"],
+        )
+        .await?;
+        let seat_id = seats["seats"][0]["seat_id"]
+            .as_str()
+            .context("formed seat listing carries its id")?
+            .to_owned();
+        exercise_ecash_payout(
+            manifold_guardian_bin,
+            bitcoind,
+            &temp,
+            port_base,
+            &iroh_overrides,
+            Some(nostr),
+            &invite,
+            &EcashPayoutSource::GuardianFee { seat_id },
+            MintGeneration::V2,
+            &mut daemons,
+        )
+        .await?;
+    }
 
     shutdown_daemons(daemons).await?;
+    // The operations above ran on guardians with slow idle rounds.
+    for index in 0..GUARDIAN_COUNT {
+        let mg_root = temp.join(format!("mg-{index}"));
+        assert_safe_event_journal(
+            &mg_root.join("safe-events/fman"),
+            &["seat fedimintd features set"],
+        )?;
+        assert_safe_event_journal(
+            &mg_root.join("seats/0/safe-events"),
+            &["Aleph quiescence switched"],
+        )?;
+    }
     defe.release(nostr_relay_lease.handle_id).await?;
     defe.release(bitcoind_lease.handle_id).await?;
     std::fs::remove_dir_all(&temp).context("remove post-formation E2E tempdir")?;
@@ -1299,6 +1677,7 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
     invite: &str,
     daemons: &mut Vec<Child>,
     locators: &[String],
+    nostr: NostrEnv<'_>,
     upgrade_to: Option<&Path>,
 ) -> anyhow::Result<()> {
     const REMITTANCE_MSAT: u64 = 200_000;
@@ -1411,7 +1790,10 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
         )
         .await?;
     bitcoin_cli
-        .run(None, &["generatetoaddress", "7", miner_address])
+        .run(
+            None,
+            &["generatetoaddress", WALLETV2_PEGIN_BLOCKS, miner_address],
+        )
         .await?;
     run_fa_payment_wallet(
         fa_cli_bin,
@@ -1430,6 +1812,49 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
         Duration::from_secs(190),
     )
     .await?;
+    // Every guardian counts the on-chain deposit as volume and holds it in
+    // custody, and a federation this young is entirely inside each window.
+    // The binary an upgrade starts from predates the verb.
+    if upgrade_to.is_none() {
+        // No FA stats request has been made. The running seat must have taken
+        // its own daily sample without a client or an admin dashboard poll.
+        let samples = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(mg0_dir.join("fleet-manager.sqlite"))
+                .read_only(true),
+        )
+        .await?;
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let found: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM active_wallet_samples WHERE complete = 1)",
+                )
+                .fetch_one(&samples)
+                .await?;
+                if found {
+                    return Ok::<_, sqlx::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .context("MG did not sample active wallets before its first FA stats request")??;
+        samples.close().await;
+        // Volume windows end before the current 144-block bucket, so the
+        // deposit counts once its bucket ends.
+        bitcoin_cli
+            .run(None, &["generatetoaddress", "144", miner_address])
+            .await?;
+        assert_every_guardian_counts_deposit(state_dir, locators, 100_000_000).await?;
+        assert_fa_combines_guardian_stats(
+            fa_cli_bin,
+            state_dir,
+            &mg_endpoint_addrs(locators),
+            iroh_overrides,
+            100_000_000,
+        )
+        .await?;
+    }
     run_fa_payment_wallet(
         fa_cli_bin,
         &wallet_dir,
@@ -1543,7 +1968,75 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
     }
     let request_id = "guardian-fee-payout-restart-e2e";
     #[cfg(target_os = "linux")]
-    let (expected_operation_id, restarted_locators) = {
+    let (expected_operation_id, restarted_locators) = if let Some(candidate) = upgrade_to {
+        // The old release links its payout before the upgrade. A payout it
+        // left started but unlinked is not recovered by the candidate, whose
+        // ledger names each operation before paying; a retry cannot pay
+        // twice, because a sweep sends the whole balance.
+        let started = manifold_guardian_admin(
+            manifold_guardian_bin,
+            &mg0_dir,
+            &[
+                "guardian-fees",
+                "sweep",
+                &seat_id,
+                "--request-id",
+                request_id,
+            ],
+        )
+        .await?;
+        let operation_id = started["operation"]["operation_id"]
+            .as_str()
+            .context("the old release's payout start links a native operation")?
+            .to_owned();
+        // Stop the other old guardians before switching the whole federation,
+        // just as devimint restart_all_with_bin does. Never re-onboard.
+        shutdown_daemons(std::mem::take(daemons)).await?;
+        let mut restarted_locators = Vec::new();
+        for (index, (old_identity, old_seats)) in upgrade_identities.iter().enumerate() {
+            let dir = temp.join(format!("mg-{index}"));
+            let mut daemon = spawn_manifold_guardian(
+                candidate,
+                &dir,
+                &bitcoind.rpc_url,
+                &bitcoind.rpc_username,
+                &bitcoind.rpc_password,
+                port_base + u16::try_from(index)? * MG_PORT_STRIDE,
+                Some(iroh_overrides),
+                Some(nostr),
+                None,
+            )?;
+            let locator = read_locator(&mut daemon, index).await?;
+            restarted_locators.push(locator);
+            daemons.push(daemon);
+            let identity = manifold_guardian_admin(candidate, &dir, &["show-mnemonic"]).await?;
+            anyhow::ensure!(
+                identity == *old_identity,
+                "upgrade changed MG {index} identity"
+            );
+            let seats = manifold_guardian_admin(candidate, &dir, &["seats", "list"]).await?;
+            let before = old_seats["seats"].as_array().context("old release seats")?;
+            let after = seats["seats"].as_array().context("upgraded seats")?;
+            anyhow::ensure!(
+                before.len() == 1 && after.len() == 1,
+                "upgrade changed MG {index} seat count"
+            );
+            for field in [
+                "seat_id",
+                "fi_id",
+                "plan",
+                "created_at_ms",
+                "decommissioned",
+                "payment_claim",
+            ] {
+                anyhow::ensure!(
+                    before[0].get(field).is_some() && before[0][field] == after[0][field],
+                    "upgrade changed MG {index} seat field {field}"
+                );
+            }
+        }
+        (Some(operation_id), restarted_locators)
+    } else {
         let sweep_manifold_guardian_bin = manifold_guardian_bin.to_owned();
         let sweep_dir = mg0_dir.clone();
         let sweep_seat_id = seat_id.clone();
@@ -1585,71 +2078,21 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
         );
         std::fs::remove_file(mg0_dir.join(PAYOUT_CRASH_SEAM_ENABLE))?;
         std::fs::remove_file(crash_seam)?;
-        if let Some(candidate) = upgrade_to {
-            // Stop the other old guardians before switching the whole federation,
-            // just as devimint restart_all_with_bin does. Never re-onboard.
-            shutdown_daemons(std::mem::take(daemons)).await?;
-            let mut restarted_locators = Vec::new();
-            for (index, (old_identity, old_seats)) in upgrade_identities.iter().enumerate() {
-                let dir = temp.join(format!("mg-{index}"));
-                let mut daemon = spawn_manifold_guardian(
-                    candidate,
-                    &dir,
-                    &bitcoind.rpc_url,
-                    &bitcoind.rpc_username,
-                    &bitcoind.rpc_password,
-                    port_base + u16::try_from(index)? * MG_PORT_STRIDE,
-                    Some(iroh_overrides),
-                    None,
-                    None,
-                )?;
-                let locator = read_locator(&mut daemon, index).await?;
-                restarted_locators.push(locator);
-                daemons.push(daemon);
-                let identity = manifold_guardian_admin(candidate, &dir, &["show-mnemonic"]).await?;
-                anyhow::ensure!(
-                    identity == *old_identity,
-                    "upgrade changed MG {index} identity"
-                );
-                let seats = manifold_guardian_admin(candidate, &dir, &["seats", "list"]).await?;
-                let before = old_seats["seats"].as_array().context("old release seats")?;
-                let after = seats["seats"].as_array().context("upgraded seats")?;
-                anyhow::ensure!(
-                    before.len() == 1 && after.len() == 1,
-                    "upgrade changed MG {index} seat count"
-                );
-                for field in [
-                    "seat_id",
-                    "fi_id",
-                    "plan",
-                    "created_at_ms",
-                    "decommissioned",
-                    "payment_claim",
-                ] {
-                    anyhow::ensure!(
-                        before[0].get(field).is_some() && before[0][field] == after[0][field],
-                        "upgrade changed MG {index} seat field {field}"
-                    );
-                }
-            }
-            (None::<String>, restarted_locators)
-        } else {
-            let mut restarted = spawn_manifold_guardian(
-                manifold_guardian_bin,
-                &mg0_dir,
-                &bitcoind.rpc_url,
-                &bitcoind.rpc_username,
-                &bitcoind.rpc_password,
-                port_base,
-                Some(iroh_overrides),
-                None,
-                None,
-            )?;
-            let mut restarted_locators = locators.to_vec();
-            restarted_locators[0] = read_locator(&mut restarted, 0).await?;
-            daemons.insert(0, restarted);
-            (None::<String>, restarted_locators)
-        }
+        let mut restarted = spawn_manifold_guardian(
+            manifold_guardian_bin,
+            &mg0_dir,
+            &bitcoind.rpc_url,
+            &bitcoind.rpc_username,
+            &bitcoind.rpc_password,
+            port_base,
+            Some(iroh_overrides),
+            Some(nostr),
+            None,
+        )?;
+        let mut restarted_locators = locators.to_vec();
+        restarted_locators[0] = read_locator(&mut restarted, 0).await?;
+        daemons.insert(0, restarted);
+        (None::<String>, restarted_locators)
     };
     #[cfg(not(target_os = "linux"))]
     let (expected_operation_id, restarted_locators) = {
@@ -1809,6 +2252,334 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
     Ok(())
 }
 
+/// Which module generation a federation's ecash uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MintGeneration {
+    V1,
+    V2,
+}
+
+/// The wallet an ecash payout E2E pays out of on MG 0.
+enum EcashPayoutSource<'a> {
+    GuardianFee { seat_id: String },
+    PaymentFederation { federation_id: &'a str },
+}
+
+impl EcashPayoutSource<'_> {
+    fn sweep_args(&self, request_id: &str) -> Vec<String> {
+        let mut args = match self {
+            Self::GuardianFee { seat_id } => vec!["guardian-fees", "sweep", seat_id],
+            Self::PaymentFederation { federation_id } => {
+                vec!["payment-federations", "sweep", federation_id]
+            }
+        };
+        args.extend(["--request-id", request_id, "--method", "ecash"]);
+        args.into_iter().map(str::to_owned).collect()
+    }
+
+    async fn available(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<Option<u64>> {
+        Ok(self.wallet(bin, data_dir).await?["available_ecash_msat"].as_u64())
+    }
+
+    /// The source wallet's drain status as the admin socket reports it.
+    async fn wallet(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<serde_json::Value> {
+        Ok(match self {
+            Self::GuardianFee { seat_id } => manifold_guardian_admin(
+                bin,
+                data_dir,
+                &["guardian-fees", "show", seat_id, "--limit", "1"],
+            )
+            .await?["wallet"]
+                .take(),
+            Self::PaymentFederation { federation_id } => {
+                let mut listed =
+                    manifold_guardian_admin(bin, data_dir, &["payment-federations", "list"])
+                        .await?;
+                listed["federations"]
+                    .as_array_mut()
+                    .context("payment-federations list returns a list")?
+                    .iter_mut()
+                    .find(|federation| federation["federation_id"] == *federation_id)
+                    .context("payment-federations list names the swept federation")?["wallet"]
+                    .take()
+            }
+        })
+    }
+}
+
+/// Pay a wallet's ecash left after a Lightning payout out of MG 0 as a bearer
+/// token through real mint modules: a crash between the native spend and its
+/// ledger link, retries under the same request id, a cancel before
+/// redemption, and a cancel that loses to the operator's own redemption.
+#[cfg(target_os = "linux")]
+#[expect(clippy::too_many_arguments)]
+async fn exercise_ecash_payout(
+    manifold_guardian_bin: &Path,
+    bitcoind: &defe_api::BitcoindInfo,
+    temp: &Path,
+    port_base: u16,
+    iroh_overrides: &str,
+    nostr: Option<NostrEnv<'_>>,
+    invite: &str,
+    source: &EcashPayoutSource<'_>,
+    mint: MintGeneration,
+    daemons: &mut Vec<Child>,
+) -> anyhow::Result<()> {
+    let mg0_dir = temp.join("mg-0");
+    let available = || source.available(manifold_guardian_bin, &mg0_dir);
+    let before = available()
+        .await?
+        .filter(|amount| *amount > 0)
+        .context("the capped Lightning payout leaves ecash behind")?;
+    let respawn = |daemons: &mut Vec<Child>| -> anyhow::Result<()> {
+        daemons.insert(
+            0,
+            spawn_manifold_guardian(
+                manifold_guardian_bin,
+                &mg0_dir,
+                &bitcoind.rpc_url,
+                &bitcoind.rpc_username,
+                &bitcoind.rpc_password,
+                port_base,
+                Some(iroh_overrides),
+                nostr,
+                None,
+            )?,
+        );
+        Ok(())
+    };
+
+    // Crash after the spend committed in the wallet and before the ledger
+    // links it: the start must not answer, and the retry must find that spend.
+    let crashed_request = "ecash-payout-crash-e2e";
+    shutdown_daemons(vec![daemons.remove(0)]).await?;
+    std::fs::write(mg0_dir.join(PAYOUT_CRASH_SEAM_ENABLE), b"enabled\n")?;
+    respawn(daemons)?;
+    read_locator(&mut daemons[0], 0).await?;
+    let start = {
+        let (bin, dir, args) = (
+            manifold_guardian_bin.to_owned(),
+            mg0_dir.clone(),
+            source.sweep_args(crashed_request),
+        );
+        tokio::spawn(async move {
+            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+            manifold_guardian_admin(&bin, &dir, &args).await
+        })
+    };
+    let crash_seam = mg0_dir.join(PAYOUT_CRASH_SEAM_REACHED);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !crash_seam.is_file() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("ecash payout did not reach the native-commit crash seam"))?;
+    let mut crashed = daemons.remove(0);
+    crashed
+        .start_kill()
+        .context("SIGKILL MG during ecash payout")?;
+    let status = crashed
+        .wait()
+        .await
+        .context("reap ecash-payout-crashed MG")?;
+    anyhow::ensure!(
+        status.signal() == Some(libc::SIGKILL),
+        "ecash payout fault injection exited unexpectedly with {status}"
+    );
+    anyhow::ensure!(
+        start
+            .await
+            .context("join interrupted ecash payout call")?
+            .is_err(),
+        "the crash-hidden ecash spend must not return a token"
+    );
+    std::fs::remove_file(mg0_dir.join(PAYOUT_CRASH_SEAM_ENABLE))?;
+    std::fs::remove_file(&crash_seam)?;
+    respawn(daemons)?;
+    read_locator(&mut daemons[0], 0).await?;
+
+    // An ecash sweep answers the job, as a Lightning sweep does; the token
+    // comes from `payout status`.
+    let ecash_payout = |request_id: &'static str| {
+        let (bin, dir, args) = (
+            manifold_guardian_bin.to_owned(),
+            mg0_dir.clone(),
+            source.sweep_args(request_id),
+        );
+        async move {
+            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+            manifold_guardian_admin_with_timeout(&bin, &dir, &args, Duration::from_secs(90))
+                .await?;
+            manifold_guardian_admin(&bin, &dir, &["payout", "status", request_id]).await
+        }
+    };
+    let recovered = ecash_payout(crashed_request).await?;
+    let token = recovered["ecash"]["token"]
+        .as_str()
+        .context("the retry recovers the crash-hidden spend as an issued token")?
+        .to_owned();
+    anyhow::ensure!(
+        recovered["ecash"]["state"] == "issued"
+            && recovered["job"]["method"] == "ecash"
+            && recovered["job"]["operation"]["amount_msat"].as_u64() == Some(before),
+        "the recovered ecash payout must be the whole balance of {before} msat: {recovered}"
+    );
+    let replay = ecash_payout(crashed_request).await?;
+    anyhow::ensure!(
+        replay["job"]["operation"]["operation_id"] == recovered["job"]["operation"]["operation_id"]
+            && replay["ecash"]["token"] == recovered["ecash"]["token"],
+        "replaying the ecash request must return the original spend"
+    );
+    let wallet = source.wallet(manifold_guardian_bin, &mg0_dir).await?;
+    anyhow::ensure!(
+        wallet["available_ecash_msat"].as_u64() == Some(0),
+        "one ecash payout must spend the balance once: {wallet}"
+    );
+    // The notes are out as a token the operator can still cancel, so the
+    // wallet is not drained yet.
+    anyhow::ensure!(
+        wallet["drain_state"] != "drained",
+        "an open ecash token must keep the wallet off drained: {wallet}"
+    );
+    let listed =
+        manifold_guardian_admin(manifold_guardian_bin, &mg0_dir, &["payout", "list"]).await?;
+    let listed_ecash: Vec<_> = listed["payouts"]
+        .as_array()
+        .context("ListPayouts returns a list")?
+        .iter()
+        .filter(|payout| payout["job"]["method"] == "ecash")
+        .collect();
+    anyhow::ensure!(
+        listed_ecash.len() == 1
+            && listed_ecash[0]["ecash"] == serde_json::json!({ "state": "issued", "token": null }),
+        "the issued payout must be listed without its token: {listed}"
+    );
+    let status = manifold_guardian_admin(
+        manifold_guardian_bin,
+        &mg0_dir,
+        &["payout", "status", crashed_request],
+    )
+    .await?;
+    anyhow::ensure!(
+        status["ecash"]["token"] == token.as_str(),
+        "PayoutStatus must hand the issued token to the operator"
+    );
+
+    // Cancel before redemption takes the notes back.
+    let cancelled = manifold_guardian_admin_with_timeout(
+        manifold_guardian_bin,
+        &mg0_dir,
+        &["payout", "ecash-cancel", crashed_request],
+        Duration::from_secs(90),
+    )
+    .await?;
+    anyhow::ensure!(
+        cancelled["ecash"]["state"] == "reclaimed",
+        "an unredeemed token must be reclaimed: {cancelled}"
+    );
+    // `reclaimed` means the notes are back: the balance shows them at once,
+    // so a dashboard that rereads it on the answer is not left at zero.
+    let reclaimed = available().await?.unwrap_or_default();
+    anyhow::ensure!(
+        0 < reclaimed && reclaimed <= before,
+        "the reclaim must return the notes, less reissue fees: {reclaimed} of {before}"
+    );
+    // Cancel after the operator redeemed the token loses the race.
+    let redeemed_request = "ecash-payout-redeemed-e2e";
+    let issued = ecash_payout(redeemed_request).await?;
+    let token = issued["ecash"]["token"]
+        .as_str()
+        .context("a second ecash payout issues a token")?;
+    let fedimint_cli_bin = locate_binary(FEDIMINT_CLI_BIN_ENV, "fedimint-cli")?;
+    let redeemer = FedimintCli {
+        bin: &fedimint_cli_bin,
+        data_dir: temp.join("ecash-payout-redeemer"),
+        iroh_overrides,
+        esplora_url: None,
+    };
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let _ = std::fs::remove_dir_all(&redeemer.data_dir);
+            match redeemer
+                .run(&["join-federation", invite], FEDIMINT_CLI_JOIN_TIMEOUT)
+                .await
+            {
+                Ok(_) => return,
+                Err(error) => eprintln!("fedimint-cli join failed: {error:#}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .context("the redeeming wallet did not join the federation")?;
+    match mint {
+        MintGeneration::V2 => {
+            let received = redeemer
+                .run_json(
+                    &["module", "mintv2", "receive", token],
+                    Duration::from_secs(60),
+                )
+                .await?;
+            anyhow::ensure!(
+                received == "Success",
+                "the operator's own wallet must redeem the token: {received}"
+            );
+        }
+        MintGeneration::V1 => {
+            // `reissue` waits for the reissue to finish and fails if it does not.
+            let received = redeemer
+                .run_json(&["reissue", token], Duration::from_secs(60))
+                .await?;
+            anyhow::ensure!(
+                received.as_u64().is_some_and(|msat| msat > 0),
+                "the operator's own wallet must redeem the token: {received}"
+            );
+        }
+    }
+    // The operator marks it redeemed, then cancels anyway: the reclaim finds
+    // the notes spent, and nothing returns.
+    let confirmed = manifold_guardian_admin(
+        manifold_guardian_bin,
+        &mg0_dir,
+        &["payout", "ecash-confirm", redeemed_request],
+    )
+    .await?;
+    anyhow::ensure!(
+        confirmed["operation"]["confirmed_at_ms"].is_u64(),
+        "the operator's mark must be on the job: {confirmed}"
+    );
+    let lost = manifold_guardian_admin_with_timeout(
+        manifold_guardian_bin,
+        &mg0_dir,
+        &["payout", "ecash-cancel", redeemed_request],
+        Duration::from_secs(90),
+    )
+    .await?;
+    anyhow::ensure!(
+        lost["ecash"]["state"] == "already_spent",
+        "a cancel after redemption must report the token spent: {lost}"
+    );
+    let listed =
+        manifold_guardian_admin(manifold_guardian_bin, &mg0_dir, &["payout", "list"]).await?;
+    let states: Vec<_> = listed["payouts"]
+        .as_array()
+        .context("ListPayouts returns a list")?
+        .iter()
+        .filter(|payout| payout["job"]["method"] == "ecash")
+        .map(|payout| payout["ecash"]["state"].clone())
+        .collect();
+    anyhow::ensure!(
+        states
+            == [
+                serde_json::json!("already_spent"),
+                serde_json::json!("reclaimed")
+            ],
+        "closed ecash payouts stay listed, newest first, with their outcomes: {listed}"
+    );
+    Ok(())
+}
+
 async fn exercise_guardian_telemetry(
     manifold_guardian_bin: &Path,
     temp: &Path,
@@ -1857,8 +2628,12 @@ async fn exercise_guardian_telemetry(
         })
         .await?;
     anyhow::ensure!(
-        listing.seats.len() == 1 && listing.seats[0].invite_code.is_some(),
-        "formed MG telemetry must discover its one formed seat"
+        listing.seats.len() == 1
+            && matches!(
+                listing.seats[0].state,
+                fedi_decentralized_service_manifold_guardian::GuardianTelemetrySeatState::Running { .. }
+            ),
+        "formed MG telemetry must discover its one formed seat as running"
     );
     let seat_id = listing.seats[0].seat_id.clone();
 
@@ -1883,10 +2658,10 @@ async fn exercise_guardian_telemetry(
     anyhow::ensure!(
         metrics_body.lines().any(|line| {
             line.starts_with("fm_app_start_ts{")
-                && line.contains("version=\"0.12.0\"")
-                && line.contains("version_hash=\"5bdb75485c4aaaeead4ab655fff6c62852de80b0\"")
+                && line.contains(&format!("version=\"{FEDIMINTD_VERSION}\""))
+                && line.contains(&format!("version_hash=\"{FEDIMINTD_SOURCE_REV}\""))
         }),
-        "the exact bundled 0.12 guardian must expose its release marker"
+        "the exact bundled guardian must expose its release marker"
     );
     for family in [
         "lnv2_funded_contract_sats",
@@ -2213,19 +2988,8 @@ async fn assert_guardian_fee_policy(
     Ok(())
 }
 
-async fn register_gateway_with_every_guardian(
-    state_dir: &Path,
-    mg_locators: &[String],
-) -> anyhow::Result<()> {
-    let status = fa_status(&locate_binary(FA_CLI_BIN_ENV, "fa-cli")?, state_dir).await?;
-    let seats = status["formed"]["seats"]
-        .as_array()
-        .context("formed FA status carries seats")?;
-    anyhow::ensure!(
-        seats.len() == GUARDIAN_COUNT,
-        "formed FA retained every seat"
-    );
-
+/// The test FA's protocol key, derived as fa-cli derives it from its identity.
+fn test_fa_keypair(state_dir: &Path) -> anyhow::Result<(secp256k1::Keypair, FaId)> {
     let identity =
         std::fs::read(state_dir.join("fi-identity")).context("read the test FA identity")?;
     let fa_root = DerivableSecret::new_root(&identity, b"fedi-fi-cli/root/v1");
@@ -2236,16 +3000,28 @@ async fn register_gateway_with_every_guardian(
         .context("derive the test FA protocol identity")?;
     let keypair = secp256k1::Keypair::from_secret_key(&secp256k1::Secp256k1::new(), &fa_key);
     let fa_id = FaId(secp256k1::XOnlyPublicKey::from_keypair(&keypair).0);
-    let gateway_api = GatewayApiUrl::try_from("https://gateway.example/")
-        .context("construct canonical public gateway URL")?;
-    let endpoint = Endpoint::bind(presets::N0DisableRelay)
-        .await
-        .context("bind gateway-registration FA endpoint")?;
+    Ok((keypair, fa_id))
+}
 
+/// An RPC client and seat id for every seat of the FA's formed federation.
+async fn formed_seat_clients(
+    state_dir: &Path,
+    mg_locators: &[String],
+    endpoint: &Endpoint,
+) -> anyhow::Result<Vec<(SeatId, ManifoldGuardianServiceClient)>> {
+    let status = fa_status(&locate_binary(FA_CLI_BIN_ENV, "fa-cli")?, state_dir).await?;
+    let seats = status["formed"]["seats"]
+        .as_array()
+        .context("formed FA status carries seats")?;
+    anyhow::ensure!(
+        seats.len() == mg_locators.len(),
+        "formed FA retained every seat"
+    );
     let mg_locators = mg_locators
         .iter()
         .map(|locator| serde_json::from_str::<Locator>(locator))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut clients = Vec::with_capacity(seats.len());
     for (index, seat) in seats.iter().enumerate() {
         // Seats record the advertised endpoint id only; dial the transport
         // address its MG printed, which changes when the MG restarts.
@@ -2263,8 +3039,60 @@ async fn register_gateway_with_every_guardian(
         let connection = endpoint
             .connect(locator.endpoint_addr, MANIFOLD_GUARDIAN_ALPN)
             .await
-            .with_context(|| format!("connect to guardian {index} for gateway registration"))?;
-        let client = ManifoldGuardianServiceClient::new(connection);
+            .with_context(|| format!("connect to guardian {index}"))?;
+        clients.push((seat_id, ManifoldGuardianServiceClient::new(connection)));
+    }
+    Ok(clients)
+}
+
+/// The public gateway URL the FA registers with every guardian.
+const TEST_GATEWAY_API: &str = "https://gateway.example/";
+
+/// Each guardian, asked alone, lists [`TEST_GATEWAY_API`] among its LNv2
+/// gateways: a registration lands in every guardian's own list, which the
+/// FA's threshold read (`read_lnv2_gateways`) then aggregates.
+async fn assert_every_guardian_lists_gateway(
+    fedimint_cli: &FedimintCli<'_>,
+    guardian_count: usize,
+) -> anyhow::Result<()> {
+    for peer in 0..guardian_count {
+        let listed = fedimint_cli
+            .run_json(
+                &[
+                    "module",
+                    "lnv2",
+                    "gateways",
+                    "list",
+                    "--peer",
+                    &peer.to_string(),
+                ],
+                Duration::from_secs(30),
+            )
+            .await
+            .with_context(|| format!("guardian {peer} lists its LNv2 gateways"))?;
+        anyhow::ensure!(
+            listed
+                .as_array()
+                .is_some_and(|gateways| gateways.iter().any(|url| url == TEST_GATEWAY_API)),
+            "guardian {peer} lists the registered gateway: {listed}"
+        );
+    }
+    Ok(())
+}
+
+async fn register_gateway_with_every_guardian(
+    state_dir: &Path,
+    mg_locators: &[String],
+) -> anyhow::Result<()> {
+    let (keypair, fa_id) = test_fa_keypair(state_dir)?;
+    let gateway_api = GatewayApiUrl::try_from(TEST_GATEWAY_API)
+        .context("construct canonical public gateway URL")?;
+    let endpoint = Endpoint::bind(presets::N0DisableRelay)
+        .await
+        .context("bind gateway-registration FA endpoint")?;
+
+    let clients = formed_seat_clients(state_dir, mg_locators, &endpoint).await?;
+    for (index, (seat_id, client)) in clients.into_iter().enumerate() {
         let request = RegisterGatewayRequest {
             ts: Timestamp(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()),
             fa_id,
@@ -2292,6 +3120,118 @@ async fn register_gateway_with_every_guardian(
         );
     }
     endpoint.close().await;
+    Ok(())
+}
+
+async fn assert_every_guardian_counts_deposit(
+    state_dir: &Path,
+    mg_locators: &[String],
+    deposit_msats: u64,
+) -> anyhow::Result<()> {
+    let (keypair, fa_id) = test_fa_keypair(state_dir)?;
+    let endpoint = Endpoint::bind(presets::N0DisableRelay)
+        .await
+        .context("bind fedimint-stats FA endpoint")?;
+    let clients = formed_seat_clients(state_dir, mg_locators, &endpoint).await?;
+    for (index, (seat_id, client)) in clients.into_iter().enumerate() {
+        let request = GetFedimintStatsRequest {
+            ts: Timestamp(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()),
+            fa_id,
+            seat_id,
+        };
+        // Each guardian processes the deposit in its own time.
+        let stats = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let stats = client
+                    .transport()
+                    .get_fedimint_stats(SignedRequest::create(&request, &keypair)?)
+                    .await
+                    .with_context(|| format!("guardian {index} stats: RPC transport"))?
+                    .with_context(|| format!("guardian {index} answers fedimint stats"))?
+                    .stats;
+                if stats.volume_1008_blocks_msats.value >= deposit_msats {
+                    return Ok::<_, anyhow::Error>(stats);
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("guardian {index} never counted the deposit as volume"))??;
+        let history = stats
+            .active_wallets_history
+            .context("new MG reports its wallet sample date")?;
+        anyhow::ensure!(
+            history.previous_30d.is_none(),
+            "a newly formed seat cannot report a 30-day baseline"
+        );
+        anyhow::ensure!(
+            stats.custodied_msats >= deposit_msats,
+            "guardian {index} custody must include the deposit: {stats:?}"
+        );
+        anyhow::ensure!(
+            stats.volume_1008_blocks_msats.complete
+                && stats.volume_4320_blocks_msats.complete
+                && stats.active_wallets_30d.complete,
+            "a guardian formed with its federation sees every window in full: {stats:?}"
+        );
+        anyhow::ensure!(
+            stats.volume_4320_blocks_msats.value == stats.volume_1008_blocks_msats.value,
+            "a federation younger than 1008 blocks has equal volume in both windows: {stats:?}"
+        );
+    }
+    endpoint.close().await;
+    Ok(())
+}
+
+/// fa-cli combines the guardians' answers once every guardian counted the
+/// deposit: each figure rests on all of them and none is partial.
+async fn assert_fa_combines_guardian_stats(
+    fa_cli_bin: &Path,
+    state_dir: &Path,
+    mg_endpoints: &str,
+    iroh_overrides: &str,
+    deposit_msats: u64,
+) -> anyhow::Result<()> {
+    let mut command = Command::new(fa_cli_bin);
+    command
+        .arg("--state-dir")
+        .arg(state_dir)
+        .arg("--json")
+        .arg("stats")
+        .env("MG_E2E_LOCAL_IROH", "1")
+        .env(MG_ENDPOINT_ADDRS_ENV, mg_endpoints)
+        .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", iroh_overrides);
+    let output = run_expect_success(command, "fa-cli stats", Duration::from_secs(60)).await?;
+    let stats: serde_json::Value = serde_json::from_str(output.trim())?;
+    let guardians = u64::try_from(GUARDIAN_COUNT)?;
+    anyhow::ensure!(
+        stats["guardians"].as_u64() == Some(guardians),
+        "fa-cli stats counts every guardian: {stats}"
+    );
+    for figure in [
+        "custodiedMsats",
+        "activeWallets30d",
+        "volume1008BlocksMsats",
+        "volume4320BlocksMsats",
+    ] {
+        anyhow::ensure!(
+            stats[figure]["basedOn"].as_u64() == Some(guardians)
+                && stats[figure]["partial"] == false,
+            "{figure} rests on every guardian's complete answer: {stats}"
+        );
+    }
+    for figure in [
+        "custodiedMsats",
+        "volume1008BlocksMsats",
+        "volume4320BlocksMsats",
+    ] {
+        anyhow::ensure!(
+            stats[figure]["value"]
+                .as_u64()
+                .is_some_and(|value| value >= deposit_msats),
+            "{figure} includes the deposit: {stats}"
+        );
+    }
     Ok(())
 }
 
@@ -2333,6 +3273,7 @@ async fn register_local_gateway_for_lnv2(
         bin: &fedimint_cli_bin,
         data_dir: temp.join("guardian-payout-admin"),
         iroh_overrides,
+        esplora_url: None,
     };
     fedimint_cli
         .run(&["join-federation", invite], FEDIMINT_CLI_JOIN_TIMEOUT)
@@ -2434,8 +3375,10 @@ async fn fund_gateway_federation_wallet(
     bitcoin_cli
         .run(Some(MINER_WALLET), &["sendtoaddress", address, "0.001"])
         .await?;
+    // The containing block plus the v1 wallet's ten-block regtest finality
+    // delay, which also covers the v2 wallet's six.
     bitcoin_cli
-        .run(None, &["generatetoaddress", "7", miner_address])
+        .run(None, &["generatetoaddress", "11", miner_address])
         .await?;
 
     tokio::time::timeout(Duration::from_secs(120), async {
@@ -2637,7 +3580,7 @@ async fn run_fa_crash_recovery() -> anyhow::Result<()> {
         GUARDIAN_COUNT,
         Some(NostrEnv {
             relay_urls: &nostr_relay.url,
-            holder_relay_url: &nostr_relay.url,
+            holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
         }),
         Some(callback_server.origin()),
@@ -3351,18 +4294,33 @@ async fn wait_for_callbacks_pending_after_attempt(
 /// Check the artifact DKG made immutable, rather than merely the environment
 /// and registry the composition root intended to pass to `fedimintd`.
 fn assert_formation_has_v2_module_set(temp: &Path, guardian_count: usize) -> anyhow::Result<()> {
-    let stability_pool = stability_pool_common::KIND;
-    let expected = BTreeSet::from([
-        "lnv2",
-        "meta",
-        "mintv2",
-        stability_pool.as_str(),
-        "walletv2",
-    ]);
-    for index in 0..guardian_count {
+    assert_formation_module_set(
+        temp,
+        &(0..guardian_count).collect::<Vec<_>>(),
+        0,
+        &[
+            "lnv2",
+            "meta",
+            "mintv2",
+            stability_pool_common::KIND.as_str(),
+            "walletv2",
+        ],
+    )
+}
+
+/// Seat number `seat` of every MG at `mgs` committed exactly the `expected`
+/// module kinds.
+fn assert_formation_module_set(
+    temp: &Path,
+    mgs: &[usize],
+    seat: usize,
+    expected: &[&str],
+) -> anyhow::Result<()> {
+    let expected = expected.iter().copied().collect::<BTreeSet<_>>();
+    for index in mgs {
         let path = temp
             .join(format!("mg-{index}"))
-            .join("seats/0/data/consensus.json");
+            .join(format!("seats/{seat}/data/consensus.json"));
         let config: serde_json::Value = serde_json::from_slice(
             &std::fs::read(&path).with_context(|| format!("read {}", path.display()))?,
         )
@@ -3388,8 +4346,8 @@ fn assert_formation_has_v2_module_set(temp: &Path, guardian_count: usize) -> any
 /// whole money path at product-valid scale: wallet join, on-chain
 /// deposit, quote-bound foreign mint outputs, MG claim, and refund. The
 /// payment federation carries a mintv2 module, so the (never negotiated)
-/// generation both sides derive from it is mintv2; the mintv1 path keeps
-/// its coverage in the fleet-manager unit and wallet tests.
+/// generation both sides derive from it is mintv2; the v1 test below runs
+/// the same path through a payment federation on v1 modules.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manifold_guardian_0_1_paid_formation_settles_real_ecash_under_defe() {
     if env::var_os(OPT_IN_ENV).is_none() {
@@ -3397,13 +4355,36 @@ async fn manifold_guardian_0_1_paid_formation_settles_real_ecash_under_defe() {
         return;
     }
 
-    tokio::time::timeout(PAID_FORMATION_TIMEOUT, run_paid_formation())
-        .await
-        .expect("Manifold Guardian 0.1 paid E2E timed out")
-        .expect("Manifold Guardian 0.1 paid E2E failed");
+    tokio::time::timeout(
+        PAID_FORMATION_TIMEOUT,
+        run_paid_formation(MintGeneration::V2),
+    )
+    .await
+    .expect("Manifold Guardian 0.1 paid E2E timed out")
+    .expect("Manifold Guardian 0.1 paid E2E failed");
 }
 
-async fn run_paid_formation() -> anyhow::Result<()> {
+/// The paid formation with a payment federation on Fedimint's v1 mint,
+/// Lightning, and wallet modules, as the payment federations an MG joins may
+/// have: v1 setup payments, then Lightning v1 and mint-v1 ecash payouts out
+/// of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manifold_guardian_0_1_paid_formation_through_a_v1_payment_federation_under_defe() {
+    if env::var_os(OPT_IN_ENV).is_none() {
+        eprintln!("skipping Manifold Guardian 0.1 v1 paid E2E; set {OPT_IN_ENV}=1 to run");
+        return;
+    }
+
+    tokio::time::timeout(
+        PAID_FORMATION_TIMEOUT,
+        run_paid_formation(MintGeneration::V1),
+    )
+    .await
+    .expect("Manifold Guardian 0.1 v1 paid E2E timed out")
+    .expect("Manifold Guardian 0.1 v1 paid E2E failed");
+}
+
+async fn run_paid_formation(payment_mint: MintGeneration) -> anyhow::Result<()> {
     let manifold_guardian_bin = locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")
         .unwrap_or_else(|err| panic!("{err}"));
     let fa_cli_bin = locate_binary(FA_CLI_BIN_ENV, "fa-cli").unwrap_or_else(|err| panic!("{err}"));
@@ -3455,7 +4436,7 @@ async fn run_paid_formation() -> anyhow::Result<()> {
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 2, PAID_GUARDIAN_COUNT);
     let nostr = NostrEnv {
         relay_urls: &nostr_relay.url,
-        holder_relay_url: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
         setup_payment_publisher: &setup_payment_publisher,
     };
     let (mut daemons, locators) = start_daemons(
@@ -3473,7 +4454,15 @@ async fn run_paid_formation() -> anyhow::Result<()> {
 
     offer_free_seats(&manifold_guardian_bin, &temp, PAID_GUARDIAN_COUNT).await?;
 
-    eprintln!("forming the payment federation (given away)");
+    eprintln!("forming the payment federation (given away) on {payment_mint:?} modules");
+    if payment_mint == MintGeneration::V1 {
+        for index in 0..PAID_GUARDIAN_COUNT {
+            std::fs::write(
+                temp.join(format!("mg-{index}")).join(LEGACY_MODULES_ENABLE),
+                b"enabled\n",
+            )?;
+        }
+    }
     let mg_endpoints = mg_endpoint_addrs(&locators);
     let payment_invite = run_fa_cli(
         &fa_cli_bin,
@@ -3492,6 +4481,23 @@ async fn run_paid_formation() -> anyhow::Result<()> {
     )
     .await?;
     let payment_invite = payment_invite.trim().to_owned();
+    if payment_mint == MintGeneration::V1 {
+        for index in 0..PAID_GUARDIAN_COUNT {
+            std::fs::remove_file(temp.join(format!("mg-{index}")).join(LEGACY_MODULES_ENABLE))?;
+        }
+        assert_formation_module_set(
+            &temp,
+            &(0..PAID_GUARDIAN_COUNT).collect::<Vec<_>>(),
+            0,
+            &[
+                "ln",
+                "meta",
+                "mint",
+                stability_pool_common::KIND.as_str(),
+                "wallet",
+            ],
+        )?;
+    }
 
     // Publish the common setup-payment set naming the freshly formed
     // federation; every MG admits it from the relay and joins in its
@@ -3555,10 +4561,15 @@ async fn run_paid_formation() -> anyhow::Result<()> {
 
     // FA-side money: peg in regtest coin, then move one real OOB token into
     // the same in-process wallet that fa-cli uses for quote-bound payments.
+    let esplora = match payment_mint {
+        MintGeneration::V1 => Some(Esplora::start(bitcoind, &temp).await?),
+        MintGeneration::V2 => None,
+    };
     let fedimint_cli = FedimintCli {
         bin: &fedimint_cli_bin,
         data_dir: temp.join("fa-wallet"),
         iroh_overrides: &iroh_overrides,
+        esplora_url: esplora.as_ref().map(|esplora| esplora.url.as_str()),
     };
     fedimint_cli
         .run(
@@ -3566,133 +4577,145 @@ async fn run_paid_formation() -> anyhow::Result<()> {
             FEDIMINT_CLI_JOIN_TIMEOUT,
         )
         .await?;
-    // The MG processes and their fedimintd children inherited these direct
-    // Iroh routes before forming the payment federation, so their wallets can
-    // use the bare-node-id invite without a restart.
-    // WalletV2 deliberately ignores blocks predating the federation. Wait for
-    // its first non-zero consensus height before creating an output that it
-    // must discover. Its consensus height intentionally trails Bitcoin's tip
-    // by the finality window, so waiting for the current tip cannot complete.
-    loop {
-        let block_count = fedimint_cli
-            .run_json(
-                &["module", "walletv2", "info", "block-count"],
-                FEDIMINT_CLI_WALLETV2_TIMEOUT,
-            )
-            .await?;
-        if block_count.as_u64().is_some_and(|count| count >= 1) {
-            break;
+    let (funding, funding_msat) = match payment_mint {
+        MintGeneration::V2 => {
+            // The MG processes and their fedimintd children inherited these direct
+            // Iroh routes before forming the payment federation, so their wallets can
+            // use the bare-node-id invite without a restart.
+            // WalletV2 deliberately ignores blocks predating the federation. Wait for
+            // its first non-zero consensus height before creating an output that it
+            // must discover. Its consensus height intentionally trails Bitcoin's tip
+            // by the finality window, so waiting for the current tip cannot complete.
+            loop {
+                let block_count = fedimint_cli
+                    .run_json(
+                        &["module", "walletv2", "info", "block-count"],
+                        FEDIMINT_CLI_WALLETV2_TIMEOUT,
+                    )
+                    .await?;
+                if block_count.as_u64().is_some_and(|count| count >= 1) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            // Read the event log position before creating the address, so the wait
+            // below sees the receive that this address produces.
+            let receive_position = fedimint_cli
+                .run_json(&["dev", "next-event-log-id"], FEDIMINT_CLI_WALLETV2_TIMEOUT)
+                .await?
+                .as_u64()
+                .context("next-event-log-id returns a number")?
+                .to_string();
+            let deposit_address = fedimint_cli
+                .run_json(
+                    &["module", "walletv2", "receive"],
+                    FEDIMINT_CLI_WALLETV2_TIMEOUT,
+                )
+                .await?
+                .as_str()
+                .context("walletv2 receive returns an address")?
+                .to_owned();
+            bitcoin_cli
+                .run(
+                    Some(MINER_WALLET),
+                    &["sendtoaddress", &deposit_address, "0.001"],
+                )
+                .await?;
+            bitcoin_cli
+                .run(
+                    None,
+                    &["generatetoaddress", WALLETV2_PEGIN_BLOCKS, &miner_address],
+                )
+                .await?;
+            eprintln!("waiting for the peg-in to confirm");
+            // Keep one client process alive while WalletV2 finds the next valid
+            // receive index and claims the output. Valid indices occur only about once
+            // per 65,536 candidates; restarting a short-lived client repeats that CPU
+            // search from the same persisted index forever. `await-receive` returns
+            // once the claim succeeds and its ecash is issued.
+            fedimint_cli
+                .run(
+                    &["module", "walletv2", "await-receive", &receive_position],
+                    FEDIMINT_CLI_WALLETV2_TIMEOUT,
+                )
+                .await?;
+            let info = fedimint_cli
+                .run_json(&["info"], Duration::from_secs(10))
+                .await?;
+            let balance = info["total_amount_msat"]
+                .as_u64()
+                .context("fedimint-cli info reports total_amount_msat")?;
+            anyhow::ensure!(
+                balance >= FA_FUNDING_MSAT,
+                "WalletV2 peg-in credited only {balance} msat"
+            );
+
+            let funding = fedimint_cli
+                .run_json(
+                    &["module", "mintv2", "send", &FA_FUNDING_MSAT.to_string()],
+                    Duration::from_secs(10),
+                )
+                .await?;
+            let funding = funding
+                .as_str()
+                .context("mint-v2 send returns encoded ecash")?;
+            let funding_ecash: fedimint_mintv2_client::ECash =
+                fedimint_core::base32::decode_prefixed(
+                    fedimint_core::base32::FEDIMINT_PREFIX,
+                    funding,
+                )
+                .context("decode the FA's focused funding token")?;
+            anyhow::ensure!(
+                funding_ecash.amount().msats == FA_FUNDING_MSAT && funding_ecash.notes().len() == 1,
+                "focused payer funding must contain one {FA_FUNDING_MSAT} msat ecash note"
+            );
+
+            // Exercise the production wallet's lost-response recovery against the real
+            // mint-v2 operation log before handing the FA its separate funding token.
+            let replay_token = fedimint_cli
+                .run_json(
+                    &["module", "mintv2", "send", "1024"],
+                    Duration::from_secs(10),
+                )
+                .await?;
+            let replay_token = replay_token
+                .as_str()
+                .context("mint-v2 send returns replay-test ecash")?;
+            let replay_token_file = temp.join("mint-v2-replay-token");
+            write_sensitive_file(&replay_token_file, replay_token)?;
+            let mut replay_command = Command::new(env::current_exe()?);
+            replay_command
+                .args([
+                    "--exact",
+                    "mint_v2_receive_replay_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", &iroh_overrides)
+                .env(REPLAY_INVITE_ENV, &payment_invite)
+                .env(REPLAY_TOKEN_FILE_ENV, &replay_token_file)
+                .env(
+                    REPLAY_WALLET_DIR_ENV,
+                    temp.join("fman-mint-v2-replay-wallet"),
+                );
+            replay_command.kill_on_drop(true);
+            let replay = tokio::time::timeout(MINT_V2_REPLAY_TIMEOUT, replay_command.output())
+                .await
+                .context("mint-v2 lost-response replay child timed out")??;
+            anyhow::ensure!(
+                replay.status.success(),
+                "mint-v2 lost-response replay child failed: {}",
+                String::from_utf8_lossy(&replay.stderr)
+            );
+            (funding.to_owned(), FA_FUNDING_MSAT)
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    // Read the event log position before creating the address, so the wait
-    // below sees the receive that this address produces.
-    let receive_position = fedimint_cli
-        .run_json(&["dev", "next-event-log-id"], FEDIMINT_CLI_WALLETV2_TIMEOUT)
-        .await?
-        .as_u64()
-        .context("next-event-log-id returns a number")?
-        .to_string();
-    let deposit_address = fedimint_cli
-        .run_json(
-            &["module", "walletv2", "receive"],
-            FEDIMINT_CLI_WALLETV2_TIMEOUT,
-        )
-        .await?
-        .as_str()
-        .context("walletv2 receive returns an address")?
-        .to_owned();
-    bitcoin_cli
-        .run(
-            Some(MINER_WALLET),
-            &["sendtoaddress", &deposit_address, "0.001"],
-        )
-        .await?;
-    // Match upstream's WalletV2 peg-in window: the containing block plus its
-    // six-block confirmation finality delay.
-    bitcoin_cli
-        .run(None, &["generatetoaddress", "7", &miner_address])
-        .await?;
-    eprintln!("waiting for the peg-in to confirm");
-    // Keep one client process alive while WalletV2 finds the next valid
-    // receive index and claims the output. Valid indices occur only about once
-    // per 65,536 candidates; restarting a short-lived client repeats that CPU
-    // search from the same persisted index forever. `await-receive` returns
-    // once the claim succeeds and its ecash is issued.
-    fedimint_cli
-        .run(
-            &["module", "walletv2", "await-receive", &receive_position],
-            FEDIMINT_CLI_WALLETV2_TIMEOUT,
-        )
-        .await?;
-    let info = fedimint_cli
-        .run_json(&["info"], Duration::from_secs(10))
-        .await?;
-    let balance = info["total_amount_msat"]
-        .as_u64()
-        .context("fedimint-cli info reports total_amount_msat")?;
-    anyhow::ensure!(
-        balance >= FA_FUNDING_MSAT,
-        "WalletV2 peg-in credited only {balance} msat"
-    );
-
-    let funding = fedimint_cli
-        .run_json(
-            &["module", "mintv2", "send", &FA_FUNDING_MSAT.to_string()],
-            Duration::from_secs(10),
-        )
-        .await?;
-    let funding = funding
-        .as_str()
-        .context("mint-v2 send returns encoded ecash")?;
-    let funding_ecash: fedimint_mintv2_client::ECash =
-        fedimint_core::base32::decode_prefixed(fedimint_core::base32::FEDIMINT_PREFIX, funding)
-            .context("decode the FA's focused funding token")?;
-    anyhow::ensure!(
-        funding_ecash.amount().msats == FA_FUNDING_MSAT && funding_ecash.notes().len() == 1,
-        "focused payer funding must contain one {FA_FUNDING_MSAT} msat ecash note"
-    );
-
-    // Exercise the production wallet's lost-response recovery against the real
-    // mint-v2 operation log before handing the FA its separate funding token.
-    let replay_token = fedimint_cli
-        .run_json(
-            &["module", "mintv2", "send", "1024"],
-            Duration::from_secs(10),
-        )
-        .await?;
-    let replay_token = replay_token
-        .as_str()
-        .context("mint-v2 send returns replay-test ecash")?;
-    let replay_token_file = temp.join("mint-v2-replay-token");
-    write_sensitive_file(&replay_token_file, replay_token)?;
-    let mut replay_command = Command::new(env::current_exe()?);
-    replay_command
-        .args([
-            "--exact",
-            "mint_v2_receive_replay_child",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", &iroh_overrides)
-        .env(REPLAY_INVITE_ENV, &payment_invite)
-        .env(REPLAY_TOKEN_FILE_ENV, &replay_token_file)
-        .env(
-            REPLAY_WALLET_DIR_ENV,
-            temp.join("fman-mint-v2-replay-wallet"),
-        );
-    replay_command.kill_on_drop(true);
-    let replay = tokio::time::timeout(MINT_V2_REPLAY_TIMEOUT, replay_command.output())
-        .await
-        .context("mint-v2 lost-response replay child timed out")??;
-    anyhow::ensure!(
-        replay.status.success(),
-        "mint-v2 lost-response replay child failed: {}",
-        String::from_utf8_lossy(&replay.stderr)
-    );
+        MintGeneration::V1 => {
+            fund_from_v1_payment_federation(&fedimint_cli, &bitcoin_cli, &miner_address).await?
+        }
+    };
     let fa_wallet_dir = temp.join("fa-locked-payment-wallet");
     let funding_token_file = temp.join("fi-funding-token");
-    write_sensitive_file(&funding_token_file, funding)?;
+    write_sensitive_file(&funding_token_file, &funding)?;
 
     let fa_wallet_secret = hex::encode(FA_WALLET_SECRET);
     let setup_payment_event = EventBuilder::new(
@@ -3793,10 +4816,31 @@ async fn run_paid_formation() -> anyhow::Result<()> {
     let setup_payments_msat = SEAT_PRICE_MSAT
         .checked_mul(u64::try_from(PAID_GUARDIAN_COUNT)?)
         .context("setup payment total overflow")?;
-    anyhow::ensure!(
-        received_input_msat == FA_FUNDING_MSAT,
-        "reopened operation log did not recover the exact one-note funding input"
-    );
+    // fa-cli's accounting reads mint-v2 receives only, so a v1 funding
+    // receive leaves its input and fee unobserved; the receive fee is then
+    // whatever the funding lost besides the setup payments.
+    let receive_fee_msat = match payment_mint {
+        MintGeneration::V2 => {
+            anyhow::ensure!(
+                received_input_msat == funding_msat,
+                "reopened operation log did not recover the exact funding input: \
+                 {received_input_msat} of {funding_msat} msat"
+            );
+            receive_fee_msat
+        }
+        MintGeneration::V1 => {
+            anyhow::ensure!(
+                received_input_msat == 0 && receive_fee_msat == 0,
+                "fa-cli now accounts v1 receives: compare them exactly"
+            );
+            funding_msat
+                .checked_sub(final_balance_msat)
+                .and_then(|rest| rest.checked_sub(observed_setup_payments_msat))
+                .and_then(|rest| rest.checked_sub(setup_fee_msat))
+                .context("the v1 payer spent more than its funding")?
+        }
+    };
+    let received_input_msat = funding_msat;
     anyhow::ensure!(
         observed_setup_payments_msat == setup_payments_msat
             && setup_transaction_count == u64::try_from(PAID_GUARDIAN_COUNT)?,
@@ -3827,6 +4871,7 @@ async fn run_paid_formation() -> anyhow::Result<()> {
         bin: &fedimint_cli_bin,
         data_dir: temp.join("paid-federation-client"),
         iroh_overrides: &iroh_overrides,
+        esplora_url: None,
     };
     joiner
         .run(
@@ -3861,6 +4906,7 @@ async fn run_paid_formation() -> anyhow::Result<()> {
         &setup_payment_keys,
         &payment_invite,
         &payment_federation_id,
+        payment_mint,
         paid_invite.trim(),
         &mut daemons,
     )
@@ -3885,23 +4931,21 @@ async fn run_paid_formation() -> anyhow::Result<()> {
 /// mnemonic restore onto a fresh data root, which must rejoin it from the
 /// backed-up claim evidence rather than from the current set.
 #[expect(clippy::too_many_arguments)]
-async fn exercise_removed_payment_federation_sweeps(
+/// Connect and fund a real gateway for the payment federation, and join a
+/// recipient wallet the former-member Lightning sweeps pay into. Returns the
+/// gateway lease to release.
+#[expect(clippy::too_many_arguments)]
+async fn prepare_lightning_sweeps<'a>(
     defe: &mut AsyncDefeClient,
     bitcoind: &defe_api::BitcoindInfo,
-    manifold_guardian_bin: &Path,
-    fa_cli_bin: &Path,
+    fa_cli_bin: &'a Path,
     bitcoin_cli: &BitcoinCli<'_>,
     miner_address: &str,
     temp: &Path,
-    port_base: u16,
-    iroh_overrides: &str,
-    nostr: NostrEnv<'_>,
-    setup_payment_keys: &NostrKeys,
+    iroh_overrides: &'a str,
     payment_invite: &str,
-    payment_federation_id: &str,
-    replacement_invite: &str,
-    daemons: &mut Vec<Child>,
-) -> anyhow::Result<()> {
+    payment_federation_id: &'a str,
+) -> anyhow::Result<(defe_api::ResourceHandleId, SweepRecipient<'a>)> {
     let gateway_cli_bin = locate_binary(GATEWAY_CLI_BIN_ENV, "gateway-cli")?;
     let gateway_lease = defe
         .request_gatewayd(GatewaydRequest {
@@ -3944,6 +4988,47 @@ async fn exercise_removed_payment_federation_sweeps(
         Duration::from_secs(60),
     )
     .await?;
+    Ok((gateway_lease.handle_id, recipient))
+}
+
+async fn exercise_removed_payment_federation_sweeps(
+    defe: &mut AsyncDefeClient,
+    bitcoind: &defe_api::BitcoindInfo,
+    manifold_guardian_bin: &Path,
+    fa_cli_bin: &Path,
+    bitcoin_cli: &BitcoinCli<'_>,
+    miner_address: &str,
+    temp: &Path,
+    port_base: u16,
+    iroh_overrides: &str,
+    nostr: NostrEnv<'_>,
+    setup_payment_keys: &NostrKeys,
+    payment_invite: &str,
+    payment_federation_id: &str,
+    payment_mint: MintGeneration,
+    replacement_invite: &str,
+    daemons: &mut Vec<Child>,
+) -> anyhow::Result<()> {
+    // The gateway defe runs is LDK-backed, and Fedimint's gateway announces
+    // itself to Lightning v1 modules only when LND-backed: a v1 payment
+    // federation lists no gateway here, so its sweeps pay out as ecash.
+    let lightning = match payment_mint {
+        MintGeneration::V2 => Some(
+            prepare_lightning_sweeps(
+                defe,
+                bitcoind,
+                fa_cli_bin,
+                bitcoin_cli,
+                miner_address,
+                temp,
+                iroh_overrides,
+                payment_invite,
+                payment_federation_id,
+            )
+            .await?,
+        ),
+        MintGeneration::V1 => None,
+    };
 
     // Replace the common set with one that no longer names the payment
     // federation every MG was paid in.
@@ -3973,8 +5058,13 @@ async fn exercise_removed_payment_federation_sweeps(
     let mg0_dir = temp.join("mg-0");
     let mg1_dir = temp.join("mg-1");
     for dir in [&mg0_dir, &mg1_dir] {
-        wait_for_former_payment_federation(manifold_guardian_bin, dir, payment_federation_id)
-            .await?;
+        wait_for_former_payment_federation(
+            manifold_guardian_bin,
+            dir,
+            payment_federation_id,
+            payment_mint,
+        )
+        .await?;
     }
 
     // Restart MG 0 on its own data root. The removed member is no longer
@@ -3995,13 +5085,37 @@ async fn exercise_removed_payment_federation_sweeps(
     )?;
     read_locator(&mut restarted, 0).await?;
     daemons.insert(0, restarted);
-    wait_for_former_payment_federation(manifold_guardian_bin, &mg0_dir, payment_federation_id)
-        .await?;
-    sweep_former_payment_federation(
+    wait_for_former_payment_federation(
         manifold_guardian_bin,
         &mg0_dir,
-        &recipient,
-        "former-payment-sweep-after-restart",
+        payment_federation_id,
+        payment_mint,
+    )
+    .await?;
+    if let Some((_, recipient)) = &lightning {
+        sweep_former_payment_federation(
+            manifold_guardian_bin,
+            &mg0_dir,
+            recipient,
+            "former-payment-sweep-after-restart",
+        )
+        .await?;
+        sweep_capped_lnurl_concurrently(manifold_guardian_bin, &mg0_dir, recipient).await?;
+    }
+    #[cfg(target_os = "linux")]
+    exercise_ecash_payout(
+        manifold_guardian_bin,
+        bitcoind,
+        temp,
+        port_base,
+        iroh_overrides,
+        Some(nostr),
+        payment_invite,
+        &EcashPayoutSource::PaymentFederation {
+            federation_id: payment_federation_id,
+        },
+        payment_mint,
+        daemons,
     )
     .await?;
 
@@ -4050,17 +5164,87 @@ async fn exercise_removed_payment_federation_sweeps(
     complete_onboarding_stages(manifold_guardian_bin, &restored_dir, 2, nostr).await?;
     read_locator(&mut restored, 1).await?;
     daemons.insert(1, restored);
-    wait_for_former_payment_federation(manifold_guardian_bin, &restored_dir, payment_federation_id)
-        .await?;
-    sweep_former_payment_federation(
+    wait_for_former_payment_federation(
         manifold_guardian_bin,
         &restored_dir,
-        &recipient,
-        "former-payment-sweep-after-restore",
+        payment_federation_id,
+        payment_mint,
     )
     .await?;
-
-    defe.release(gateway_lease.handle_id).await?;
+    match &lightning {
+        Some((gateway, recipient)) => {
+            sweep_former_payment_federation(
+                manifold_guardian_bin,
+                &restored_dir,
+                recipient,
+                "former-payment-sweep-after-restore",
+            )
+            .await?;
+            defe.release(*gateway).await?;
+        }
+        None => {
+            // The restored wallet pays its recovered balance out as one token.
+            let available = |listed: &serde_json::Value| {
+                listed["federations"]
+                    .as_array()
+                    .and_then(|federations| {
+                        federations
+                            .iter()
+                            .find(|federation| federation["federation_id"] == payment_federation_id)
+                    })
+                    .and_then(|federation| federation["wallet"]["available_ecash_msat"].as_u64())
+            };
+            let before = available(
+                &manifold_guardian_admin(
+                    manifold_guardian_bin,
+                    &restored_dir,
+                    &["payment-federations", "list"],
+                )
+                .await?,
+            )
+            .context("the restored wallet lists its balance")?;
+            let request_id = "former-payment-ecash-after-restore";
+            manifold_guardian_admin_with_timeout(
+                manifold_guardian_bin,
+                &restored_dir,
+                &[
+                    "payment-federations",
+                    "sweep",
+                    payment_federation_id,
+                    "--request-id",
+                    request_id,
+                    "--method",
+                    "ecash",
+                ],
+                Duration::from_secs(90),
+            )
+            .await?;
+            let issued = manifold_guardian_admin(
+                manifold_guardian_bin,
+                &restored_dir,
+                &["payout", "status", request_id],
+            )
+            .await?;
+            anyhow::ensure!(
+                issued["ecash"]["state"] == "issued"
+                    && issued["ecash"]["token"].is_string()
+                    && issued["job"]["operation"]["amount_msat"].as_u64() == Some(before),
+                "the restored MG must pay its whole {before} msat out as a token: {issued}"
+            );
+            let after = available(
+                &manifold_guardian_admin(
+                    manifold_guardian_bin,
+                    &restored_dir,
+                    &["payment-federations", "list"],
+                )
+                .await?,
+            );
+            anyhow::ensure!(
+                after == Some(0),
+                "the token must spend the balance: {after:?}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -4074,12 +5258,18 @@ struct SweepRecipient<'a> {
 }
 
 /// Wait until `data_dir` lists `federation_id` as a former (no longer
-/// accepted) member whose wallet can fund [`FORMER_PAYMENT_SWEEP_MSAT`].
+/// accepted) member whose wallet can fund [`FORMER_PAYMENT_SWEEP_MSAT`]: over
+/// Lightning on v2, as ecash on v1, which has no gateway in this harness.
 async fn wait_for_former_payment_federation(
     manifold_guardian_bin: &Path,
     data_dir: &Path,
     federation_id: &str,
+    mint: MintGeneration,
 ) -> anyhow::Result<()> {
+    let fundable = match mint {
+        MintGeneration::V2 => "economically_sweepable_recipient_msat",
+        MintGeneration::V1 => "available_ecash_msat",
+    };
     let mut last = serde_json::Value::Null;
     let waited = tokio::time::timeout(Duration::from_secs(240), async {
         loop {
@@ -4096,7 +5286,7 @@ async fn wait_for_former_payment_federation(
             });
             if let Some(former) = former
                 && former["accepted"] == serde_json::Value::Bool(false)
-                && former["wallet"]["economically_sweepable_recipient_msat"]
+                && former["wallet"][fundable]
                     .as_u64()
                     .is_some_and(|msat| msat >= FORMER_PAYMENT_SWEEP_MSAT)
             {
@@ -4124,43 +5314,7 @@ async fn sweep_former_payment_federation(
     recipient: &SweepRecipient<'_>,
     request_id: &str,
 ) -> anyhow::Result<()> {
-    // Invoice creation fails before any operation while the gateway's LNv2
-    // routing converges, so retrying cannot duplicate a receive.
-    let amount_sats = (FORMER_PAYMENT_SWEEP_MSAT / 1_000).to_string();
-    let invoice_args = [
-        "invoice",
-        "--payment-federation-id",
-        recipient.federation_id,
-        "--amount-sats",
-        &amount_sats,
-    ];
-    let invoice = tokio::time::timeout(Duration::from_secs(90), async {
-        loop {
-            if let Ok(invoice) = run_fa_payment_wallet(
-                recipient.fa_cli_bin,
-                &recipient.wallet_dir,
-                &recipient.wallet_secret_file,
-                &invoice_args,
-                recipient.iroh_overrides,
-                Duration::from_secs(15),
-            )
-            .await
-            {
-                return invoice;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("LNv2 gateway did not become ready for invoice creation"))?;
-    let invoice_operation = invoice["operationId"]
-        .as_str()
-        .context("payment-wallet invoice returns operation id")?
-        .to_owned();
-    let invoice = invoice["invoice"]
-        .as_str()
-        .context("payment-wallet invoice returns BOLT11")?
-        .to_owned();
+    let (invoice, invoice_operation) = recipient.invoice().await?;
     let lnurl = LnurlPayServer::start(invoice, FORMER_PAYMENT_SWEEP_MSAT).await?;
     manifold_guardian_admin(
         manifold_guardian_bin,
@@ -4171,15 +5325,94 @@ async fn sweep_former_payment_federation(
     manifold_guardian_admin(
         manifold_guardian_bin,
         data_dir,
-        &[
-            "payment-federations",
-            "sweep",
-            recipient.federation_id,
-            "--request-id",
-            request_id,
-        ],
+        &recipient.sweep_args(request_id),
     )
     .await?;
+    await_capped_sweep(manifold_guardian_bin, data_dir, request_id).await?;
+    recipient.await_claimed(&invoice_operation).await
+}
+
+/// Sweep the former payment federation to an LNURL capped below its balance
+/// from concurrent callers, each invoice a fresh one: two calls with one
+/// request id pay once, a call with another id pays the next invoice, and a
+/// request answered with an invoice this wallet already paid pays nothing.
+async fn sweep_capped_lnurl_concurrently(
+    manifold_guardian_bin: &Path,
+    data_dir: &Path,
+    recipient: &SweepRecipient<'_>,
+) -> anyhow::Result<()> {
+    let (first, first_operation) = recipient.invoice().await?;
+    let (second, second_operation) = recipient.invoice().await?;
+    let lnurl =
+        LnurlPayServer::start_with_invoices(vec![first, second], FORMER_PAYMENT_SWEEP_MSAT).await?;
+    manifold_guardian_admin(
+        manifold_guardian_bin,
+        data_dir,
+        &["payout", "set", lnurl.destination()],
+    )
+    .await?;
+    let sweep = |request_id: &'static str| {
+        let args = recipient.sweep_args(request_id);
+        async move { manifold_guardian_admin(manifold_guardian_bin, data_dir, &args).await }
+    };
+    let (same_a, same_b, other) = tokio::join!(
+        sweep("capped-concurrent-same"),
+        sweep("capped-concurrent-same"),
+        sweep("capped-concurrent-other"),
+    );
+    let (same_a, same_b, other) = (same_a?, same_b?, other?);
+    let operation = |job: &serde_json::Value| job["operation"]["operation_id"].clone();
+    anyhow::ensure!(
+        operation(&same_a).is_string()
+            && operation(&same_a) == operation(&same_b)
+            && operation(&other).is_string()
+            && operation(&other) != operation(&same_a),
+        "concurrent calls must start one payout per request id: {same_a} {same_b} {other}"
+    );
+    anyhow::ensure!(
+        lnurl.callback_count() == 2,
+        "two requests must fetch two invoices, got {} callbacks",
+        lnurl.callback_count()
+    );
+    // Nothing awaits this payout: reading its status alone must observe the
+    // native outcome and record it.
+    poll_capped_sweep(manifold_guardian_bin, data_dir, "capped-concurrent-other").await?;
+    await_capped_sweep(manifold_guardian_bin, data_dir, "capped-concurrent-same").await?;
+    recipient.await_claimed(&first_operation).await?;
+    recipient.await_claimed(&second_operation).await?;
+
+    // The endpoint now answers with the second invoice again.
+    // The refusal's reason goes to the CLI's stderr, which the test inherits.
+    let reused = sweep("capped-reused-invoice").await;
+    anyhow::ensure!(
+        reused.is_err(),
+        "an already-paid invoice must not be paid again: {reused:?}"
+    );
+    anyhow::ensure!(
+        lnurl.callback_count() == 3,
+        "the refused request fetches exactly one invoice, got {} callbacks",
+        lnurl.callback_count()
+    );
+    let status = manifold_guardian_admin(
+        manifold_guardian_bin,
+        data_dir,
+        &["payout", "status", "capped-reused-invoice"],
+    )
+    .await?;
+    anyhow::ensure!(
+        status["job"]["operation"].is_null(),
+        "the refused request must start no payout: {status}"
+    );
+    Ok(())
+}
+
+/// Await a sweep to a [`FORMER_PAYMENT_SWEEP_MSAT`]-capped LNURL and check it
+/// paid exactly the cap.
+async fn await_capped_sweep(
+    manifold_guardian_bin: &Path,
+    data_dir: &Path,
+    request_id: &str,
+) -> anyhow::Result<()> {
     let terminal = manifold_guardian_admin_with_timeout(
         manifold_guardian_bin,
         data_dir,
@@ -4194,26 +5427,122 @@ async fn sweep_former_payment_federation(
         "{} must sweep the former payment federation: {terminal}",
         data_dir.display()
     );
-    let received = run_fa_payment_wallet(
-        recipient.fa_cli_bin,
-        &recipient.wallet_dir,
-        &recipient.wallet_secret_file,
-        &[
-            "await-invoice",
-            "--payment-federation-id",
-            recipient.federation_id,
-            "--operation-id",
-            &invoice_operation,
-        ],
-        recipient.iroh_overrides,
-        Duration::from_secs(60),
-    )
-    .await?;
+    Ok(())
+}
+
+/// Like [`await_capped_sweep`], but only through `payout status`, which
+/// replays the native outcome without `AwaitPayout`.
+async fn poll_capped_sweep(
+    manifold_guardian_bin: &Path,
+    data_dir: &Path,
+    request_id: &str,
+) -> anyhow::Result<()> {
+    let status = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let status = manifold_guardian_admin(
+                manifold_guardian_bin,
+                data_dir,
+                &["payout", "status", request_id],
+            )
+            .await?;
+            // `unknown` can be a read that has not caught up yet; only these
+            // two are final.
+            if ["succeeded", "failed_or_refunded"]
+                .contains(&status["payout"]["state"].as_str().unwrap_or_default())
+            {
+                return anyhow::Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("payout status alone must reach a final state")??;
     anyhow::ensure!(
-        received["state"] == "claimed",
-        "the sweep recipient must claim the invoice: {received}"
+        status["payout"]["state"] == "succeeded"
+            && status["payout"]["recipient_amount_msat"].as_u64()
+                == Some(FORMER_PAYMENT_SWEEP_MSAT),
+        "{} must sweep the former payment federation: {status}",
+        data_dir.display()
     );
     Ok(())
+}
+
+impl SweepRecipient<'_> {
+    fn sweep_args<'a>(&'a self, request_id: &'a str) -> [&'a str; 5] {
+        [
+            "payment-federations",
+            "sweep",
+            self.federation_id,
+            "--request-id",
+            request_id,
+        ]
+    }
+
+    /// A fresh [`FORMER_PAYMENT_SWEEP_MSAT`] invoice and its receive
+    /// operation id.
+    async fn invoice(&self) -> anyhow::Result<(String, String)> {
+        // Invoice creation fails before any operation while the gateway's
+        // routing converges, so retrying cannot duplicate a receive.
+        let amount_sats = (FORMER_PAYMENT_SWEEP_MSAT / 1_000).to_string();
+        let invoice_args = [
+            "invoice",
+            "--payment-federation-id",
+            self.federation_id,
+            "--amount-sats",
+            &amount_sats,
+        ];
+        let invoice = tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                if let Ok(invoice) = run_fa_payment_wallet(
+                    self.fa_cli_bin,
+                    &self.wallet_dir,
+                    &self.wallet_secret_file,
+                    &invoice_args,
+                    self.iroh_overrides,
+                    Duration::from_secs(15),
+                )
+                .await
+                {
+                    return invoice;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("the gateway did not become ready for invoice creation"))?;
+        let operation = invoice["operationId"]
+            .as_str()
+            .context("payment-wallet invoice returns operation id")?
+            .to_owned();
+        let invoice = invoice["invoice"]
+            .as_str()
+            .context("payment-wallet invoice returns BOLT11")?
+            .to_owned();
+        Ok((invoice, operation))
+    }
+
+    async fn await_claimed(&self, operation: &str) -> anyhow::Result<()> {
+        let received = run_fa_payment_wallet(
+            self.fa_cli_bin,
+            &self.wallet_dir,
+            &self.wallet_secret_file,
+            &[
+                "await-invoice",
+                "--payment-federation-id",
+                self.federation_id,
+                "--operation-id",
+                operation,
+            ],
+            self.iroh_overrides,
+            Duration::from_secs(60),
+        )
+        .await?;
+        anyhow::ensure!(
+            received["state"] == "claimed",
+            "the sweep recipient must claim the invoice: {received}"
+        );
+        Ok(())
+    }
 }
 
 // review: nothing in tests is sensitive, a stupid agent wrote this
@@ -4436,6 +5765,14 @@ struct LnurlPayServer {
 
 impl LnurlPayServer {
     async fn start(invoice: String, amount_msat: u64) -> anyhow::Result<Self> {
+        Self::start_with_invoices(vec![invoice], amount_msat).await
+    }
+
+    /// Answer the n-th callback with the n-th invoice, and every callback
+    /// past the last with the last again, as an endpoint reusing an invoice.
+    async fn start_with_invoices(invoices: Vec<String>, amount_msat: u64) -> anyhow::Result<Self> {
+        anyhow::ensure!(!invoices.is_empty(), "an LNURL server needs an invoice");
+        let invoices = Arc::new(invoices);
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
         let origin = format!("http://{address}");
@@ -4449,7 +5786,7 @@ impl LnurlPayServer {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     return;
                 };
-                let invoice = invoice.clone();
+                let invoices = invoices.clone();
                 let callback = callback.clone();
                 let callbacks = task_callbacks.clone();
                 tokio::spawn(async move {
@@ -4472,7 +5809,8 @@ impl LnurlPayServer {
                             "tag": "payRequest",
                         })
                     } else if target == format!("/callback?amount={amount_msat}") {
-                        callbacks.fetch_add(1, Ordering::SeqCst);
+                        let n = callbacks.fetch_add(1, Ordering::SeqCst);
+                        let invoice = &invoices[n.min(invoices.len() - 1)];
                         serde_json::json!({ "pr": invoice, "routes": [] })
                     } else {
                         serde_json::json!({ "status": "ERROR", "reason": "unexpected request" })
@@ -4536,8 +5874,34 @@ async fn start_daemons(
     nostr: Option<NostrEnv<'_>>,
     push_gateway_origin: Option<&str>,
 ) -> (Vec<Child>, Vec<String>) {
+    start_daemons_from(
+        &vec![manifold_guardian_bin; guardian_count],
+        temp,
+        bitcoind,
+        max_seats,
+        first_port_base,
+        iroh_overrides,
+        nostr,
+        push_gateway_origin,
+    )
+    .await
+}
+
+/// [`start_daemons`], daemon `index` running `manifold_guardian_bins[index]`.
+#[expect(clippy::too_many_arguments)]
+async fn start_daemons_from(
+    manifold_guardian_bins: &[&Path],
+    temp: &Path,
+    bitcoind: &defe_api::BitcoindInfo,
+    max_seats: u32,
+    first_port_base: u16,
+    iroh_overrides: Option<&str>,
+    nostr: Option<NostrEnv<'_>>,
+    push_gateway_origin: Option<&str>,
+) -> (Vec<Child>, Vec<String>) {
+    let guardian_count = manifold_guardian_bins.len();
     let mut starting = Vec::with_capacity(guardian_count);
-    for index in 0..guardian_count {
+    for (index, manifold_guardian_bin) in manifold_guardian_bins.iter().copied().enumerate() {
         let data_dir = temp.join(format!("mg-{index}"));
         // The seat port grid is per-host; give each daemon a disjoint block.
         let port_base = first_port_base + u16::try_from(index).unwrap() * MG_PORT_STRIDE;
@@ -4558,6 +5922,7 @@ async fn start_daemons(
 
     let ready = join_all(starting.into_iter().map(|(index, mut daemon)| {
         let data_dir = temp.join(format!("mg-{index}"));
+        let manifold_guardian_bin = manifold_guardian_bins[index];
         async move {
             // A Manifold Guardian has no identity until it is onboarded, so it waits
             // on its admin socket instead of serving RPC. This is the operator's
@@ -4636,9 +6001,27 @@ struct NostrEnv<'a> {
     /// Complete relay list for `MANIFOLD_DEV_NOSTR_RELAYS`
     /// (whitespace- or comma-separated). The daemon pools over all of them.
     relay_urls: &'a str,
-    /// The one relay the test Holder issuer publishes the authorization to.
-    holder_relay_url: &'a str,
+    /// The one relay the test Holder issuer publishes the authorization to,
+    /// or `None` for an MG its operator sets up without a badge.
+    holder_relay_url: Option<&'a str>,
     setup_payment_publisher: &'a str,
+}
+
+/// Set by `scripts/test-e2e-local.sh`: each spawned MG logs at INFO, as
+/// production does, into `<data dir>.log`, appended across restarts. A failed
+/// test leaves the file in its temp dir. Without it, as in the Nix check whose
+/// sandbox is discarded, the MG logs ERROR only, to the test's own stderr.
+const MG_E2E_LOG_FILES_ENV: &str = "MG_E2E_LOG_FILES";
+
+fn manifold_guardian_log(data_dir: &Path) -> std::io::Result<Stdio> {
+    if let Some(parent) = data_dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.with_extension("log"))?;
+    Ok(Stdio::from(file))
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -4708,13 +6091,19 @@ fn spawn_routed_manifold_guardian(
         .arg("--first-port-base")
         .arg(first_port_base.to_string())
         .env("MG_E2E_LOCAL_IROH", "1")
-        // Seven fedimintd children otherwise emit tens of MiB of INFO logs,
-        // swamping the CI runner and obscuring the test's own milestones.
-        .env("RUST_LOG", "error")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
         .kill_on_drop(true);
+    // Seven fedimintd children emit tens of MiB at INFO, which would swamp
+    // the test's own output, so INFO goes to a file or not at all.
+    if env::var_os(MG_E2E_LOG_FILES_ENV).is_some() {
+        command
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .stderr(manifold_guardian_log(data_dir)?);
+    } else {
+        command.env("RUST_LOG", "error").stderr(Stdio::inherit());
+    }
     if let Some(overrides) = iroh_overrides {
         // 0.11 uses NodeTickets; 0.12 accepts plain socket addresses.
         // Both point at the same isolated local guardian identities.
@@ -4751,10 +6140,21 @@ fn spawn_routed_manifold_guardian(
             origin,
         );
     }
+    // Inert unless the test creates the file before it starts the MGs.
+    let telemetry_ca = data_dir.with_file_name(TELEMETRY_CA_FILE);
+    if telemetry_ca.is_file() {
+        command.env("SSL_CERT_FILE", telemetry_ca);
+    }
+    // Inert unless the test creates the file before a formation.
+    command.env(
+        "MG_E2E_LEGACY_MODULES",
+        data_dir.join(LEGACY_MODULES_ENABLE),
+    );
     if data_dir.join(PAYOUT_CRASH_SEAM_ENABLE).is_file() {
-        // The upgrade qualification runs pre-rename executables, which read
-        // the FMAN_* name of this seam.
+        // The upgrade qualification runs older executables, which read the
+        // guardian-fee-only and FMAN_* names of this seam.
         for name in [
+            "MG_E2E_PAUSE_AFTER_PAYOUT_START",
             "MG_E2E_PAUSE_AFTER_GUARDIAN_FEE_PAYOUT_START",
             "FMAN_E2E_PAUSE_AFTER_GUARDIAN_FEE_PAYOUT_START",
         ] {
@@ -5176,9 +6576,10 @@ async fn onboard_new_manifold_guardian(
 }
 
 /// Walk the staged wizard from the daemon's durable cursor to completion:
-/// publish a test Holder authorization when the stage asks for one, then
-/// configure the initial offer. Also the tail of a restore, which re-enters
-/// the wizard at the authorization stage rather than at a formed fleet.
+/// publish a test Holder authorization when the stage asks for one, or skip
+/// it for an MG without a badge, then configure the initial offer. Also the
+/// tail of a restore, which re-enters the wizard at the authorization stage
+/// rather than at a formed fleet.
 async fn complete_onboarding_stages(
     manifold_guardian_bin: &Path,
     data_dir: &Path,
@@ -5194,48 +6595,29 @@ async fn complete_onboarding_stages(
         return Ok(());
     }
     if stage == "holder_authorization" {
-        let subject = onboarding["service_nostr_pubkey"]
-            .as_str()
-            .context("onboarding response has a service Nostr pubkey")?;
-        let authorization_request = serde_json::json!({ "subject_pubkey": subject }).to_string();
-        let issuer = manifold_guardian_bin.with_file_name("manifold-test-issuer");
-        run_expect_success(
-            {
-                let mut command = Command::new(issuer);
-                command.args([
-                    "--environment",
-                    "development",
-                    "--relay",
-                    nostr.holder_relay_url,
-                    "--authorization-request",
-                    &authorization_request,
-                    "--publish-mg-authorization",
-                ]);
-                command
-            },
-            "publish test Holder authorization",
-            Duration::from_secs(30),
-        )
-        .await?;
-        // Each refresh is one relay read, and the relay may not serve the
-        // just-published event to the first one. Ask until the daemon has
-        // observed it, as the operator's setup screen does.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            let refreshed = manifold_guardian_admin(
-                manifold_guardian_bin,
-                data_dir,
-                &["refresh-holder-authorizations"],
-            )
-            .await?;
-            if refreshed["stage"] != "holder_authorization" {
-                break;
+        match nostr.holder_relay_url {
+            Some(holder_relay_url) => {
+                enroll_test_holder_authorization(
+                    manifold_guardian_bin,
+                    data_dir,
+                    &onboarding,
+                    holder_relay_url,
+                )
+                .await?;
             }
-            anyhow::ensure!(
-                tokio::time::Instant::now() < deadline,
-                "the daemon never observed its published Holder authorization: {refreshed}"
-            );
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            // The operator runs this MG without a badge.
+            None => {
+                let skipped = manifold_guardian_admin(
+                    manifold_guardian_bin,
+                    data_dir,
+                    &["onboard", "skip-holder-authorization"],
+                )
+                .await?;
+                anyhow::ensure!(
+                    skipped["stage"] == "initial_offer",
+                    "skipping Holder authorization moves setup to the initial offer: {skipped}"
+                );
+            }
         }
     }
     let max_seats = max_seats.to_string();
@@ -5256,6 +6638,60 @@ async fn complete_onboarding_stages(
         "unlimited",
     ];
     manifold_guardian_admin(manifold_guardian_bin, data_dir, &offer).await?;
+    Ok(())
+}
+
+/// Publish a test Holder authorization for the daemon's service key and wait
+/// until the daemon observes it.
+async fn enroll_test_holder_authorization(
+    manifold_guardian_bin: &Path,
+    data_dir: &Path,
+    onboarding: &serde_json::Value,
+    holder_relay_url: &str,
+) -> anyhow::Result<()> {
+    let subject = onboarding["service_nostr_pubkey"]
+        .as_str()
+        .context("onboarding response has a service Nostr pubkey")?;
+    let authorization_request = serde_json::json!({ "subject_pubkey": subject }).to_string();
+    let issuer = manifold_guardian_bin.with_file_name("manifold-test-issuer");
+    run_expect_success(
+        {
+            let mut command = Command::new(issuer);
+            command.args([
+                "--environment",
+                "development",
+                "--relay",
+                holder_relay_url,
+                "--authorization-request",
+                &authorization_request,
+                "--publish-mg-authorization",
+            ]);
+            command
+        },
+        "publish test Holder authorization",
+        Duration::from_secs(30),
+    )
+    .await?;
+    // Each refresh is one relay read, and the relay may not serve the
+    // just-published event to the first one. Ask until the daemon has
+    // observed it, as the operator's setup screen does.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let refreshed = manifold_guardian_admin(
+            manifold_guardian_bin,
+            data_dir,
+            &["refresh-holder-authorizations"],
+        )
+        .await?;
+        if refreshed["stage"] != "holder_authorization" {
+            break;
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the daemon never observed its published Holder authorization: {refreshed}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     Ok(())
 }
 
@@ -5315,6 +6751,8 @@ struct FedimintCli<'a> {
     bin: &'a Path,
     data_dir: PathBuf,
     iroh_overrides: &'a str,
+    /// The esplora a v1 wallet module watches the chain through.
+    esplora_url: Option<&'a str>,
 }
 
 impl FedimintCli<'_> {
@@ -5326,6 +6764,11 @@ impl FedimintCli<'_> {
             .args(args)
             .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", self.iroh_overrides)
             .stderr(Stdio::piped());
+        if let Some(url) = self.esplora_url {
+            command
+                .env("FM_FORCE_BITCOIN_RPC_KIND", "esplora")
+                .env("FM_FORCE_BITCOIN_RPC_URL", url);
+        }
         if std::env::var_os("DEV_DEFE_SOCKET_PATH").is_some() {
             command.env("FM_IN_DEVIMINT", "1");
         }
@@ -5343,6 +6786,130 @@ impl FedimintCli<'_> {
         timeout: Duration,
     ) -> anyhow::Result<serde_json::Value> {
         Ok(serde_json::from_str(&self.run(args, timeout).await?)?)
+    }
+}
+
+/// Peg regtest coin into the v1 payment federation through the joined
+/// `fedimint-cli` wallet and spend a funding token for the FA out of it.
+/// Returns the OOB notes and their amount.
+async fn fund_from_v1_payment_federation(
+    fedimint_cli: &FedimintCli<'_>,
+    bitcoin_cli: &BitcoinCli<'_>,
+    miner_address: &str,
+) -> anyhow::Result<(String, u64)> {
+    let deposit = fedimint_cli
+        .run_json(&["deposit-address"], Duration::from_secs(30))
+        .await?;
+    let address = deposit["address"]
+        .as_str()
+        .context("deposit-address returns an address")?
+        .to_owned();
+    let operation_id = deposit["operation_id"]
+        .as_str()
+        .context("deposit-address returns an operation id")?
+        .to_owned();
+    bitcoin_cli
+        .run(Some(MINER_WALLET), &["sendtoaddress", &address, "0.001"])
+        .await?;
+    // The v1 wallet's regtest finality delay is ten blocks past the
+    // containing one.
+    bitcoin_cli
+        .run(None, &["generatetoaddress", "11", miner_address])
+        .await?;
+    eprintln!("waiting for the v1 peg-in to confirm");
+    fedimint_cli
+        .run(&["await-deposit", &operation_id], Duration::from_secs(180))
+        .await?;
+    let available = fedimint_cli
+        .run_json(&["info"], Duration::from_secs(10))
+        .await?["total_amount_msat"]
+        .as_u64()
+        .context("fedimint-cli info reports total_amount_msat")?;
+    anyhow::ensure!(
+        available >= FA_FUNDING_MSAT,
+        "the v1 peg-in credited only {available} msat"
+    );
+    let spent = fedimint_cli
+        .run_json(
+            &["spend", &FA_FUNDING_MSAT.to_string(), "--allow-overpay"],
+            Duration::from_secs(30),
+        )
+        .await?;
+    let notes = spent["notes"]
+        .as_str()
+        .context("spend returns encoded OOB notes")?
+        .to_owned();
+    let amount = fedimint_cli
+        .run_json(
+            &["module", "mint", "validate", &notes],
+            Duration::from_secs(10),
+        )
+        .await?["amount_msat"]
+        .as_u64()
+        .context("validate reports the notes' amount")?;
+    anyhow::ensure!(
+        amount >= FA_FUNDING_MSAT,
+        "the funding token carries only {amount} msat"
+    );
+    Ok((notes, amount))
+}
+
+/// An esplora indexer over the leased regtest bitcoind: Fedimint's v1 wallet
+/// client watches the chain only through esplora, so a v1 peg-in never
+/// confirms without one.
+struct Esplora {
+    url: String,
+    _process: Child,
+}
+
+impl Esplora {
+    async fn start(bitcoind: &defe_api::BitcoindInfo, data_root: &Path) -> anyhow::Result<Self> {
+        let http_port = defe_portalloc::port_alloc(3)?;
+        let db_dir = data_root.join("esplora-db");
+        std::fs::create_dir_all(&db_dir)?;
+        let log = std::fs::File::create(data_root.join("esplora.log"))?;
+        let mut command = Command::new(locate_binary(ESPLORA_BIN_ENV, "esplora")?);
+        command
+            .arg(format!("--daemon-dir={}", bitcoind.data_dir.display()))
+            .arg(format!("--db-dir={}", db_dir.display()))
+            .arg(format!(
+                "--cookie={}:{}",
+                bitcoind.rpc_username, bitcoind.rpc_password
+            ))
+            .arg("--network=regtest")
+            .arg(format!(
+                "--daemon-rpc-addr={}:{}",
+                bitcoind.rpc_host, bitcoind.rpc_port
+            ))
+            .arg(format!("--http-addr=127.0.0.1:{http_port}"))
+            .arg(format!("--monitoring-addr=127.0.0.1:{}", http_port + 1))
+            // Unset, electrs binds a fixed Electrum port shared by every run.
+            .arg(format!("--electrum-rpc-addr=127.0.0.1:{}", http_port + 2))
+            // Index over RPC rather than reading defe's on-disk block files.
+            .arg("--jsonrpc-import")
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .kill_on_drop(true);
+        let mut process = command.spawn().context("spawn esplora")?;
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while tokio::net::TcpStream::connect(("127.0.0.1", http_port))
+                .await
+                .is_err()
+            {
+                if let Some(status) = process.try_wait()? {
+                    anyhow::bail!("esplora exited with {status}");
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("esplora HTTP did not come up"))??;
+        Ok(Self {
+            // Fedimint's esplora client expects the trailing slash.
+            url: format!("http://127.0.0.1:{http_port}/"),
+            _process: process,
+        })
     }
 }
 

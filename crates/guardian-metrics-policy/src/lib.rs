@@ -297,7 +297,7 @@ impl MetricsPolicy {
 
 #[doc(hidden)]
 pub fn checked_source_manifest_matches_policy() -> bool {
-    let manifest = include_str!("../../../docs/telemetry/fedimint-metrics-v0.12.0-fedi28.tsv")
+    let manifest = include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi3.2.tsv")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
@@ -331,11 +331,13 @@ const DEFAULT_ADMITTED_SOURCE_FAMILIES: &[&str] = &[
     "consensus_peer_contribution_session_idx",
     "consensus_session_count",
     "consensus_sessions_completed_total",
+    "consensus_transaction_ordering_latency_seconds",
     "consensus_tx_processed_inputs",
     "consensus_tx_processed_outputs",
     "iroh_api_connection_duration_seconds",
     "iroh_api_connections_active",
     "iroh_api_request_duration_seconds",
+    "iroh_endpoint_bytes_total",
     "jsonrpc_api_request_duration_seconds",
     "jsonrpc_api_request_response_code_total",
     "ln_canceled_outgoing_contract_total",
@@ -528,12 +530,17 @@ fn shape(name: &str, method_ready: bool) -> Result<Shape, MetricsPolicyError> {
             "server_bitcoin_rpc_requests_total",
             &["method", "name", "result"],
         ),
+        (
+            "iroh_endpoint_bytes_total",
+            &["endpoint", "path", "direction"],
+        ),
     ];
     const HISTOGRAMS: &[(&str, &[&str])] = &[
         ("backup_write_size_bytes", &[]),
         ("consensus_tx_processed_inputs", &[]),
         ("consensus_tx_processed_outputs", &[]),
         ("consensus_ordering_latency_seconds", &[]),
+        ("consensus_transaction_ordering_latency_seconds", &[]),
         ("consensus_item_processing_duration_seconds", &["peer_id"]),
         ("consensus_item_commit_duration_seconds", &[]),
         ("peer_send_duration_seconds", &["self_id", "peer_id"]),
@@ -649,19 +656,28 @@ fn validate_labels(
             "timeframe" => matches!(value.as_str(), "1d" | "1w" | "1m" | "3m" | "all_time"),
             "direction" => matches!(value.as_str(), "incoming" | "outgoing"),
             "outcome" => matches!(value.as_str(), "claim" | "refund" | "cancel"),
+            "path" if shape.family == "iroh_endpoint_bytes_total" => {
+                matches!(value.as_str(), "relay" | "ipv4" | "ipv6")
+            }
             "path" => matches!(
                 value.as_str(),
                 "own_signatures" | "peer_outcome_after_signing" | "peer_outcome_while_ordering"
             ),
+            "endpoint" => matches!(value.as_str(), "p2p" | "api" | "api_v0"),
             "module_id" => value == "65535",
-            // `meta` is the bundled `fedimint-meta-server` module. It is
-            // registered by the pinned source and loaded by real federations,
-            // so a guardian audit histogram carries it like any other kind.
-            // Omitting it here refused the complete scrape of every seat that
-            // runs the module.
+            // Every module kind an MG forms a federation with. `meta` is the
+            // bundled `fedimint-meta-server` module and `fedi-social` the
+            // module code-based federations add; a guardian audit histogram
+            // carries each like any other kind. Omitting `meta` here once
+            // refused the complete scrape of every seat that runs the module.
             "module_kind" => matches!(
                 value.as_str(),
-                "lnv2" | "meta" | "mintv2" | "walletv2" | "multi_sig_stability_pool"
+                "lnv2"
+                    | "meta"
+                    | "mintv2"
+                    | "walletv2"
+                    | "multi_sig_stability_pool"
+                    | "fedi-social"
             ),
             "peer_id" | "self_id" => value.len() <= 5 && value.parse::<u16>().is_ok(),
             "le" => valid_bucket(shape.family, value),

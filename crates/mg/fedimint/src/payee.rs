@@ -35,7 +35,7 @@ use std::future::Future;
 
 use mg_core::guardian_fee::GuardianFeeVault;
 use mg_core::wallet::{
-    ClaimOutcome, EcashClaimEvidence, EcashWallet, LockedPaymentPrepareError, Msats,
+    ClaimOutcome, EcashClaimEvidence, EcashWallet, JoinError, LockedPaymentPrepareError, Msats,
     VerifiedLockedPayment,
 };
 
@@ -274,7 +274,7 @@ where
     let operation_id = OperationId::from_encodable(ecash);
     let encoded_ecash = base32::encode_prefixed(FEDIMINT_PREFIX, ecash);
     let result = receive().await;
-    let existing = if result == Err(MintV2ReceiveError::AlreadyReceived) {
+    let existing = if matches!(result, Err(MintV2ReceiveError::AlreadyReceived)) {
         lookup(operation_id).await
     } else {
         None
@@ -419,11 +419,8 @@ impl Wallet {
                 }
                 Ok(operation_id)
             }
-            Err(err)
-                if matches!(
-                    err.downcast_ref::<ReissueExternalNotesError>(),
-                    Some(ReissueExternalNotesError::AlreadyReissued)
-                ) && client.operation_exists(expected).await =>
+            Err(ReissueExternalNotesError::AlreadyReissued)
+                if client.operation_exists(expected).await =>
             {
                 Ok(expected)
             }
@@ -1048,13 +1045,24 @@ impl EcashWallet for Wallet {
             .collect()
     }
 
-    async fn join(&self, invite_code: &str) -> anyhow::Result<WireFederationId> {
+    async fn join(&self, invite_code: &str) -> Result<WireFederationId, JoinError> {
         let invite_code: fedimint_core::invite_code::InviteCode = invite_code
             .trim()
             .parse()
-            .map_err(|err| anyhow::anyhow!("invalid invite code: {err:#}"))?;
-        let federation_id = Wallet::join(self, &invite_code).await?;
-        Ok(WireFederationId(federation_id.to_string()))
+            .map_err(|err| JoinError::Retryable(anyhow::anyhow!("invalid invite code: {err:#}")))?;
+        match Wallet::join(self, &invite_code).await {
+            Ok(federation_id) => Ok(WireFederationId(federation_id.to_string())),
+            // Classify by the wallet's open fence, not by the error: once an
+            // open of this scope has started, only a restart may try again.
+            Err(error)
+                if self
+                    .payment_open_attempted(invite_code.federation_id())
+                    .await =>
+            {
+                Err(JoinError::RestartRequired(error.into()))
+            }
+            Err(error) => Err(JoinError::Retryable(error.into())),
+        }
     }
 
     /// This wallet also holds a client in each guarded federation, so it

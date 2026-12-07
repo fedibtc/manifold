@@ -25,13 +25,18 @@ pub mod db;
 pub mod directory;
 pub mod facts;
 pub mod fedimint_api;
+mod fedimint_stats;
+pub mod fedimintd_features;
 pub mod fleet;
 pub mod guardian_fee;
 pub mod guardian_link;
 pub mod host_pressure;
 pub mod identity;
 pub mod legacy_layout;
+#[cfg(target_os = "linux")]
+pub mod nocow;
 pub mod onboarding;
+pub mod ordering_latency;
 pub mod payout_wire;
 pub mod push_callback;
 pub mod remittance_metadata;

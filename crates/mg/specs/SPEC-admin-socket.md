@@ -4,7 +4,9 @@
 
 Payment-federation acceptance is the authenticated common setup-payment set; the
 admin surface only observes it. Removed payment scopes stay durable and lazily
-reopen on the first wallet query or payout after restart.
+reopen on the first wallet query or payout after restart. Production still
+refuses the `holder_authorization` skip, and the dashboard offers guardian
+codes only where badgeless setup is on.
 
 ## Record justification
 
@@ -57,9 +59,19 @@ At `identity` it answers two choosing verbs:
   ([SPEC-nostr-backup-restore](./SPEC-nostr-backup-restore.md)).
 
 At `holder_authorization`, `RefreshHolderAuthorizations` performs and awaits one
-bounded Nostr fetch. At least one structurally verified, subject-bound complete
-event must be durably retained before the stage advances; there is no skip. An
-empty or failed fetch leaves it at this stage. Issuer trust, credential proof,
+bounded Nostr fetch. The stage advances once at least one structurally
+verified, subject-bound complete event is durably retained, or when the
+operator explicitly skips it with `SkipHolderAuthorization` to run without a
+badge ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+The skip records nothing beyond the stage: an MG is badgeless exactly while it
+retains no authorization. It is refused where the Manifold environment does
+not offer badgeless setup (`ManifoldEnvironment::badgeless_mg`), and
+`Onboarding` reports that as `badgeless_mg`, so consumers offer the skip only
+where it can succeed.
+An MG without a badge publishes no advertisement and takes seats only through
+SeatGrants ([SPEC-seat-grant](./SPEC-seat-grant.md)); a later enrolled
+authorization makes it discoverable. An empty or failed fetch without a skip
+leaves it at this stage. Issuer trust, credential proof,
 revocation, and relying-party policy remain consumer responsibilities.
 
 At `initial_offer`, `ConfigureInitialOffer` atomically records the first price,
@@ -113,15 +125,6 @@ the fleet.
   seconds of unbroken up slots until the gate passes that window (zero when it
   passes), computed by the daemon from the same moving averages so the UI
   holds no copy of the formula.
-- `ResetUptime` forgets the uptime history and wakes the readiness checks,
-  which run at once instead of at their next slot. The history restarts at
-  95% at the next up slot, as on a new MG, so an MG an outage closed reopens
-  with its next passing run. It returns `{ uptime_reset: "rechecking" }`;
-  `ShowSeatReadiness` shows the verdict once the run finishes. Uptime is
-  self-reported, so the reset is the operator's to make. It is for an outage
-  this MG's badge issuer agrees was not the host's fault, and the issuer may
-  revoke the badge of an MG that resets it otherwise; the daemon journals
-  each reset as a shareable event, so the reset is visible in telemetry.
 - `SetCapacity` replaces the durable maximum. It is refused below the number
   of active (not decommissioned) seats. `null` is automatic: the runtime
   limits of [REQ-seat-capacity-default](REQ-seat-capacity-default.md) decide.
@@ -132,7 +135,8 @@ the fleet.
   `"500"`), the data per seat (the publication's or its default), and the
   data limit they make (`null` without a GB budget). `cpu_max_seats` is
   `null` while the policy sets no per-seat CPU budget, and `disk_max_seats`
-  while the MG has not measured its data filesystem. A real change rotates the offer epoch,
+  while the MG has not measured its data filesystem. `unlock_max_seats` is
+  the seats the MG has unlocked so far. A real change rotates the offer epoch,
   invalidating outstanding quotes; a no-op does not.
 - `SetDataBudget` replaces the operator's monthly data answer: `"unlimited"`
   for an internet plan without a monthly data cap, or the GB this guardian
@@ -166,6 +170,12 @@ the fleet.
   durable leftovers of removed members, each with an `accepted` flag, its
   current receivable flag, and a `wallet` projection. Querying a retained scope
   lazily reopens its wallet from the durable prefix rather than hiding it.
+  While another task is opening that wallet, which can be a recovery scan
+  with no time bound, the query reports the wallet unreadable instead of
+  waiting; so do the guardian-fee reads behind `GuardianFees`. When the
+  stored client is a recovery the MG has not marked ready, that unreadable
+  `wallet` carries `recovering: true`, so the dashboard can say the balance
+  returns when the recovery finishes; otherwise `recovering` is `false`.
 
   The wallet projection keeps monetary meanings separate:
   `available_ecash_msat` is only notes currently available to a new
@@ -191,12 +201,15 @@ the fleet.
   operation is active or has an unresolved outcome, and the known
   fee-aware recipient amount is zero. It is otherwise `sweepable`,
   `pending_wallet_work`, or `unknown`. A cached Lightning success does not
-  override active mint change/refund state machines.
+  override active mint change/refund state machines. An ecash payout of the
+  wallet that is `issued` and not marked redeemed, or `reclaiming`, makes a
+  wallet that would read `drained` or `sweepable` read `pending_wallet_work`:
+  its token exists only in this wallet's database.
 - `PayoutDestination` returns the one LNURL-pay or Lightning Address used for
   all payment and guardian-fee sweeps, or null when none is configured.
   `SetPayoutDestination` replaces or clears it.
-- `SweepPaymentFees` requires a caller-generated `request_id` and a configured
-  payout destination. It uses the
+- `SweepPaymentFees` requires a caller-generated `request_id`, and a Lightning
+  sweep also a configured payout destination. A Lightning sweep uses the
   Fedimint client's native, persisted Lightning
   operation to send as much of that federation's balance as can economically
   fund the recipient amount, gateway fee, federation Lightning output fee,
@@ -214,22 +227,28 @@ the fleet.
   Payouts and drain estimates use the same selection rules. When no eligible route
   exists, selection returns an unavailable result, not a drained wallet.
   The response is a durable job carrying the request, its immutable
-  payment-federation scope and destination snapshot, and the committed native
-  operation id and recipient amount, not bearer ecash.
+  payment-federation scope, `method: "lightning"` with the destination
+  snapshot, and the committed native operation id and recipient amount, not
+  bearer ecash.
 
   Before native start, MG inserts the job keyed by `request_id`. Reusing that
   id with another scope fails. Reusing it in the same scope returns the same job
   and never creates another native operation; it retains the original destination
-  snapshot even when the global destination setting has since changed. Both
-  payment-wallet and guardian-fee wallets expose native request-aware start,
-  status, and await primitives. Start returns the
-  native operation id and recipient amount only after the pinned Fedimint
-  client has committed the operation log entry, transaction submission, request
-  metadata, and state machines in its local database. Within each wallet scope,
-  the request lookup and possible start share one process-lifetime fence. A
-  serialized v1 start rejects an LNURL
-  invoice with an already completed payment operation instead of returning the
-  old success as a new start. Status and await accept that exact id,
+  snapshot even when the global destination setting has since changed. The
+  ledger names each job's native operation before starting it, so recovery
+  looks up one operation by id and never scans the wallet. An ecash job's
+  operation id derives from its `request_id`, and the pinned client refuses a
+  spend under an id that already exists in the transaction that takes the
+  notes. A Lightning job first records an attempt: the rail and the LNURL
+  invoice sized to the spendable balance, whose operation id the rail derives
+  from the invoice. Then it pays that invoice. An invoice that already names an
+  operation in the wallet is refused before it is recorded. A retry that finds
+  no operation for the recorded attempt has paid nothing, so it replaces the
+  attempt with a new one. Start returns the native operation id and recipient
+  amount only after the pinned Fedimint client has committed the operation log
+  entry, transaction submission and state machines in its local database.
+  Within each wallet scope, the lookup and possible start share one
+  process-lifetime fence. Status and await accept that exact id,
   verify from durable metadata that it is an MG payout in the selected wallet
   scope, and never request an invoice or submit another payment. Their common
   projection keeps the Lightning rail state (`pending`, `succeeded`,
@@ -244,12 +263,22 @@ the fleet.
   aggregate failure result.
 
   Process death after the native commit but before the SQLite job link leaves a
-  pending job and a request-marked operation. Repeating the sweep or reading
-  `PayoutStatus` reconciles that exact operation into the job before doing
+  pending job whose named operation exists. Repeating the sweep or reading
+  `PayoutStatus` looks that operation up and links it to the job before doing
   anything else. `PayoutStatus` never starts work; it reports a pending job when
-  no native commit exists. `AwaitPayout` also reconciles, then requires and
-  awaits the exact committed operation. Both verbs use `request_id`, so a lost
-  response is recovered without another invoice or outgoing payment.
+  no native commit exists. `AwaitPayout` also links, then requires and
+  awaits the exact committed operation. Fedimint caches a payment's outcome
+  only when something drains its updates, so `PayoutStatus` and `ListPayouts`
+  drain them, for at most 10 seconds, for a Lightning payout whose state
+  machines have stopped with no cached outcome; a payout nobody awaited
+  otherwise reads `unknown` forever. A cached outcome that reads `unknown` (an
+  unexpected error) is final and is not replayed. Both verbs use `request_id`, so a lost
+  response is recovered without another invoice or outgoing payment. A job left
+  started but unlinked by a release before ledger-named operation ids is
+  treated as never started: if its payment did happen, a retry under that
+  request id pays what is left again, and the first payment is not in the
+  ledger. This is an approved exception to GATE-production-compatibility
+  (maintainer approval on 2026-11-30, recorded in fedibtc/manifold#398).
 - `ListSeats` returns durable summary facts for every accepted seat, including
   decommissioned records, sorted by creation time. Expired or otherwise
   refused quotes never create seats. Each summary carries a sanitized
@@ -261,7 +290,8 @@ the fleet.
   `{state:terminal, attempts, at_ms, reason}`.
   Reasons come only from the closed sanitized reason vocabulary.
   The callback URL, hook bearer, and idempotency key never appear in `ListSeats`
-  or `SeatStatus`.
+  or `SeatStatus`. A seat created from a SeatGrant carries
+  `seat_grant: {grant_nonce, label}`; every other seat carries `null`.
 - `SeatStatus` validates the textual seat id and returns its summary plus a live
   report. The report distinguishes active and decommissioned seats; active
   seats include health and their created, DKG-in-progress, running, or data-loss
@@ -279,6 +309,17 @@ the fleet.
   as terminal, stops its child, and frees capacity while retaining its lifetime
   port allocation. Repeating the operation succeeds and reports
   `already_decommissioned: true`.
+- `ListSeatGrants`, `CreateSeatGrant` and `RevokeSeatGrant` serve the
+  operator's guardian codes ([SPEC-seat-grant](./SPEC-seat-grant.md)). Each
+  answers in one grant shape, `{grant_nonce, label, issued_at, status}`, with
+  `status` one of `{state:unused, uri}`, `{state:used, seat_id}` or
+  `{state:revoked}`: only an unused grant has a code to share. `issued_at` is
+  the signed issue time in Unix seconds. `ListSeatGrants` returns
+  `{grants: [...]}` in issue order. `CreateSeatGrant` takes an optional label,
+  refused when empty or over 32 characters, and returns the new grant.
+  `RevokeSeatGrant` takes the hex `grant_nonce` and returns the grant as
+  revoked; repeating it succeeds, while an unknown or used grant is refused. Grants are available
+  in every environment: a badged MG may give seats away too.
 - `ReenrollTelemetry` durably advances the one MG-wide telemetry capability
   generation and immediately schedules verified registration of the replacement.
   It returns no bearer. The previous capability stops authorizing discovery,
@@ -324,7 +365,8 @@ the fleet.
   failed phase, whether that phase itself produced a durable operation ID, and an
   operator-safe error. A failure remains an Admin error only when no durable
   operation exists and no earlier progress was confirmed.
-- `SweepGuardianFees` requires a caller-generated `request_id` and sends as much
+- `SweepGuardianFees` requires a caller-generated `request_id` and takes the
+  same `method`. A Lightning sweep sends as much
   already-collected ecash as is economically
   sweepable to the same global payout destination, using the same automatic
   gateway selection as `SweepPaymentFees`. Collection remains a separate explicit
@@ -335,6 +377,69 @@ the fleet.
   `GuardianFees.wallet` exposes the same drain projection for that seat's
   separate guardian-client scope; stability-pool staged, locked, and idle
   balances remain separate fields and are not ordinary ecash.
+- Both sweeps take an optional `method`: `lightning`, the default and what a
+  request without the field means, or `ecash`. A daemon from before ecash
+  payouts ignores the field and pays over Lightning, so the CLI sends
+  `ListPayouts` before an ecash sweep and refuses the sweep when the daemon
+  answers `unparsable_request`. An ecash sweep needs no payout
+  destination and spends every note the scope's wallet holds into one bearer
+  ecash token with the federation invite, through the pinned client's own
+  out-of-band spend (mint v1 or mint v2, whichever is the wallet's primary
+  module). It shares the Lightning sweep's `payout_jobs` ledger, request-id
+  identity, wallet-scope fence, and crash recovery: a `request_id` stays
+  bound to its first scope and its first method, and reusing it with the
+  other method fails rather than starting a second payout. Its response is
+  the job, as for a Lightning sweep, carrying `method: "ecash"` and no
+  destination; the token is read with `PayoutStatus`. While the feature
+  policy's `ecash_payouts_disabled` switch is on
+  ([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)),
+  both sweeps refuse `method: "ecash"` before touching the ledger or a
+  wallet, with the message `ecash payouts are turned off for now; withdraw
+  over Lightning instead`; a retry of a request id that already issued a
+  token is refused too, and the token stays readable through `PayoutStatus`.
+  The switch gates nothing else: Lightning sweeps, `PayoutStatus`,
+  `AwaitPayout`, `ListPayouts`, `ConfirmEcashPayout` and `CancelEcashPayout`
+  work as before, so an issued token can always be reclaimed. The token is never in
+  SQLite: the metadata of the spend operation the job names, in the protected
+  Fedimint database, holds it, and every ecash answer rereads it from there.
+  The answers to `PayoutStatus` and `AwaitPayout` for an ecash job are
+  `{job, ecash}`: `ecash` is null before the
+  spend commits, then the wallet's state of the notes: `issued` with the
+  token, `reclaiming`, `reclaimed`, or `already_spent` with the token. A
+  refused reclaim almost always means the token was redeemed, but the token
+  stays readable in case the refusal had another cause, such as a partly
+  redeemed token, and left notes only the token reaches. The admin socket is
+  the only place the token leaves the wallet.
+  `ListPayouts` takes no arguments and answers `{ecash_payouts, payouts}`.
+  `ecash_payouts` is `enabled` or `disabled`: whether a new ecash sweep would
+  start now, so the dashboard offers it only when it would. `payouts` holds
+  jobs of both methods, newest first, in the `PayoutStatus` shape: the 20 newest jobs (a daemon constant,
+  because every listed job opens its wallet to read its state; a read that
+  does not await refuses a wallet another task is still opening and never
+  joins a guardian-fee wallet, so one such job is left out rather than holding
+  up the list) plus every
+  older unmarked ecash job whose state is `issued` or `reclaiming`, so newer
+  payouts never push an issued token out of the list. A job is listed only
+  once it has a native operation, after the same lookup
+  `PayoutStatus` does: a start the wallet refused (no gateway, an LNURL error)
+  leaves a ledger row but never a payout. List items never carry the token:
+  an `issued` or `already_spent` item has `"token": null`, and
+  `PayoutStatus` returns the token when the operator opens the payout.
+  `ConfirmEcashPayout` records the operator's word
+  that the token was redeemed as `confirmed_at_ms` on the job's operation and
+  answers the job. It is one ledger write, set once, that reads no wallet and
+  is not a state: the payout stays `issued` until a cancel, and an issued
+  payout without the mark is the one still waiting for the operator.
+  Confirming a payout a cancel already settled changes nothing the wallet
+  reports. `CancelEcashPayout` reissues the token's notes back into the same
+  wallet under a reclaim operation id the dependency derives from the notes,
+  so a repeated cancel continues the same reclaim; it waits for the outcome
+  and answers `reclaimed` once the reissued notes are spendable in the
+  balance, or `already_spent` when the operator's redemption won. Until then
+  the payout reads `reclaiming`. It is accepted after `ConfirmEcashPayout` too, because the operator's
+  word that a token arrived can be wrong and the reclaim itself finds out
+  whether the notes were spent. A cancel is serialized with starts by the
+  wallet-scope fence.
 - `Onboarding` returns `service_pubkey`, the commitment-signing public key,
   `fman_name`, the deterministic two-word presentation name derived from the
   public MG identity
@@ -343,8 +448,8 @@ the fleet.
   Holder-authorization status (the Nostr boundary is always constructed from
   the environment profile). The operator uses the configured identity when
   arranging a Holder authorization. It also returns `fman_version`: the
-  running package version, the latest version from the authenticated
-  setup-payment publication (or null before one is admitted), and whether
+  running package version, the latest version from the effective feature policy
+  (kind 37710 when admitted, otherwise the legacy kind 37707 projection) (or null before one is admitted), and whether
   SemVer ordering requires an update. Consumers decide how to present that
   information; the daemon does not stop its guardian children.
 - `RefreshHolderAuthorizations` is available during the onboarding
@@ -363,7 +468,7 @@ the fleet.
   returns `{available, messages, unread}` from the database without a relay
   read. `SendSupportMessage` publishes before it answers `{message}` and
   returns an operation error when no relay accepts the message or the
-  admitted setup-payment policy names no Fedi support key. Each message
+  effective feature policy and environment supply no Fedi support key. Each message
   carries `unread`, true for a Fedi message not yet marked read.
   `MarkSupportRead` takes the rumor ids of the messages the operator saw as
   `ids`, marks those Fedi messages read, and returns `{unread}`.

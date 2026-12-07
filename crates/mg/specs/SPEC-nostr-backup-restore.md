@@ -181,7 +181,7 @@ that records the transfer fence; the confirmed record keeps that fence
 publication only; it does **not** establish freshness against later hostile
 replay. Recovery assumes the configured relay returns the latest published
 state and operators never restart stale local snapshots. Transfers start, when the
-setup-payment policy enables them
+effective feature policy enables them
 ([SPEC-guardian-transfer](./SPEC-guardian-transfer.md#enabling-transfer)),
 under this premise; stale rollback can resurrect a retired source.
 
@@ -269,7 +269,12 @@ it is read back.
   succeed. Documents from older builds carry a `seat_no`, which readers
   ignore.
 
-**There is no fleet-wide event.** Operator settings and offered plans are the
+**Nothing is fleet-wide.** SeatGrant state needs no backup: every grant names
+the install that issued it, and a restore is a new install that refuses them
+all ([SPEC-seat-grant](./SPEC-seat-grant.md)). A seat redeemed from a grant
+carries the grant's nonce and label in its document, for display only; older
+readers drop the field and lose nothing that refuses a grant, so the document
+keeps its ordinary version. Operator settings and offered plans are the
 operator's to re-enter, and the offer generation must *not* survive a restore:
 a fresh install's generation refuses every quote issued before the loss, which
 is the wanted outcome — those quotes were priced against an advertisement the
@@ -472,7 +477,9 @@ Manifold Guardian this host is:
 Nothing mints a mnemonic implicitly. The identity row records the operator's
 choice, so a restore that finds one refuses, and its primary key makes that
 choice happen once. Restore then advances durable onboarding to Holder
-authorization. The operator must reacquire authorization and configure the
+authorization. The operator reacquires authorization or skips it to run
+without a badge, as on a new MG
+([SPEC-admin-socket](./SPEC-admin-socket.md)), and configures the
 initial price and capacity; restored guardian children remain stopped until
 those stages complete. The offer itself is operator policy and is not restored
 from guardian backup documents.

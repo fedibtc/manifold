@@ -46,6 +46,7 @@ fn seat_facts_no(seat: u8, seat_no: u32) -> SeatFacts {
         plan: Plan::InfiniteBestEffort { price_msats: 0 },
         federation_size: FederationSize(7),
         created_at_ms: 1_700_000_000_000,
+        seat_grant: None,
     }
 }
 
@@ -1056,4 +1057,36 @@ fn padding_boundaries_produce_whole_uniform_events() {
     for slice in exact.iter().chain(&spilled).chain(&empty) {
         assert_eq!(slice.len(), uniform);
     }
+}
+
+/// SPEC-seat-grant: a seat redeemed from a grant keeps the grant's nonce and
+/// label in its document for display only, since no grant redeems across a
+/// restore. The document keeps its ordinary version, so a reader from before
+/// grants still restores the seat, without the field.
+#[test]
+fn a_grant_seat_document_keeps_its_version_and_round_trips() {
+    let identity = test_identity();
+    let archive = big_guardian_archive();
+    let mut publication = formed_publication(&seat_facts_no(1, 0), &archive);
+    publication.document.seat_grant = Some(mg_core::facts::SeatGrantRedemption {
+        grant_nonce: fedi_decentralized_service_manifold_guardian::SeatGrantNonce::from_bytes(
+            [0x3c; 32],
+        ),
+        label: Some(
+            fedi_decentralized_service_manifold_guardian::SeatGrantLabel::new("Cedar family")
+                .unwrap(),
+        ),
+    });
+    let events = published_events(&identity, &publication);
+    let document = events.last().unwrap().content.clone();
+    assert_eq!(
+        pre_transfer_open(&identity, &document).unwrap(),
+        BACKUP_DOCUMENT_VERSION
+    );
+    let recovered = recover_from_events(&identity, &test_mnemonic(), events).unwrap();
+    assert_eq!(recovered.seats, vec![publication.document.clone()]);
+    assert_eq!(
+        recovered.archives.get(&publication.document.seat_id),
+        Some(&archive)
+    );
 }

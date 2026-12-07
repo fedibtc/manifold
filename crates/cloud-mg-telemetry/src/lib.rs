@@ -6,6 +6,7 @@ mod auth;
 mod cipher;
 mod config;
 mod data_root_lock;
+mod dial_policy;
 mod iroh_journal_source;
 mod journal_catalog;
 mod journal_collector;
@@ -27,6 +28,6 @@ mod store_binding;
 
 pub use config::Args;
 pub use logging::init as init_logging;
-#[cfg(feature = "test-support")]
-pub use server::registration_router_for_test;
 pub use server::serve;
+#[cfg(feature = "test-support")]
+pub use server::{registration_router_for_test, unbadged_registration_router_for_test};

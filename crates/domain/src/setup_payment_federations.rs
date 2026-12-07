@@ -38,8 +38,8 @@ pub const DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM: u64 = 1_500;
 pub const SETUP_PAYMENT_MAX_MIN_FEE_PPM: u64 = 210_000;
 
 /// Available memory, in MiB, an MG needs per seat when a publication does not
-/// say: about 1.2 GiB.
-pub const DEFAULT_SEAT_MEMORY_BUDGET_MIB: u32 = 1_229;
+/// say: 1 GiB. Releases before 0.1.20 default to 1,229 MiB (about 1.2 GiB).
+pub const DEFAULT_SEAT_MEMORY_BUDGET_MIB: u32 = 1_024;
 
 /// Smallest and largest per-seat memory budget a publication may set, in MiB.
 /// The bounds refuse a publisher mistake that would let MGs admit seats with
@@ -67,6 +67,13 @@ pub const DEFAULT_SEAT_MONTHLY_DATA_GB: u32 = 65;
 /// the figure gets [`DEFAULT_SEAT_MONTHLY_DATA_GB`].
 pub const SETUP_PAYMENT_SEAT_MONTHLY_DATA_GB_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000;
 
+/// Smallest and largest Aleph idle round delay a publication may set, in
+/// milliseconds. A federation formed by MGs orders 3600 rounds per session
+/// and a seat's fedimintd exits when a session lasts over an hour, so an
+/// idle session, at one round per delay, must stay under one second per
+/// round with room for the network.
+pub const SETUP_PAYMENT_ALEPH_IDLE_ROUND_DELAY_MS_RANGE: std::ops::RangeInclusive<u64> = 1..=900;
+
 const DEFAULT_SEAT_MONTHLY_DATA: NonZeroU32 =
     NonZeroU32::new(DEFAULT_SEAT_MONTHLY_DATA_GB).expect("the default is nonzero");
 
@@ -86,11 +93,62 @@ pub const SETUP_PAYMENT_SEAT_DISK_GB_RANGE: std::ops::RangeInclusive<u32> = 1..=
 const DEFAULT_SEAT_DISK: NonZeroU32 =
     NonZeroU32::new(DEFAULT_SEAT_DISK_GB).expect("the default is nonzero");
 
+/// Data filesystem size, in GB (10^9 bytes), an MG on btrfs needs per seat
+/// when a publication does not say. btrfs writes far more per synced write
+/// than ext4 or ZFS, so the same drive wears out several times sooner under
+/// the same seats; twice [`DEFAULT_SEAT_DISK_GB`] halves the seats it carries.
+/// The bounds are [`SETUP_PAYMENT_SEAT_DISK_GB_RANGE`].
+pub const DEFAULT_SEAT_DISK_GB_BTRFS: u32 = 160;
+
+const DEFAULT_SEAT_DISK_BTRFS: NonZeroU32 =
+    NonZeroU32::new(DEFAULT_SEAT_DISK_GB_BTRFS).expect("the default is nonzero");
+
 /// Seats one MG may host when a publication does not say.
 pub const DEFAULT_MAX_SEATS_PER_MG: u32 = 12;
 
 /// Largest per-MG seat limit a publication may set.
 pub const SETUP_PAYMENT_MAX_SEATS_PER_MG: u32 = 256;
+
+/// Seats an MG unlocks each whole week when a publication does not say, so a
+/// host takes on seats, and their memory as federation history grows, over
+/// weeks rather than all at once.
+pub const DEFAULT_SEAT_UNLOCK_PER_WEEK: u32 = 3;
+
+/// Seats an MG may add, to those it ran when its unlock clock started,
+/// before its first unlocked week when a publication does not say.
+pub const DEFAULT_SEAT_UNLOCK_START_SEATS: u32 = 3;
+
+/// The seats an MG has unlocked: the seats it ran when its unlock clock
+/// started, plus [`Self::start_seats`], plus [`Self::per_week`] for each
+/// whole week since. Both figures are at most
+/// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`], so a start of that many unlocks every
+/// seat a publication can allow at once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeatUnlock {
+    pub start_seats: u32,
+    pub per_week: u32,
+}
+
+impl Default for SeatUnlock {
+    fn default() -> Self {
+        Self {
+            start_seats: DEFAULT_SEAT_UNLOCK_START_SEATS,
+            per_week: DEFAULT_SEAT_UNLOCK_PER_WEEK,
+        }
+    }
+}
+
+impl SeatUnlock {
+    /// The seats unlocked `whole_weeks` after a clock that started with
+    /// `base_seats` running.
+    #[must_use]
+    pub fn max_seats(self, base_seats: u32, whole_weeks: u64) -> u32 {
+        let unlocked = u64::from(self.per_week).saturating_mul(whole_weeks);
+        u32::try_from(unlocked)
+            .unwrap_or(u32::MAX)
+            .saturating_add(base_seats.saturating_add(self.start_seats))
+    }
+}
 
 /// Smallest and largest maximum pressure a publication may set, in percent
 /// of wall time. Zero would close every MG; pressure is a share of time, so no
@@ -291,9 +349,9 @@ pub struct SetupPaymentFederationsContent {
     /// Wire-format version.
     pub version: ProtocolV1,
 
-    /// Latest Manifold Guardian release published by the authority.
-    #[serde(rename = "fman_version")]
-    pub mg_version: MgVersion,
+    /// Frozen version-1 compatibility projection for readers without feature configuration.
+    #[serde(flatten)]
+    pub legacy_features: FeaturePolicy,
 
     /// Public Fedimint invites forming the unordered common set.
     pub federations: Vec<InviteCode>,
@@ -304,12 +362,36 @@ pub struct SetupPaymentFederationsContent {
     /// appear on Nostr.
     pub telemetry_registration_url: Url,
 
+    /// Fedi-operated endpoint where MGs without a Holder authorization
+    /// register instead, with a collector apart from the badged one.
+    /// Optional on the wire: absent means those MGs do not register.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unbadged_telemetry_registration_url: Option<Url>,
+
     /// Smallest guardian fee rate, in parts per million, that a guardian will
     /// accept in a fee proposal. Optional on the wire: an event omitting it
     /// carries [`DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM`], so older publications
     /// stay admissible.
     #[serde(default = "default_min_fee_ppm")]
     pub min_fee_ppm: u64,
+}
+
+/// A complete feature snapshot. It has no authority over payment policy.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct FeatureConfigContent {
+    /// Version of the independent feature event schema.
+    pub version: ProtocolV1,
+    /// Complete replacement, not a patch to previous snapshots.
+    #[serde(flatten)]
+    pub features: FeaturePolicy,
+}
+
+/// Release, resource limits and feature switches shared with legacy readers.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct FeaturePolicy {
+    /// Latest Manifold Guardian release published by the authority.
+    #[serde(rename = "fman_version")]
+    pub mg_version: MgVersion,
 
     /// Uptime scores below which an MG stops accepting new seats. Optional on
     /// the wire: absent, [`MinUptimePercent::default`] applies.
@@ -328,7 +410,7 @@ pub struct SetupPaymentFederationsContent {
     pub support_nostr_pubkey: Option<nostr::PublicKey>,
 
     /// Available memory, in MiB, an MG before 0.1.16 needs per seat. This
-    /// release ignores it and reads [`Self::seat_memory_budget_mib_v2`], so
+    /// release ignores it and reads [`Self::seat_memory_budget_mib_v3`], so
     /// Fedi can give older MGs a different budget. Admission still checks
     /// its range, which older consumers enforce. Omitted when unset so that
     /// consumers that refuse unknown fields keep admitting publications that
@@ -340,7 +422,7 @@ pub struct SetupPaymentFederationsContent {
     /// whose operator set a monthly data budget sells at most the budget
     /// divided by this. Optional on the wire: absent means
     /// [`DEFAULT_SEAT_MONTHLY_DATA_GB`]. Omitted when unset, like
-    /// [`Self::seat_memory_budget_mib_v2`].
+    /// [`Self::seat_memory_budget_mib_v3`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat_monthly_data_gb: Option<u32>,
 
@@ -351,22 +433,54 @@ pub struct SetupPaymentFederationsContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat_disk_gb: Option<u32>,
 
+    /// [`Self::seat_disk_gb`] for an MG whose data filesystem is btrfs.
+    /// Optional on the wire: absent means [`DEFAULT_SEAT_DISK_GB_BTRFS`],
+    /// whatever [`Self::seat_disk_gb`] says. Omitted when unset, like
+    /// [`Self::seat_disk_gb`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_disk_gb_btrfs: Option<u32>,
+
     /// Seats one MG before 0.1.16 may host. This release ignores it and
     /// reads [`Self::max_seats_per_mg_v2`]. Admission still checks its bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_seats_per_mg: Option<u32>,
 
-    /// Available memory, in MiB, an MG needs per seat. Optional on the
-    /// wire: absent means [`DEFAULT_SEAT_MEMORY_BUDGET_MIB`], whatever
-    /// [`Self::seat_memory_budget_mib`] says.
+    /// Available memory, in MiB, an MG from 0.1.16 to 0.1.19 needs per seat.
+    /// This release ignores it and reads [`Self::seat_memory_budget_mib_v3`],
+    /// so Fedi can give older MGs a different budget. Admission still checks
+    /// its range, which older consumers enforce. Omitted when unset, like
+    /// [`Self::seat_memory_budget_mib`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat_memory_budget_mib_v2: Option<u32>,
+
+    /// Available memory, in MiB, an MG needs per seat. Optional on the
+    /// wire: absent means [`DEFAULT_SEAT_MEMORY_BUDGET_MIB`], whatever
+    /// [`Self::seat_memory_budget_mib`] and
+    /// [`Self::seat_memory_budget_mib_v2`] say. Omitted when unset, like
+    /// [`Self::seat_memory_budget_mib`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_memory_budget_mib_v3: Option<u32>,
 
     /// Seats one MG may host, below its operator's own limit. Optional on the
     /// wire: absent means [`DEFAULT_MAX_SEATS_PER_MG`], whatever
     /// [`Self::max_seats_per_mg`] says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_seats_per_mg_v2: Option<u32>,
+
+    /// Seats an MG may add, to those it ran when its unlock clock started,
+    /// before its first unlocked week, from 0 to
+    /// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`] ([`SeatUnlock`]). Optional on
+    /// the wire: absent means [`DEFAULT_SEAT_UNLOCK_START_SEATS`]. The maximum
+    /// unlocks every seat at once, which turns the ramp off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_unlock_start_seats: Option<u32>,
+
+    /// Seats an MG unlocks each whole week, from 0 to
+    /// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`]. Optional on the wire: absent means
+    /// [`DEFAULT_SEAT_UNLOCK_PER_WEEK`]; 0 holds every MG at what it has
+    /// unlocked from its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_unlock_per_week: Option<u32>,
 
     /// CPU capacity, in iterations per second of version 1 of the MG CPU
     /// benchmark, an MG needs per seat. A later benchmark version needs its
@@ -401,6 +515,46 @@ pub struct SetupPaymentFederationsContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardian_link: Option<bool>,
 
+    /// The delay, in milliseconds, between the consensus units of an MG
+    /// seat's fedimintd while it has nothing to order: slow idle rounds
+    /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
+    /// Optional on the wire: absent means off, every unit at the normal
+    /// pace. A change reaches every running seat without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aleph_idle_round_delay_ms: Option<u64>,
+
+    /// Kill switch: seats' fedimintd give new iroh API and client connections
+    /// 0.12's QUIC timeouts, 60s idle and 30s keep-alive, instead of 0.13's 5s
+    /// and 1s; the guardian p2p endpoint always has 0.12's
+    /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
+    /// Optional on the wire: absent means off. A change reaches every running
+    /// seat without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iroh_legacy_timeouts: Option<bool>,
+
+    /// Kill switch: seats' fedimintd vote the walletv2 block count as 0.12
+    /// does, one block further behind the chain tip than 0.13
+    /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
+    /// Optional on the wire: absent means off. A change reaches every running
+    /// seat without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walletv2_legacy_vote_delay: Option<bool>,
+
+    /// Kill switch: seats' fedimintd read one p2p message from a peer at a
+    /// time on consensus connections, as before concurrent reads
+    /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
+    /// Optional on the wire: absent means off. A change reaches every running
+    /// seat without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_sequential_frame_reads: Option<bool>,
+
+    /// Whether MGs refuse to start new ecash payouts, so Fedi can switch the
+    /// payout method off without a release. Optional on the wire: absent or
+    /// `false` means ecash payouts are on. Lightning payouts, and the status
+    /// and reclaim of ecash payouts already issued, work either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ecash_payouts_disabled: Option<bool>,
+
     /// Oldest Manifold Guardian release that may advertise new seats.
     /// Optional on the wire: absent means no minimum. An MG below it keeps
     /// running its seats but stops selling new ones until it is updated.
@@ -419,24 +573,38 @@ pub struct SetupPaymentFederationsContent {
 /// Semantically admitted common payment-federation set.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdmittedSetupPaymentFederations {
-    /// Latest Manifold Guardian release published with this set.
-    mg_version: MgVersion,
-
     /// Unique invites keyed by their canonical derived federation IDs.
     federations: BTreeMap<FederationId, InviteCode>,
     telemetry_registration_url: Url,
+    unbadged_telemetry_registration_url: Option<Url>,
     min_fee_ppm: u64,
+    features: AdmittedFeaturePolicy,
+}
+
+/// Semantically checked feature snapshot. Contains no payment fields.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdmittedFeaturePolicy {
+    /// Latest Manifold Guardian release published with this set.
+    mg_version: MgVersion,
+
     min_uptime_percent: MinUptimePercent,
     max_guardian_offline_secs: u64,
     support_nostr_pubkey: Option<nostr::PublicKey>,
     seat_memory_budget_mib: u32,
     seat_monthly_data_gb: NonZeroU32,
     seat_disk_gb: NonZeroU32,
+    seat_disk_gb_btrfs: NonZeroU32,
     max_seats_per_mg: u32,
+    seat_unlock: SeatUnlock,
     seat_cpu_iterations_per_sec: Option<NonZeroU32>,
     max_pressure_percent: MaxPressurePercent,
     guardian_transfer_v2: Option<bool>,
     guardian_link: Option<bool>,
+    aleph_idle_round_delay_ms: Option<u64>,
+    iroh_legacy_timeouts: bool,
+    walletv2_legacy_vote_delay: bool,
+    p2p_sequential_frame_reads: bool,
+    ecash_payouts_disabled: bool,
     min_mg_version: Option<MgVersion>,
     recommended_min_mg_version: Option<MgVersion>,
 }
@@ -466,101 +634,12 @@ impl AdmittedSetupPaymentFederations {
         if content.min_fee_ppm > SETUP_PAYMENT_MAX_MIN_FEE_PPM {
             return Err(SetupPaymentFederationsContentError::MinFeePpmTooHigh);
         }
-        if [
-            content.seat_memory_budget_mib,
-            content.seat_memory_budget_mib_v2,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|mib| !SETUP_PAYMENT_SEAT_MEMORY_BUDGET_MIB_RANGE.contains(&mib))
+        for url in std::iter::once(&content.telemetry_registration_url)
+            .chain(&content.unbadged_telemetry_registration_url)
         {
-            return Err(SetupPaymentFederationsContentError::SeatMemoryBudgetOutOfRange);
-        }
-        let seat_cpu_iterations_per_sec = content
-            .seat_cpu_iterations_per_sec
-            .map(|iterations| {
-                SETUP_PAYMENT_SEAT_CPU_ITERATIONS_PER_SEC_RANGE
-                    .contains(&iterations)
-                    .then(|| NonZeroU32::new(iterations))
-                    .flatten()
-                    .ok_or(SetupPaymentFederationsContentError::SeatCpuBudgetOutOfRange)
-            })
-            .transpose()?;
-
-        // The range starts at 1, so an admitted figure is never zero.
-        let seat_monthly_data_gb = match content.seat_monthly_data_gb {
-            None => DEFAULT_SEAT_MONTHLY_DATA,
-            Some(gb) if SETUP_PAYMENT_SEAT_MONTHLY_DATA_GB_RANGE.contains(&gb) => {
-                NonZeroU32::new(gb).expect("the range starts at 1")
-            }
-            Some(_) => return Err(SetupPaymentFederationsContentError::SeatMonthlyDataOutOfRange),
-        };
-        let seat_disk_gb = match content.seat_disk_gb {
-            None => DEFAULT_SEAT_DISK,
-            Some(gb) if SETUP_PAYMENT_SEAT_DISK_GB_RANGE.contains(&gb) => {
-                NonZeroU32::new(gb).expect("the range starts at 1")
-            }
-            Some(_) => return Err(SetupPaymentFederationsContentError::SeatDiskOutOfRange),
-        };
-        if [content.max_seats_per_mg, content.max_seats_per_mg_v2]
-            .into_iter()
-            .flatten()
-            .any(|seats| seats > SETUP_PAYMENT_MAX_SEATS_PER_MG)
-        {
-            return Err(SetupPaymentFederationsContentError::MaxSeatsPerMgTooHigh);
-        }
-        let max_pressure_percent = content.max_pressure_percent.unwrap_or_default();
-        if !max_pressure_percent.cpu.admissible()
-            || !max_pressure_percent.io.admissible()
-            || !max_pressure_percent.memory.admissible()
-        {
-            return Err(SetupPaymentFederationsContentError::InvalidMaxPressure);
-        }
-        let max_guardian_offline_secs = content
-            .max_guardian_offline_secs
-            .unwrap_or(DEFAULT_MAX_GUARDIAN_OFFLINE_SECS);
-        if max_guardian_offline_secs == 0 {
-            return Err(SetupPaymentFederationsContentError::ZeroOfflineDuration);
-        }
-        let min_uptime_percent = content.min_uptime_percent.unwrap_or_default();
-        if [
-            min_uptime_percent.day,
-            min_uptime_percent.week,
-            min_uptime_percent.month,
-        ]
-        .into_iter()
-        .any(|percent| percent > 100)
-        {
-            return Err(SetupPaymentFederationsContentError::MinUptimeTooHigh);
+            check_telemetry_registration_url(url)?;
         }
 
-        let registration_url = url::Url::parse(&content.telemetry_registration_url.0)
-            .map_err(|_| SetupPaymentFederationsContentError::InvalidTelemetryRegistrationUrl)?;
-        if registration_url.scheme() != "https"
-            || !registration_url.has_host()
-            || !registration_url.username().is_empty()
-            || registration_url.password().is_some()
-            || registration_url.query().is_some()
-            || registration_url.fragment().is_some()
-        {
-            return Err(SetupPaymentFederationsContentError::InvalidTelemetryRegistrationUrl);
-        }
-
-        let mg_version = content.mg_version;
-        if content
-            .min_mg_version
-            .as_ref()
-            .is_some_and(|minimum| mg_version.is_older_than(minimum))
-        {
-            return Err(SetupPaymentFederationsContentError::MinMgVersionAboveLatest);
-        }
-        if content
-            .recommended_min_mg_version
-            .as_ref()
-            .is_some_and(|recommended| mg_version.is_older_than(recommended))
-        {
-            return Err(SetupPaymentFederationsContentError::RecommendedMinMgVersionAboveLatest);
-        }
         let mut federations = BTreeMap::new();
         for invite_code in content.federations {
             if invite_code.0.is_empty() {
@@ -582,34 +661,17 @@ impl AdmittedSetupPaymentFederations {
         }
 
         Ok(Self {
-            mg_version,
             federations,
             telemetry_registration_url: content.telemetry_registration_url,
+            unbadged_telemetry_registration_url: content.unbadged_telemetry_registration_url,
             min_fee_ppm: content.min_fee_ppm,
-            min_uptime_percent,
-            max_guardian_offline_secs,
-            support_nostr_pubkey: content.support_nostr_pubkey,
-            seat_memory_budget_mib: content
-                .seat_memory_budget_mib_v2
-                .unwrap_or(DEFAULT_SEAT_MEMORY_BUDGET_MIB),
-            seat_monthly_data_gb,
-            seat_disk_gb,
-            max_seats_per_mg: content
-                .max_seats_per_mg_v2
-                .unwrap_or(DEFAULT_MAX_SEATS_PER_MG),
-            seat_cpu_iterations_per_sec,
-            max_pressure_percent,
-            guardian_transfer_v2: content.guardian_transfer_v2,
-            guardian_link: content.guardian_link,
-            min_mg_version: content.min_mg_version,
-            recommended_min_mg_version: content.recommended_min_mg_version,
+            features: content.legacy_features.admit()?,
         })
     }
 
-    /// Return the latest Manifold Guardian release published with this set.
-    #[must_use]
-    pub fn mg_version(&self) -> &MgVersion {
-        &self.mg_version
+    /// Read the non-payment projection of this legacy event.
+    pub fn features(&self) -> &AdmittedFeaturePolicy {
+        &self.features
     }
 
     /// Return the number of unique admitted federations.
@@ -641,6 +703,13 @@ impl AdmittedSetupPaymentFederations {
         &self.telemetry_registration_url
     }
 
+    /// Return the Fedi endpoint where MGs without a Holder authorization
+    /// register, if the policy names one.
+    #[must_use]
+    pub fn unbadged_telemetry_registration_url(&self) -> Option<&Url> {
+        self.unbadged_telemetry_registration_url.as_ref()
+    }
+
     /// Return the smallest guardian fee rate a proposal may carry, in ppm.
     ///
     /// Never zero unless Fedi published zero: an event that omits the field
@@ -648,6 +717,183 @@ impl AdmittedSetupPaymentFederations {
     #[must_use]
     pub fn min_fee_ppm(&self) -> u64 {
         self.min_fee_ppm
+    }
+}
+
+/// Require a credential-free HTTPS URL with a host and no query or fragment.
+fn check_telemetry_registration_url(url: &Url) -> Result<(), SetupPaymentFederationsContentError> {
+    let registration_url = url::Url::parse(&url.0)
+        .map_err(|_| SetupPaymentFederationsContentError::InvalidTelemetryRegistrationUrl)?;
+    if registration_url.scheme() != "https"
+        || !registration_url.has_host()
+        || !registration_url.username().is_empty()
+        || registration_url.password().is_some()
+        || registration_url.query().is_some()
+        || registration_url.fragment().is_some()
+    {
+        return Err(SetupPaymentFederationsContentError::InvalidTelemetryRegistrationUrl);
+    }
+    Ok(())
+}
+
+impl FeaturePolicy {
+    /// Validate feature limits and release relationships and resolve defaults.
+    pub fn admit(self) -> Result<AdmittedFeaturePolicy, SetupPaymentFederationsContentError> {
+        let content = self;
+        if [
+            content.seat_memory_budget_mib,
+            content.seat_memory_budget_mib_v2,
+            content.seat_memory_budget_mib_v3,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|mib| !SETUP_PAYMENT_SEAT_MEMORY_BUDGET_MIB_RANGE.contains(&mib))
+        {
+            return Err(SetupPaymentFederationsContentError::SeatMemoryBudgetOutOfRange);
+        }
+        let seat_cpu_iterations_per_sec = content
+            .seat_cpu_iterations_per_sec
+            .map(|iterations| {
+                SETUP_PAYMENT_SEAT_CPU_ITERATIONS_PER_SEC_RANGE
+                    .contains(&iterations)
+                    .then(|| NonZeroU32::new(iterations))
+                    .flatten()
+                    .ok_or(SetupPaymentFederationsContentError::SeatCpuBudgetOutOfRange)
+            })
+            .transpose()?;
+
+        // The range starts at 1, so an admitted figure is never zero.
+        let seat_monthly_data_gb = match content.seat_monthly_data_gb {
+            None => DEFAULT_SEAT_MONTHLY_DATA,
+            Some(gb) if SETUP_PAYMENT_SEAT_MONTHLY_DATA_GB_RANGE.contains(&gb) => {
+                NonZeroU32::new(gb).expect("the range starts at 1")
+            }
+            Some(_) => return Err(SetupPaymentFederationsContentError::SeatMonthlyDataOutOfRange),
+        };
+        let seat_disk = |figure: Option<u32>, default| match figure {
+            None => Ok(default),
+            Some(gb) if SETUP_PAYMENT_SEAT_DISK_GB_RANGE.contains(&gb) => {
+                Ok(NonZeroU32::new(gb).expect("the range starts at 1"))
+            }
+            Some(_) => Err(SetupPaymentFederationsContentError::SeatDiskOutOfRange),
+        };
+        let seat_disk_gb = seat_disk(content.seat_disk_gb, DEFAULT_SEAT_DISK)?;
+        let seat_disk_gb_btrfs = seat_disk(content.seat_disk_gb_btrfs, DEFAULT_SEAT_DISK_BTRFS)?;
+        if [content.max_seats_per_mg, content.max_seats_per_mg_v2]
+            .into_iter()
+            .flatten()
+            .any(|seats| seats > SETUP_PAYMENT_MAX_SEATS_PER_MG)
+        {
+            return Err(SetupPaymentFederationsContentError::MaxSeatsPerMgTooHigh);
+        }
+        if [
+            content.seat_unlock_start_seats,
+            content.seat_unlock_per_week,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|seats| seats > SETUP_PAYMENT_MAX_SEATS_PER_MG)
+        {
+            return Err(SetupPaymentFederationsContentError::SeatUnlockTooHigh);
+        }
+        let seat_unlock = SeatUnlock {
+            start_seats: content
+                .seat_unlock_start_seats
+                .unwrap_or(DEFAULT_SEAT_UNLOCK_START_SEATS),
+            per_week: content
+                .seat_unlock_per_week
+                .unwrap_or(DEFAULT_SEAT_UNLOCK_PER_WEEK),
+        };
+        let max_pressure_percent = content.max_pressure_percent.unwrap_or_default();
+        if !max_pressure_percent.cpu.admissible()
+            || !max_pressure_percent.io.admissible()
+            || !max_pressure_percent.memory.admissible()
+        {
+            return Err(SetupPaymentFederationsContentError::InvalidMaxPressure);
+        }
+        if content
+            .aleph_idle_round_delay_ms
+            .is_some_and(|delay| !SETUP_PAYMENT_ALEPH_IDLE_ROUND_DELAY_MS_RANGE.contains(&delay))
+        {
+            return Err(SetupPaymentFederationsContentError::AlephIdleRoundDelayOutOfRange);
+        }
+        let aleph_idle_round_delay_ms = content.aleph_idle_round_delay_ms;
+        let max_guardian_offline_secs = content
+            .max_guardian_offline_secs
+            .unwrap_or(DEFAULT_MAX_GUARDIAN_OFFLINE_SECS);
+        if max_guardian_offline_secs == 0 {
+            return Err(SetupPaymentFederationsContentError::ZeroOfflineDuration);
+        }
+        let min_uptime_percent = content.min_uptime_percent.unwrap_or_default();
+        if [
+            min_uptime_percent.day,
+            min_uptime_percent.week,
+            min_uptime_percent.month,
+        ]
+        .into_iter()
+        .any(|percent| percent > 100)
+        {
+            return Err(SetupPaymentFederationsContentError::MinUptimeTooHigh);
+        }
+
+        let mg_version = content.mg_version;
+        if content
+            .min_mg_version
+            .as_ref()
+            .is_some_and(|minimum| mg_version.is_older_than(minimum))
+        {
+            return Err(SetupPaymentFederationsContentError::MinMgVersionAboveLatest);
+        }
+        if content
+            .recommended_min_mg_version
+            .as_ref()
+            .is_some_and(|recommended| mg_version.is_older_than(recommended))
+        {
+            return Err(SetupPaymentFederationsContentError::RecommendedMinMgVersionAboveLatest);
+        }
+        Ok(AdmittedFeaturePolicy {
+            mg_version,
+            min_uptime_percent,
+            max_guardian_offline_secs,
+            support_nostr_pubkey: content.support_nostr_pubkey,
+            seat_memory_budget_mib: content
+                .seat_memory_budget_mib_v3
+                .unwrap_or(DEFAULT_SEAT_MEMORY_BUDGET_MIB),
+            seat_monthly_data_gb,
+            seat_disk_gb,
+            seat_disk_gb_btrfs,
+            max_seats_per_mg: content
+                .max_seats_per_mg_v2
+                .unwrap_or(DEFAULT_MAX_SEATS_PER_MG),
+            seat_unlock,
+            seat_cpu_iterations_per_sec,
+            max_pressure_percent,
+            guardian_transfer_v2: content.guardian_transfer_v2,
+            guardian_link: content.guardian_link,
+            aleph_idle_round_delay_ms,
+            iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(false),
+            walletv2_legacy_vote_delay: content.walletv2_legacy_vote_delay.unwrap_or(false),
+            p2p_sequential_frame_reads: content.p2p_sequential_frame_reads.unwrap_or(false),
+            ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
+            min_mg_version: content.min_mg_version,
+            recommended_min_mg_version: content.recommended_min_mg_version,
+        })
+    }
+}
+
+impl AdmittedFeaturePolicy {
+    /// Select one complete snapshot, using the legacy projection only before feature admission.
+    pub fn resolve(
+        snapshot: Option<Self>,
+        legacy: Option<&AdmittedSetupPaymentFederations>,
+    ) -> Option<Self> {
+        snapshot.or_else(|| legacy.map(|payment| payment.features().clone()))
+    }
+
+    /// Return the latest Manifold Guardian release published with this set.
+    #[must_use]
+    pub fn mg_version(&self) -> &MgVersion {
+        &self.mg_version
     }
 
     /// Return the uptime scores an MG needs to accept new seats. An event
@@ -694,10 +940,22 @@ impl AdmittedSetupPaymentFederations {
         self.seat_disk_gb
     }
 
+    /// Return the data filesystem size one seat needs on btrfs, in GB.
+    #[must_use]
+    pub fn seat_disk_gb_btrfs(&self) -> NonZeroU32 {
+        self.seat_disk_gb_btrfs
+    }
+
     /// Return how many seats one MG may host.
     #[must_use]
     pub fn max_seats_per_mg(&self) -> u32 {
         self.max_seats_per_mg
+    }
+
+    /// Return how fast an MG unlocks seats.
+    #[must_use]
+    pub fn seat_unlock(&self) -> SeatUnlock {
+        self.seat_unlock
     }
 
     /// Return the maximum CPU, IO and memory pressure averages for new seats; an
@@ -723,6 +981,42 @@ impl AdmittedSetupPaymentFederations {
         self.guardian_link
     }
 
+    /// Return the delay, in milliseconds, between a seat's consensus units
+    /// while it has nothing to order; `None`, the normal pace, when the
+    /// event omits it.
+    #[must_use]
+    pub fn aleph_idle_round_delay_ms(&self) -> Option<u64> {
+        self.aleph_idle_round_delay_ms
+    }
+
+    /// Return whether seats start with 0.12's iroh timeouts; off when the
+    /// event omits the flag.
+    #[must_use]
+    pub fn iroh_legacy_timeouts(&self) -> bool {
+        self.iroh_legacy_timeouts
+    }
+
+    /// Return whether seats vote the walletv2 block count as 0.12 does; off
+    /// when the event omits the flag.
+    #[must_use]
+    pub fn walletv2_legacy_vote_delay(&self) -> bool {
+        self.walletv2_legacy_vote_delay
+    }
+
+    /// Return whether seats read one p2p message from a peer at a time on
+    /// consensus connections; off when the event omits the flag.
+    #[must_use]
+    pub fn p2p_sequential_frame_reads(&self) -> bool {
+        self.p2p_sequential_frame_reads
+    }
+
+    /// Whether MGs refuse to start new ecash payouts; `false` when the event
+    /// omits the switch.
+    #[must_use]
+    pub fn ecash_payouts_disabled(&self) -> bool {
+        self.ecash_payouts_disabled
+    }
+
     /// Return the oldest MG release that may advertise new seats, or `None`
     /// when the event sets no minimum.
     #[must_use]
@@ -740,7 +1034,7 @@ impl AdmittedSetupPaymentFederations {
 
 /// Failure while parsing or semantically admitting publication content.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SetupPaymentFederationsContentError {
+pub enum PolicyContentError {
     /// Event content exceeds the pre-parse byte limit.
     ContentTooLarge,
 
@@ -782,8 +1076,14 @@ pub enum SetupPaymentFederationsContentError {
     /// The published per-seat disk figure is outside the admitted range.
     SeatDiskOutOfRange,
 
+    /// The published Aleph idle round delay is outside the admitted range.
+    AlephIdleRoundDelayOutOfRange,
+
     /// The published per-MG seat limit is above the admitted maximum.
     MaxSeatsPerMgTooHigh,
+
+    /// A published seat unlock figure is above the per-MG seat maximum.
+    SeatUnlockTooHigh,
 
     /// A published maximum pressure is outside the admitted range.
     InvalidMaxPressure,
@@ -802,7 +1102,10 @@ pub enum SetupPaymentFederationsContentError {
     ZeroOfflineDuration,
 }
 
-impl core::fmt::Display for SetupPaymentFederationsContentError {
+/// Backward-compatible name for payment-content callers.
+pub use PolicyContentError as SetupPaymentFederationsContentError;
+
+impl core::fmt::Display for PolicyContentError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let message = match self {
             Self::ContentTooLarge => "setup-payment federation content is too large",
@@ -832,8 +1135,14 @@ impl core::fmt::Display for SetupPaymentFederationsContentError {
             Self::SeatDiskOutOfRange => {
                 "setup-payment federation set sets a per-seat disk figure outside the admitted range"
             }
+            Self::AlephIdleRoundDelayOutOfRange => {
+                "setup-payment federation set sets an Aleph idle round delay outside the admitted range"
+            }
             Self::MaxSeatsPerMgTooHigh => {
                 "setup-payment federation set sets a per-MG seat limit above the admitted maximum"
+            }
+            Self::SeatUnlockTooHigh => {
+                "setup-payment federation set sets a seat unlock figure above the per-MG seat maximum"
             }
             Self::InvalidMaxPressure => {
                 "setup-payment federation set sets a maximum pressure outside 1-100%"
@@ -853,4 +1162,4 @@ impl core::fmt::Display for SetupPaymentFederationsContentError {
     }
 }
 
-impl std::error::Error for SetupPaymentFederationsContentError {}
+impl std::error::Error for PolicyContentError {}

@@ -1,5 +1,5 @@
 use super::*;
-use crate::transfer_state::OutgoingTransfer;
+use crate::transfer_state::{OutgoingTransfer, TransferStatus};
 use fedi_decentralized_service_manifold_guardian::{
     Locator, SeatTransferGrant, SignedRequest, Timestamp, TransferSeatRequest, TransferSeatResponse,
 };
@@ -151,7 +151,7 @@ fn pull_as(
 /// outage delays the publication, never the removal.
 #[tokio::test]
 async fn removal_deletes_material_at_once_and_publishes_the_tombstone_afterwards() {
-    let s = running_source(32_201).await;
+    let s = running_source().await;
     s.hand_over().await;
     s.sink.fails.store(true, Ordering::SeqCst);
     let mut attempts = s.sink.attempted.subscribe();
@@ -192,7 +192,7 @@ async fn removal_deletes_material_at_once_and_publishes_the_tombstone_afterwards
 #[tokio::test]
 async fn restored_retirement_fences_survive_restart_and_keep_the_formed_row() {
     use crate::transfer_state::TransferPhase;
-    let s = source(32_161, Arc::new(FakeSeatProcessSpawner::default())).await;
+    let s = source(Arc::new(FakeSeatProcessSpawner::default())).await;
     s.fleet.shutdown().await;
     assert!(
         s.fleet
@@ -248,29 +248,37 @@ async fn restored_retirement_fences_survive_restart_and_keep_the_formed_row() {
     again.shutdown().await;
 }
 
-async fn source(port: u16, spawner: Arc<FakeSeatProcessSpawner>) -> Source {
-    source_with(port, Duration::from_millis(10), |_| spawner).await
+async fn source(spawner: Arc<FakeSeatProcessSpawner>) -> Source {
+    source_with(Duration::from_millis(10), false, |_| spawner).await
 }
 
-async fn running_source(port: u16) -> Source {
-    running_source_with_backoff(port, Duration::from_millis(10)).await
+async fn running_source() -> Source {
+    running_source_with_backoff(Duration::from_millis(10)).await
 }
 
 /// A source whose every child is the formed guardian serving consensus.
-async fn running_source_with_backoff(port: u16, backoff: Duration) -> Source {
-    source_with(port, backoff, |invite| {
+async fn running_source_with_backoff(backoff: Duration) -> Source {
+    source_with(backoff, false, |invite| {
+        Arc::new(FakeSeatProcessSpawner::configured(invite))
+    })
+    .await
+}
+
+/// A running source whose seat was created from one of its SeatGrants.
+async fn running_granted_source() -> Source {
+    source_with(Duration::from_millis(10), true, |invite| {
         Arc::new(FakeSeatProcessSpawner::configured(invite))
     })
     .await
 }
 
 async fn source_with(
-    port: u16,
     respawn_backoff: Duration,
+    from_seat_grant: bool,
     spawner: impl FnOnce(&str) -> Arc<FakeSeatProcessSpawner>,
 ) -> Source {
     let root = TempDir::new().unwrap();
-    let mut config = config(&root, 1, port).await;
+    let mut config = config(&root, 1, reserved_port_base(1)).await;
     let verification = Arc::new(DestinationAdmission {
         accepted: std::sync::atomic::AtomicBool::new(true),
         calls: std::sync::atomic::AtomicUsize::new(0),
@@ -284,6 +292,20 @@ async fn source_with(
     let destination =
         secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, &[62; 32]).unwrap();
     let seat_id = SeatId::from(QuoteId([150; 32]));
+    let seat_grant = if from_seat_grant {
+        Some(crate::db::NewSeatGrant {
+            installation: db.seat_grant_installation().await.unwrap(),
+            redemption: crate::facts::SeatGrantRedemption {
+                grant_nonce:
+                    fedi_decentralized_service_manifold_guardian::SeatGrantNonce::from_bytes(
+                        [153; 32],
+                    ),
+                label: None,
+            },
+        })
+    } else {
+        None
+    };
     let facts = crate::test_support::insert_test_seat(
         &db,
         NewSeat {
@@ -292,6 +314,7 @@ async fn source_with(
             plan: Plan::InfiniteBestEffort { price_msats: 0 },
             federation_size: FederationSize(1),
             payment: None,
+            seat_grant,
         },
     )
     .await;
@@ -376,10 +399,11 @@ async fn saturated_replacement_admission_leaves_other_rpcs_available() {
     use fedi_decentralized_service_manifold_guardian::{
         GetStatusRequest, ManifoldGuardianError, ManifoldGuardianService,
     };
-    let source = running_source(35_610).await;
+    let source = running_source().await;
     source.verification.stalled.store(true, Ordering::SeqCst);
     let rpc = Arc::new(crate::service::ManifoldGuardianRpc::new(
         source.fleet.clone(),
+        tokio::sync::watch::channel(None).1,
         tokio::sync::watch::channel(None).1,
     ));
     let mut requests = tokio::task::JoinSet::new();
@@ -413,6 +437,11 @@ async fn saturated_replacement_admission_leaves_other_rpcs_available() {
     })
     .await
     .expect("excess admissions fail fast and unrelated RPC completes");
+    // The admitted calls read the seat's origin before they verify.
+    eventually("the admitted calls reach verification", || {
+        source.verification.calls.load(Ordering::SeqCst) == 4
+    })
+    .await;
     assert_eq!(source.verification.calls.load(Ordering::SeqCst), 4);
     assert!(source.outgoing().await.is_none());
     requests.abort_all();
@@ -428,9 +457,10 @@ async fn replacement_admission_fences_stop_and_every_package_release() {
     use fedi_decentralized_service_manifold_guardian::{
         ManifoldGuardianError, ManifoldGuardianService,
     };
-    let source = running_source(35_600).await;
+    let source = running_source().await;
     let rpc = crate::service::ManifoldGuardianRpc::new(
         source.fleet.clone(),
+        tokio::sync::watch::channel(None).1,
         tokio::sync::watch::channel(None).1,
     );
     let request = || crate::test_support::transfer_call(&source.pull(), &source.destination);
@@ -463,11 +493,98 @@ async fn replacement_admission_fences_stop_and_every_package_release() {
     source.fleet.shutdown().await;
 }
 
+/// A seat that came from a SeatGrant admits the destination the FA's grant
+/// names without a PeerBadge: a destination without a badge sends no proof,
+/// and the source asks no verifier, before the stop and on every release.
+/// The same proofless call to a seat sold through verified selection is
+/// refused before anything stops.
+#[tokio::test]
+async fn a_seat_from_a_seat_grant_admits_a_destination_without_a_badge() {
+    use fedi_decentralized_service_manifold_guardian::{
+        ManifoldGuardianError, ManifoldGuardianService,
+    };
+    let rpc_for = |source: &Source| {
+        crate::service::ManifoldGuardianRpc::new(
+            source.fleet.clone(),
+            tokio::sync::watch::channel(None).1,
+            tokio::sync::watch::channel(None).1,
+        )
+    };
+
+    let verified = running_source().await;
+    verified
+        .verification
+        .accepted
+        .store(false, Ordering::SeqCst);
+    let child = verified.child().await;
+    eventually("the guardian is configured", || {
+        verified.seat.child_configured_for_test()
+    })
+    .await;
+    assert!(matches!(
+        rpc_for(&verified)
+            .transfer_seat(crate::test_support::proofless_transfer_call(
+                &verified.pull(),
+                &verified.destination,
+            ))
+            .await,
+        Err(ManifoldGuardianError::Unauthorized)
+    ));
+    assert_eq!(verified.outgoing().await, None);
+    assert!(child.state().shutdown_after_current_session.is_empty());
+    verified.fleet.shutdown().await;
+
+    let granted = running_granted_source().await;
+    // No badge of any destination verifies here; the seat's grant is what
+    // admits it.
+    granted.verification.accepted.store(false, Ordering::SeqCst);
+    let rpc = rpc_for(&granted);
+    let request =
+        || crate::test_support::proofless_transfer_call(&granted.pull(), &granted.destination);
+    let child = granted.child().await;
+    eventually("the guardian is configured", || {
+        granted.seat.child_configured_for_test()
+    })
+    .await;
+    assert!(matches!(
+        rpc.transfer_seat(request()).await,
+        Err(ManifoldGuardianError::AwaitingSessionEnd)
+    ));
+    assert_eq!(child.state().shutdown_after_current_session.len(), 1);
+    child.stop_at_session_boundary();
+    granted.wait_for_stopped().await;
+    let released = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match rpc.transfer_seat(request()).await {
+                Err(ManifoldGuardianError::AwaitingBackup) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                response => return response,
+            }
+        }
+    })
+    .await
+    .expect("the relays confirm the stopped seat");
+    assert!(released.is_ok(), "the stopped guardian is released");
+    // The grant still binds the release to the destination it names.
+    let other = secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, &[64; 32]).unwrap();
+    assert!(matches!(
+        rpc.transfer_seat(crate::test_support::proofless_transfer_call(
+            &pull_as(granted.signed(), &other),
+            &other,
+        ))
+        .await,
+        Err(ManifoldGuardianError::SeatTransferGrantMismatch)
+    ));
+    assert_eq!(granted.verification.calls.load(Ordering::SeqCst), 0);
+    granted.fleet.shutdown().await;
+}
+
 /// Without a policy that enables transfer, a running source with no stored
 /// transfer refuses the pull and keeps running its guardian.
 #[tokio::test]
 async fn a_source_without_the_policy_starts_no_transfer() {
-    let source = running_source(35_500).await;
+    let source = running_source().await;
     assert!(matches!(
         source
             .fleet
@@ -482,7 +599,7 @@ async fn a_source_without_the_policy_starts_no_transfer() {
 
 #[tokio::test]
 async fn source_releases_the_guardian_only_after_the_relays_confirm_its_stop() {
-    let source = running_source(31_237).await;
+    let source = running_source().await;
     let spawner = source.spawner.clone();
     // A confirmed backup of the running seat does not stand in for one that
     // records the stop.
@@ -505,7 +622,7 @@ async fn source_releases_the_guardian_only_after_the_relays_confirm_its_stop() {
         source.seat.report().await.unwrap(),
         SeatReport::Active {
             phase: SeatPhase::Transfer {
-                status: ServiceStatus::Transferred
+                status: TransferStatus::Transferred
             },
             ..
         }
@@ -595,7 +712,7 @@ async fn source_releases_the_guardian_only_after_the_relays_confirm_its_stop() {
 
 #[tokio::test]
 async fn removal_only_deletes_guardian_paths_and_fences_later_exports() {
-    let source = running_source(33_100).await;
+    let source = running_source().await;
     source.hand_over().await;
     source.pull_after_backup().await;
     let process = &source.fleet.config.process;
@@ -682,7 +799,7 @@ async fn removal_only_deletes_guardian_paths_and_fences_later_exports() {
 #[tokio::test]
 async fn mismatched_and_oversize_source_requests_have_no_retirement_effect() {
     // A configured, running guardian: a valid pull would ask it to stop.
-    let source = running_source(31_261).await;
+    let source = running_source().await;
     let child = source.child().await;
     // Only a configured guardian is asked to stop; checking against one that
     // is still starting would make "no stop was requested" vacuous.
@@ -758,7 +875,7 @@ async fn unproved_source_exit_forbids_export_and_removal() {
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![
         FakeDkgStep::FailStop,
     ]]]));
-    let source = source(31_273, spawner.clone()).await;
+    let source = source(spawner.clone()).await;
     assert!(
         source
             .fleet
@@ -806,7 +923,7 @@ async fn unproved_source_exit_forbids_export_and_removal() {
 /// fedimintd exits at the session boundary; it is then never started again.
 #[tokio::test]
 async fn source_runs_its_guardian_until_its_boundary_exit_and_never_restarts_it() {
-    let s = running_source(33_000).await;
+    let s = running_source().await;
     s.pull_awaits_session_end().await;
     s.pull_awaits_session_end().await;
     let child = s.child().await;
@@ -842,7 +959,7 @@ async fn source_runs_its_guardian_until_its_boundary_exit_and_never_restarts_it(
 /// rather than forking it, and the next pull asks the new process.
 #[tokio::test]
 async fn any_other_exit_respawns_and_the_next_pull_asks_again() {
-    let s = running_source(33_012).await;
+    let s = running_source().await;
     for (n, code) in [1, 255, 101].into_iter().enumerate() {
         s.pull_awaits_session_end().await;
         s.child().await.exit(code);
@@ -862,7 +979,7 @@ async fn any_other_exit_respawns_and_the_next_pull_asks_again() {
 /// decommissioned one restarts as any other exit would.
 #[tokio::test]
 async fn boundary_exit_of_a_decommissioned_seat_is_no_handover() {
-    let s = running_source(33_024).await;
+    let s = running_source().await;
     s.pull_awaits_session_end().await;
     s.fleet
         .db
@@ -880,7 +997,7 @@ async fn boundary_exit_of_a_decommissioned_seat_is_no_handover() {
 /// handover: the guardian restarts and its seat stays here.
 #[tokio::test]
 async fn legacy_scheduled_shutdown_restarts_the_guardian() {
-    let s = running_source(33_036).await;
+    let s = running_source().await;
     s.child().await.exit(255);
     eventually("the guardian respawns", || s.spawner.spawn_count() == 2).await;
     assert_eq!(s.outgoing().await, None);
@@ -891,7 +1008,7 @@ async fn legacy_scheduled_shutdown_restarts_the_guardian() {
 /// nothing handed over; the restarted guardian is asked on the next pull.
 #[tokio::test]
 async fn pull_while_the_guardian_is_down_waits_for_its_restart() {
-    let s = running_source_with_backoff(33_072, Duration::from_secs(2)).await;
+    let s = running_source_with_backoff(Duration::from_secs(2)).await;
     s.child().await.exit(1);
     eventually("the MG sees the guardian down", || {
         s.seat.child_slot_empty_for_test()
@@ -909,7 +1026,7 @@ async fn pull_while_the_guardian_is_down_waits_for_its_restart() {
 /// guardian keeps running and the next pull asks again.
 #[tokio::test]
 async fn pull_while_the_local_api_is_cut_asks_again_on_the_next_pull() {
-    let s = running_source(33_084).await;
+    let s = running_source().await;
     let child = s.child().await;
     child.modify_state(|state| state.api_cut = true);
     s.pull_awaits_session_end().await;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args as ClapArgs, Subcommand};
 use fedi_decentralized_service_manifold_guardian::{FederationId, MonthlyDataBudget, SeatId};
-use mg_core::admin::{self, AdminRequest};
+use mg_core::admin::{self, AdminError, AdminErrorKind, AdminRequest};
 use tracing_subscriber::prelude::*;
 
 #[derive(Debug, Subcommand)]
@@ -24,7 +24,8 @@ pub enum AdminVerb {
         #[command(subcommand)]
         verb: PaymentFederationsVerb,
     },
-    /// Configure the one Lightning destination used by revenue sweeps.
+    /// Configure the one Lightning destination used by revenue sweeps, and
+    /// read, confirm, or cancel payout requests.
     Payout {
         #[command(subcommand)]
         verb: PayoutVerb,
@@ -38,6 +39,12 @@ pub enum AdminVerb {
     GuardianFees {
         #[command(subcommand)]
         verb: GuardianFeesVerb,
+    },
+    /// Guardian codes (SeatGrants): each gives one free seat on this MG to
+    /// whichever FA redeems it.
+    GuardianCodes {
+        #[command(subcommand)]
+        verb: GuardianCodesVerb,
     },
     /// The phone linked to this host, which gets a push notification when
     /// its guardians need attention.
@@ -94,7 +101,11 @@ pub enum OnboardVerb {
         #[arg(long)]
         acknowledge_original_host_is_gone: bool,
     },
-    /// Finish setup after Holder authorization is observed.
+    /// Run this host without a badge: leave the Holder-authorization stage
+    /// without one. It publishes no advertisement until
+    /// `refresh-holder-authorizations` enrolls an authorization.
+    SkipHolderAuthorization,
+    /// Finish setup once Holder authorization is observed or skipped.
     Offer {
         #[arg(long)]
         max_seats: MaxSeatsArg,
@@ -173,12 +184,17 @@ pub enum PaymentFederationsVerb {
     /// List payment federations with wallet health and balance: the
     /// accepted common set plus wallet-only leftovers of removed members.
     List,
-    /// Sweep the wallet to the configured destination.
+    /// Sweep the wallet to the configured destination, or with `--method
+    /// ecash` pay its whole balance out as one ecash token that `payout
+    /// status` prints. The token is a bearer secret.
     Sweep {
         federation_id: String,
         /// Caller-generated idempotency identity for this payout.
         #[arg(long)]
         request_id: mg_core::wallet::PayoutRequestId,
+        /// `lightning` or `ecash`.
+        #[arg(long, default_value = "lightning")]
+        method: mg_core::wallet::PayoutRail,
     },
 }
 
@@ -197,6 +213,18 @@ pub enum PayoutVerb {
     Await {
         request_id: mg_core::wallet::PayoutRequestId,
     },
+    /// List the 20 newest payouts of both methods, newest first, plus every
+    /// older ecash payout still in progress. Tokens are left out; `status`
+    /// prints one.
+    List,
+    /// Mark an issued ecash payout redeemed.
+    EcashConfirm {
+        request_id: mg_core::wallet::PayoutRequestId,
+    },
+    /// Take an issued ecash payout back into the wallet it left.
+    EcashCancel {
+        request_id: mg_core::wallet::PayoutRequestId,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -208,6 +236,24 @@ pub enum SeatsVerb {
     /// Stop the seat's fedimintd and free its capacity (terminal).
     Decommission {
         seat_id: SeatId,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GuardianCodesVerb {
+    /// Every code this MG issued, with its state; an unused code's
+    /// `manifold:seat-grant` URI is printed again.
+    List,
+    /// Issue a code and print its `manifold:seat-grant` URI to share.
+    Create {
+        /// Your own note on who the code is for, at most 32 characters. The
+        /// FA that redeems the code sees it.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Revoke an unused code, so it is refused.
+    Revoke {
+        grant_nonce: fedi_decentralized_service_manifold_guardian::SeatGrantNonce,
     },
 }
 
@@ -242,13 +288,18 @@ pub enum GuardianFeesVerb {
         #[command(flatten)]
         seat_id: GuardianFeeSeatIdArgs,
     },
-    /// Sweep collected ecash to the configured destination.
+    /// Sweep collected ecash to the configured destination, or with
+    /// `--method ecash` pay it all out as one ecash token that `payout
+    /// status` prints. The token is a bearer secret.
     Sweep {
         #[command(flatten)]
         seat_id: GuardianFeeSeatIdArgs,
         /// Caller-generated idempotency identity for this payout.
         #[arg(long)]
         request_id: mg_core::wallet::PayoutRequestId,
+        /// `lightning` or `ecash`.
+        #[arg(long, default_value = "lightning")]
+        method: mg_core::wallet::PayoutRail,
     },
 }
 
@@ -315,10 +366,12 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
                 PaymentFederationsVerb::Sweep {
                     federation_id,
                     request_id,
+                    method,
                 },
         } => AdminRequest::SweepPaymentFees {
             federation_id: FederationId(federation_id),
             request_id,
+            method,
         },
         AdminVerb::Payout {
             verb: PayoutVerb::Show,
@@ -332,6 +385,15 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
         AdminVerb::Payout {
             verb: PayoutVerb::Await { request_id },
         } => AdminRequest::AwaitPayout { request_id },
+        AdminVerb::Payout {
+            verb: PayoutVerb::List,
+        } => AdminRequest::ListPayouts,
+        AdminVerb::Payout {
+            verb: PayoutVerb::EcashConfirm { request_id },
+        } => AdminRequest::ConfirmEcashPayout { request_id },
+        AdminVerb::Payout {
+            verb: PayoutVerb::EcashCancel { request_id },
+        } => AdminRequest::CancelEcashPayout { request_id },
         AdminVerb::Seats {
             verb: SeatsVerb::List,
         } => AdminRequest::ListSeats,
@@ -357,11 +419,22 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
                 GuardianFeesVerb::Sweep {
                     seat_id,
                     request_id,
+                    method,
                 },
         } => AdminRequest::SweepGuardianFees {
             seat_id: seat_id.into_seat_id(),
             request_id,
+            method,
         },
+        AdminVerb::GuardianCodes {
+            verb: GuardianCodesVerb::List,
+        } => AdminRequest::ListSeatGrants,
+        AdminVerb::GuardianCodes {
+            verb: GuardianCodesVerb::Create { label },
+        } => AdminRequest::CreateSeatGrant { label },
+        AdminVerb::GuardianCodes {
+            verb: GuardianCodesVerb::Revoke { grant_nonce },
+        } => AdminRequest::RevokeSeatGrant { grant_nonce },
         AdminVerb::GuardianLink {
             verb: GuardianLinkVerb::Show,
         } => AdminRequest::GuardianLink,
@@ -397,6 +470,9 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
             acknowledge_original_host_is_gone,
         },
         AdminVerb::Onboard {
+            verb: OnboardVerb::SkipHolderAuthorization,
+        } => AdminRequest::SkipHolderAuthorization,
+        AdminVerb::Onboard {
             verb:
                 OnboardVerb::Offer {
                     max_seats,
@@ -410,7 +486,11 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
         },
     };
 
-    match admin::request(&admin::socket_path(data_dir), &request).await? {
+    let socket = admin::socket_path(data_dir);
+    if sends_ecash(&request) {
+        ensure_ecash_payouts(admin::request(&socket, &AdminRequest::ListPayouts).await?)?;
+    }
+    match admin::request(&socket, &request).await? {
         Ok(value) => {
             println!("{}", serde_json::to_string_pretty(&value)?);
             if let Some(warning) = data_budget_warning(&value) {
@@ -434,6 +514,39 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
             eprintln!("error: {}", error.message);
             std::process::exit(1);
         }
+    }
+}
+
+/// Whether the request starts an ecash payout.
+fn sends_ecash(request: &AdminRequest) -> bool {
+    matches!(
+        request,
+        AdminRequest::SweepPaymentFees {
+            method: mg_core::wallet::PayoutRail::Ecash,
+            ..
+        } | AdminRequest::SweepGuardianFees {
+            method: mg_core::wallet::PayoutRail::Ecash,
+            ..
+        }
+    )
+}
+
+/// Refuse an ecash payout when the daemon predates ecash payouts. Such a
+/// daemon ignores the `method` it does not know and would pay over Lightning
+/// instead, so the CLI first asks for `ListPayouts`, which came with ecash
+/// payouts: a daemon that cannot parse it cannot pay ecash either. This
+/// happens when the CLI is newer than the running daemon, such as after an
+/// upgrade before the daemon restarts.
+fn ensure_ecash_payouts(probe: Result<serde_json::Value, AdminError>) -> anyhow::Result<()> {
+    match probe {
+        Err(AdminError {
+            kind: AdminErrorKind::UnparsableRequest,
+            ..
+        }) => anyhow::bail!(
+            "the running daemon predates ecash payouts and would pay over Lightning instead; \
+             restart it on this release first"
+        ),
+        Ok(_) | Err(_) => Ok(()),
     }
 }
 

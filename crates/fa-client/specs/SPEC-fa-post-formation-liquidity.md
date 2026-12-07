@@ -4,7 +4,8 @@
 
 MVP contract. The provider-side Public Liquidity API and the Manifold-owned FA
 producer/recovery projection are implemented. Fedi owns launch supervision and
-its RPC projection.
+its RPC projection. Custom gateway registration through the Fedi consumer is
+not released yet.
 
 ## Product boundary
 
@@ -67,6 +68,21 @@ federation is created. It does not request stability-pool liquidity. A
 stability-only or combined request remains available through the same backend
 for a later, administratively approved operation. MVP exposes no operation that
 detaches a successfully attached Fedi-verified provider.
+
+The FA may also register a custom gateway that a provider runs and funds
+separately, beside FLIP liquidity or without it
+([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
+The consumer first checks that the gateway answers and serves the federation,
+then calls `register_gateway` with its `GatewayApiUrl`, which uses the same
+signed `RegisterGateway` fan-out and threshold readback as a FLIP gateway.
+`fa-client` keeps no record of a custom gateway: the federation's LNv2 gateway
+list, read with `read_lnv2_gateways`, is the record, so a restore loses
+nothing, and an interrupted registration is retried by the FA. Custom gateways
+and FLIP liquidity do not exclude each other: `start` ignores registered
+gateways, and a consumer tells the FLIP gateway apart by the `gateway_api` of
+the operation's completion evidence. LNv2 clients spread payments over every
+registered gateway, so a custom gateway that answers but lacks liquidity fails
+the payments routed to it. Nothing removes a registered gateway.
 
 ## Provider discovery and disclosure gate
 

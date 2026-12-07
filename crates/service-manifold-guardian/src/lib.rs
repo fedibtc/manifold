@@ -26,6 +26,7 @@ mod locked_payment;
 mod maintenance;
 mod mg_name;
 mod monthly_data_budget;
+mod seat_grant;
 mod service;
 pub mod signing;
 mod status;
@@ -55,9 +56,11 @@ pub use fedi_decentralized_services::domain::{
 };
 pub use fedi_decentralized_services::{ServiceError, ServiceErrorCode, ServiceResult};
 pub use guardian_link::{
-    DEVICE_LABEL_MAX_CHARS, GUARDIAN_LINK_ALPN, GuardianLinkError, GuardianLinkInvite,
-    GuardianLinkResult, GuardianLinkService, GuardianLinkServiceClient, GuardianLinkServiceServer,
-    InvalidGuardianLinkInvite, LinkDeviceRequest, LinkDeviceResponse, LinkSecret,
+    ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, DEVICE_LABEL_MAX_CHARS,
+    GUARDIAN_LINK_ALPN, GUARDIAN_LINK_MAX_RESPONSE_BYTES, GetSocialRecoveryVideoRequest,
+    GetSocialRecoveryVideoResponse, GuardianLinkError, GuardianLinkInvite, GuardianLinkResult,
+    GuardianLinkService, GuardianLinkServiceClient, GuardianLinkServiceServer,
+    InvalidGuardianLinkInvite, LinkDeviceRequest, LinkDeviceResponse, LinkSecret, SocialRecoveryId,
 };
 pub use locator::{
     InvalidEndpointAddrPair, Locator, MANIFOLD_GUARDIAN_ALPN, MG_E2E_ENDPOINT_ADDRS_ENV,
@@ -80,6 +83,11 @@ pub use maintenance::{
 };
 pub use mg_name::MgName;
 pub use monthly_data_budget::{InvalidMonthlyDataBudget, MonthlyDataBudget};
+pub use seat_grant::{
+    InvalidSeatGrantCode, InvalidSeatGrantInstallation, InvalidSeatGrantLabel,
+    InvalidSeatGrantNonce, SEAT_GRANT_FEDERATION_SIZES, SEAT_GRANT_LABEL_MAX_CHARS, SeatGrant,
+    SeatGrantCode, SeatGrantInstallation, SeatGrantLabel, SeatGrantNonce,
+};
 pub use service::{
     FmResult, ManifoldGuardianService, ManifoldGuardianServiceClient,
     ManifoldGuardianServiceClientTransport, ManifoldGuardianServiceServer,
@@ -109,7 +117,7 @@ pub use telemetry::{
     FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GUARDIAN_TELEMETRY_ALPN,
     GuardianMetricsResponse, GuardianTelemetryApi, GuardianTelemetryApiClient,
     GuardianTelemetryApiServer, GuardianTelemetryRegistrationRequest,
-    GuardianTelemetryRegistrationResponse, GuardianTelemetrySeat,
+    GuardianTelemetryRegistrationResponse, GuardianTelemetrySeat, GuardianTelemetrySeatState,
     InvalidSafeEventJournalIncarnation, ListGuardianTelemetrySeatsRequest,
     ListGuardianTelemetrySeatsResponse, ListSafeEventJournalsRequest,
     ListSafeEventJournalsResponse, MAX_GUARDIAN_METRICS_BODY_BYTES,
@@ -125,13 +133,14 @@ pub use transfer::{
     TransferSeatRequest, TransferSeatResponse, rebind_transferred_seat,
 };
 pub use types::{
-    AvailabilityInfo, FEDERATION_ICON_URL_META_FIELD_KEY, FEDERATION_NAME_META_FIELD_KEY, FaId,
-    FaSignature, FederationSize, FedimintStats, FedimintdDkgVersion, FedimintdVersion,
-    FedimintdVersionCore, GuardianCode, GuardianName, ManagerSignature, MetaConsensusBase,
-    MetaFieldKey, MetaFieldValue, ModuleConfig, OobEcashToken, Plan, SeatHealth,
-    TERMS_OF_SERVICE_URL_META_FIELD_KEY, ValidUntilDate, WELCOME_MESSAGE_META_FIELD_KEY,
+    ActiveWalletHistory, AvailabilityInfo, FEDERATION_ICON_URL_META_FIELD_KEY,
+    FEDERATION_NAME_META_FIELD_KEY, FaId, FaSignature, FederationSize, FedimintStats,
+    FedimintdDkgVersion, FedimintdVersion, FedimintdVersionCore, GuardianCode, GuardianName,
+    ManagerSignature, MetaConsensusBase, MetaFieldKey, MetaFieldValue, ModuleConfig, OobEcashToken,
+    Plan, SeatHealth, TERMS_OF_SERVICE_URL_META_FIELD_KEY, ValidUntilDate,
+    WELCOME_MESSAGE_META_FIELD_KEY, WindowedFigure,
 };
 pub use version::{
-    GUARDIAN_TRANSFER_V2_API_VERSION, GetVersionRequest, GetVersionResponse, MG_API_VERSION,
-    MgApiVersion,
+    CODE_SEAT_TRANSFER_API_VERSION, FEDIMINT_STATS_API_VERSION, GUARDIAN_TRANSFER_V2_API_VERSION,
+    GetVersionRequest, GetVersionResponse, MG_API_VERSION, MgApiVersion,
 };

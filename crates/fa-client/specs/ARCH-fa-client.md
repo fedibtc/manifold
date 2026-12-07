@@ -1,5 +1,14 @@
 # ARCH-fa-client: Federation Ambassador client library
 
+## Status
+
+Formation from SeatGrants
+([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md))
+and replacing a guardian of a code-based federation with the guardian a code
+gives are implemented (see *Formation from SeatGrants* and *Guardian
+transfer* below). A code that becomes unusable after its formation is saved
+cannot be swapped for a new one.
+
 `fa-client` is the consumer-neutral state engine for the FA role: it discovers,
 verifies, selects, pays, and coordinates Manifold Guardians to form a Fedimint
 federation without operating a guardian. The Fedi app bridge is the production consumer;
@@ -12,9 +21,12 @@ secret-exclusion, and replay invariants that make the money path safe.
 
 ## Scope
 
-The current product path implements advertisement preview through selected-set
-payment, DKG, and invite-code recovery. Every seat comes from a verified
-selection; there is no pinned-locator path. A
+The Fedi-verified product path implements advertisement preview through
+selected-set payment, DKG, and invite-code recovery. A code-based federation
+instead takes every seat from an operator-issued SeatGrant
+([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)), whose code carries the
+MG's locator; the two sources never mix in one federation, and there is no
+other pinned-locator path. A
 locator is dialing data plus the MG
 commitment-verification key — an out-of-band fact, never an issuer attestation
 or a consumer trust verdict. Registry discovery is implemented as a
@@ -27,11 +39,11 @@ Post-formation liquidity is governed by
 Each increment extends this consumer boundary and state engine rather than
 adding a second driver to any consumer. The public `FormationIntent`
 therefore carries only an optional display name (resolved to one generated
-two-word name and persisted before stateful remote work), federation size (accepted
-product range 7 through 20 guardians), current plan
-family, a half-open `FedimintdVersionRange`, and an optional aggregate spending
-cap `max_total_msats` (must be greater than zero; persisted with the
-resolved intent so it survives resume). The formation intent carries no guardian-fee rate: formation installs the
+two-word name and persisted before stateful remote work), federation size
+(7 through 20 guardians on the Fedi-verified path, 4 through 20 on the
+code-based path), current plan family, a half-open `FedimintdVersionRange`,
+and an optional aggregate spending cap `max_total_msats` (must be greater than
+zero; persisted with the resolved intent so it survives resume). The formation intent carries no guardian-fee rate: formation installs the
 fixed recipient mapping and an initial rate, while post-formation
 `propose_guardian_fees` changes only that rate under the payer-compatible
 210,000-ppm ceiling and at or above the published minimum
@@ -131,8 +143,9 @@ up to two minutes, clipped by the current driver deadline, before that
 pre-output replacement result is returned. After outputs start, transport
 failure is an exact-replay error instead and never replacement advice.
 The product range does not imply that every MG release supports every admitted
-size. Before requesting a quote from an MG, the FA requires that MG's live
-availability to advertise the intent's exact size. Concurrently processed
+size. On the Fedi-verified path, before requesting a quote from an MG, the FA
+requires that MG's live availability to advertise the intent's exact size. A
+quote redeemed from a SeatGrant skips that advertised list. Concurrently processed
 siblings may already have supplied quotes, but formation can proceed only where
 product policy and every selected operator's release capabilities overlap.
 Selected formation persists the original FA range and the chosen
@@ -149,7 +162,9 @@ signed `StartDkg` wave. The ordinary entry point leaves the optional
 callback absent. An ordinary resume repeats the idempotent `StartDkg` wave
 with the same durable guardian codes; each MG retains the first start
 callback it accepts for delivery, while an MG without callback delivery
-configured discards it and proceeds callback-free.
+configured discards it and proceeds callback-free. A seat that answers
+`StartDkg` with `SeatUnavailable` while its guardian restarts, as after a
+failed ceremony, is retried until the run deadline.
 Callback state is deliberately absent from `FormationSnapshot`: a push is
 non-authoritative transport, while the durable formation driver remains the
 only source of lifecycle progress after the app resumes.
@@ -187,7 +202,10 @@ with joined wallet state for selection/refill UI. Ids alone describe only the
 members a consumer has already joined, because an id cannot be turned back
 into an invite; a consumer that offers joining an unjoined member needs the
 join material the publication already carries. Operations that need a payer
-reject the empty set before consulting the wallet.
+check its policy membership, which rejects the empty set, before consulting the
+wallet: a payer the policy removed requires reauthorization even while the
+wallet cannot answer, and a wallet failure for an admitted payer stays a
+retryable payment error.
 `pay_and_create` separately requires the explicit payer to be admitted and
 Ready before persisting the formation or requesting the first quote.
 `create_without_payer` bypasses that paid capability only by failing closed on
@@ -267,8 +285,11 @@ from the advertised iroh endpoint and the self-attested commitment-signing
 `service_pubkey`; after the walk they additionally carry verified badge
 facts.
 
-Every MVP seat is subject to that complete PeerBadge verification. There is no
-unverified FA-owned, pinned, or bring-your-own exception.
+Every selected seat is subject to that complete PeerBadge verification. The
+only seats without it are those of a code-based federation, which come from
+SeatGrants the operators issued
+([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)); there is no
+FA-owned or other pinned exception.
 
 `preview_mg_selection` is the read-only public surface over
 enumerate → admit → select: it returns the selected seat set, the checked
@@ -289,6 +310,60 @@ and never consults payment policy or the wallet. Exact quotes are obtained only
 inside those actions. Expiry, quote drift/cap excess, required/missing payer,
 failure, or selected-seat unavailability before outputs restores `Idle` and
 requires the appropriate payer retry or a fresh preview.
+
+## Formation from SeatGrants
+
+A code-based federation takes every seat from an operator-issued SeatGrant
+([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md)); nothing is
+discovered, selected, auto-filled, or mixed with selected seats. The
+operator's "guardian code" is the grant's `manifold:seat-grant` URI; inside
+`fa-client` it is called a SeatGrant code, because "guardian code" already
+names the Fedimint DKG setup code exchanged during the ceremony.
+
+`preview_seat_grants` is write-free. It parses every code against the FA's
+Manifold environment, rejects a second code for the same MG service key, then
+under one deadline, concurrently per code: connects to the code's MG, fetches
+and age-checks its trust material (the seat's Nostr identity), checks its live
+availability against the FedimintdVersionRange, and asks for a quote with the
+grant (`InfiniteBestEffort`, no payment). The quote must echo the exact
+request, be coherent, and carry no payment. A second code for an MG identity
+already listed, or a code whose MG runs a DKG line other than the majority's
+(the newer line wins a tie), fails too. It returns one result per code.
+
+`create_from_seat_grants` (and its `_with_callback` sibling) takes 4 through
+20 codes, so the size is the number of codes. It runs the same preview first
+and saves nothing unless every code passes; it then persists the formation
+with those quotes, so no seat is quoted twice, and drives the ordinary
+formation: there is no payment, no setup-payment federation, and no
+aggregate authorization. The post-DKG guardian-fee arrangement is unchanged.
+Every seat's quote stays bound to its grant and the formation's size, so seats
+are created only once the set is final. A grant seat uses exact-recovery quote
+policy: it is never reselected or auto-abandoned. When an MG refuses a grant
+seat's creation with `OfferChanged`, the FA clears that quote and asks the
+same grant again until the run deadline. After DKG, each grant seat's peer
+attestation must name the MG identity its trust material gave at preview.
+
+Failures are reported as `FaError::SeatGrants`, one `SeatGrantFailure` per
+code index, grouped by what the FA can do: `Unreachable` (retry),
+`NewCodeRequired` (the code is used, revoked, from another installation,
+invalid, or for another environment: ask the operator for a new one),
+`NoFreeSeats`, `AlreadyAdded` (names the earlier code), and
+`GuardianIncompatible` (the MG's release cannot serve this federation; the
+operator must update it). The error is retryable only when every failure is
+`Unreachable`. Once a formation is saved, other MGs may have given their seats
+already, so a code that fails later keeps the formation; the FA can resume or
+abandon it.
+
+A grant seat's admission is persisted as a `seat_grant` row holding the
+signed grant, beside the existing `peer_badge` row. The schema version is
+unchanged; a release without this row cannot load a code-based formation.
+
+Consumers tell a code-based federation apart by its `GuardianSource`
+(`VerifiedSelection` or `SeatGrants`), for example to choose fee wording or
+to offer only a custom gateway. A formation snapshot derives it from its seat
+rows. The Formed transition records it once in the formed record's backup
+payload, so a restored federation keeps it
+([SPEC-fa-backup-payload](./SPEC-fa-backup-payload.md)).
 
 ## Consumer boundary
 
@@ -417,6 +492,14 @@ guard. The recovery requirement is reconstructed on reopen from the caller's
 persisted mnemonic provenance and the FA database's environment-scoped
 completion marker.
 
+Formation `last_error` carries a runtime-only error code and retry disposition.
+Manifold classifies the cause; consumers must not infer retry policy from the
+coarse code. `Terminal` stops automatic resume until an explicit command or a
+fresh launch. It neither permits abandonment nor means funds are unrecoverable.
+Reopen clears the verdict and rechecks durable facts once; no error verdict is
+stored in the database or backup. Concrete user actions still come from the
+durable formation state.
+
 Aggregate phases are `Preparing`, `AwaitingPaymentReadiness`, `AcquiringSeats`, `PreparingDkg`,
 `DkgUnderway`, `DkgComplete`, `PublishingSeatBindings`; status is
 published through a watch channel independently of the future driving the run. Durable phases advance atomically
@@ -424,7 +507,15 @@ with their required recovery facts: `DkgComplete` saves every accepted seat's
 quote, signed guardian-fee account, guardian setup code, and the common invite.
 `PublishingSeatBindings` saves the exact directory and initial fee target before
 submission; its confirmation in consensus ends the formation and publishes
-`FaStatus::Formed`. Reopening preserves these phases. A formation record that an
+`FaStatus::Formed`. Saving that target needs every MG running and attesting; a
+seat that answers `SeatUnavailable` while its guardian restarts is retried
+until the run deadline. Once the target is saved, resume reads consensus
+first and submits the target through each seat it can reach, without waiting
+for every MG. Unreachable, timed-out and restarting seats are retried until
+the deadline. After a consensus threshold of seats acknowledged the current
+base, the run dials no more seats and only reads consensus until the target
+appears or the deadline passes. Before that, a guardian-verification fee
+account refusal ends the run at once. Reopening preserves these phases. A formation record that an
 older build marked formed converts to the formed record when it loads.
 Inconsistent storage fails closed before status is published.
 The seat/fee-account pairing is
@@ -647,10 +738,37 @@ operation itself stores no second mutable maintenance state: cancelling or
 crashing is safe because a later identical request rereads consensus and either
 observes success or replays the idempotent typed mutation.
 
+## Federation stats
+
+`federation_stats` asks every formed seat's MG for its guardian's FA Stats
+in one pass, with no lease, retries or stored state. Custody comes from
+consensus; active wallets come from guardian-local client backups, so a moved
+or restored guardian undercounts for its first 30 days. Its count is still
+complete: the median below keeps a minority of such guardians from pulling
+the figure below every other guardian's count. Volume covers the 1008
+and 4320 module consensus blocks before the current 144-block bucket, which is
+about 7 and 30 days, not calendar spans. For each figure the FA
+takes the lower median of the complete answers once at least 2f+1 guardians
+gave one, so up to f dishonest answers cannot move it outside the honest ones,
+and otherwise the lower median of every answer, marked partial. Each figure says how many answers it rests on.
+Each MG's `GetVersion` API version says whether it serves stats; a
+guardian that cannot be reached, errors, or runs an older MG gives no answer. The call fails only when no guardian answers, and its error
+separates guardians whose MG lacks the verb from guardians that failed, so the
+consumer can tell "stats arrive once guardians update" from "retry".
+
+The active-wallet comparison is separate from the standalone total. It uses
+only guardians with complete counts for the UTC date at the start of the
+request wave and exactly 30 UTC dates earlier. When at least 2f+1 give such a
+pair, FA takes both lower medians over that same cohort and reports the date,
+cohort size, and change. There is no partial comparison or stale-date
+fallback. A missing baseline (including an older MG without history) does not
+affect the ordinary totals or count as zero. A measured zero is a valid count
+but has no percentage change.
+
 ## Replacement eligibility
 
 The FA checks the other guardians' public reports and authenticated MG trust
-material against the signed setup-payment policy. It recommends replacement
+material against the effective feature policy (37710, or the legacy projection before admission). It recommends replacement
 for prolonged absence, a low weekly or monthly peer score, or confirmed holder
 credential revocation. Absence is judged from last-seen timestamps and needs
 f+1 other reporters. Without enough of those, as just after a guardian transfer
@@ -698,9 +816,11 @@ seat, by the contract in
 [`SPEC-guardian-transfer`](../../mg/specs/SPEC-guardian-transfer.md). One
 transfer row owns the whole move, including its destination seat. One
 transfer is open at a time. It moves any guardian, so it is crate-private.
-The consumer interface is three calls: `request_guardian_replacement` starts
-a transfer and needs a replacement receipt, `run_guardian_transfer` finishes
-it, and `observe_guardian_transfer` reports it. The watch follows every
+The consumer interface is three calls: `request_guardian_replacement`, or
+`request_guardian_replacement_from_seat_grant` in a code-based federation
+(see *Replacement from a guardian code* below), starts a transfer and needs a
+replacement receipt, `run_guardian_transfer` finishes it, and
+`observe_guardian_transfer` reports it. The watch follows every
 transfer write. After a move completes it keeps the completed transfer until
 the next start, so a consumer sees the end. A purchase that ends without a
 seat clears it. A start waits while another operation
@@ -739,8 +859,8 @@ are unknown, so the preview excludes their MGs but not their holders.
 explicit payer. Before it asks any MG, it refuses an approval previewed for
 another federation, checks the same custody rule, checks that the destination
 shares no service key with a current guardian, and refuses a priced preview
-without a payer. It then refreshes the setup-payment policy, falling back to
-the retained one on a relay timeout, and refuses with
+without a payer. It then refreshes payment and feature policy, falling back to
+the retained policies on a relay timeout, and refuses with
 `FaError::GuardianTransferDisabled` (category `capability_unavailable`)
 unless transfer is enabled: the policy's `guardian_transfer_v2` flag, or, when
 the policy omits it, the default of the client's Manifold environment, the
@@ -785,6 +905,49 @@ Pay-and-create uses: a refusal is `SelectedMgUnavailable` with the MG failure,
 and a rejected payment is `SelectedPayerUnavailable`. No closed state is
 stored: the transfer row is deleted. Any other failure leaves the purchase in
 the row for the next resume.
+
+### Replacement from a guardian code
+
+A guardian of a code-based federation (its `GuardianSource` is
+`SeatGrants`) is replaced only from a guardian code, and a guardian of a
+verified federation only through verified selection
+([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)):
+`preview_transfer_destination` and `request_guardian_replacement` refuse a
+code-based federation, and the code calls refuse a verified one, as
+`InvalidIntent`. The destination seat is then a seat from a SeatGrant, so it
+bundles the module set of a code-based federation
+([SPEC-seat-grant](../../mg/specs/SPEC-seat-grant.md#modules)), and it stays a
+code seat for the next move.
+
+`preview_replacement_seat_grant` is write-free. It reads the guardians'
+Fedimint line as the verified preview does, then previews the one code as
+`preview_seat_grants` does, for the federation's size and that line, and
+also asks its MG for `GetVersion`. The result uses the formation's error
+groups, with one more: `AlreadyInFederation` for a code whose MG shares a
+service key with a current guardian, or whose MG identity hosts or hosted a
+peer of the federation. An MG without a badge has no holder, so the custody
+check covers only its identity. An MG on another line, or one that answers
+below `CODE_SEAT_TRANSFER_API_VERSION`, is `GuardianIncompatible`. Every MG
+release that issues guardian codes is at that version, so the version check
+is defensive: no deployed MG takes part in code-based formation but not in
+replacement.
+
+`request_guardian_replacement_from_seat_grant` checks its receipt like
+`request_guardian_replacement`, then previews the code again within the run
+and records the purchase with that free quote and the code's grant: there is
+no approval, payer, price cap or payment. A code that fails is
+`FaError::SeatGrants` with one failure at index 0, and nothing is recorded. It
+returns `Busy` instead of waiting for another operation, since it holds no
+approval that could expire. The start then checks policy and versions as for
+any transfer, except that the destination must answer at
+`CODE_SEAT_TRANSFER_API_VERSION`. The purchase quotes with the grant and
+never reselects: when the MG refuses the creation with `OfferChanged`, the FA
+quotes the same grant again until the run deadline, as formation does. A
+quote or creation refused because the code is unusable or the MG is full
+created no seat, since a replay of a quote the MG already accepted returns
+the existing seat; it closes the transfer with `FaError::SeatGrants`.
+The rest of the move is the same as for any transfer, including resume and
+the transfer loop; the destination keeps no badge holder.
 
 With the seat bought, the FA signs a grant, which has no expiry, and
 sends `PullSeat` with an optional completion callback. From then on the seat
@@ -873,9 +1036,12 @@ seals a backup that restore would refuse.
   and guardian-fee policy orchestration.
 - `liquidity` — post-formation FLIP selection and signed allocation recovery,
   including exact-URL gateway attachment and its durable readback proof.
+- `seat_grants` — SeatGrant code preview, code-based formation, and the
+  preview of a replacement's code.
 - `seat_purchase` — selection and purchase of a transfer's destination seat.
 - `transfer` — guardian transfer onto its destination seat.
 - `maintenance` — typed post-formation consensus maintenance orchestration.
+- `federation_stats` — combining the guardians' FA Stats.
 - `unavailable` — deliberately unavailable adapters for consumer scaffolding.
 
 ## Testing
@@ -916,7 +1082,13 @@ wallet to recover exact current operations without resubmission, and
 independently reconciles setup prices, Fedimint transaction fees, and returned
 spendable change. The
 shared verifier's own behavior stays with
-its focused crate tests. The `defe`
+its focused crate tests. SeatGrant tests run formation from codes against the fake MG's grant
+handling: a free formation with no payment and one quote per seat, the
+per-code taxonomy, the save-nothing rule, the size bounds, `OfferChanged`
+requote with the same grant, a code failing after save, refusal of a
+persisted mix of selected and grant seats, and an attestation naming another
+identity. A four-MG `defe` E2E forms from codes the MGs issue over their
+admin sockets, through `fa-cli create-from-codes`. The `defe`
 E2E split is intentional: a seven-MG free formation proves parallel ceremony
 scale, and a separate seven-MG paid formation proves the real quote-bound
 mint funding and claim path, including reuse of the same durable FA state and

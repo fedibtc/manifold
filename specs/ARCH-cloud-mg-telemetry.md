@@ -22,7 +22,7 @@ registration revision that fences in-flight work. Neither form resets journal
 identity or cursor state.
 
 The authenticated MG identity is the canonical Nostr public key established by
-registration. A seat id and formed invite returned over that MG's
+registration. A running seat's id and invite returned over that MG's
 capability-authenticated Iroh connection bind the scrape selector to an
 operational federation id. This is the authenticated MG's assertion; it does
 not independently prove guardian membership or the child's configuration.
@@ -45,6 +45,34 @@ selectors, incarnations, cursors, and raw rejected inputs never enter logs,
 traces, errors, metric labels, or public operator surfaces. The one exception
 is the federation export described below, which returns invites on the private
 listener only.
+
+## Unbadged instance
+
+MGs without a badge
+([REQ-bring-your-own-guardians](./REQ-bring-your-own-guardians.md)) register
+with a second deployment of the same collector, run in an unbadged admission
+mode. It keeps the NIP-98 exact-body, freshness and replay checks and skips
+only Holder verification, so any key can register. Because a target costs
+nothing to create, the instance has its own database, archive quota and
+target cap, so a flood of targets can degrade only unbadged telemetry; its
+store is bound to the mode, so neither mode opens the other's database. It
+also bounds what one target can take: a byte budget per target in the
+archive, which refuses that target's appends once full and never evicts;
+a cap on the targets one source network prefix creates in any trailing
+hour, counted inside the admission transaction from creation records that
+hold only the prefix and time and are deleted once they leave the hour; and a cap on the targets created in any trailing hour. Renewing
+an existing target costs none of these. A target whose lease lapsed more
+than the archive retention ago, and whose archive retention has emptied,
+gives its slot back, so abandoned keys cannot fill the store for good. It
+dials an MG only through its own relays, never at the addresses or relays
+the endpoint's owner publishes, so a registrant cannot point it at other
+hosts. Its MG series carry `fman_verified="false"`. For now it does not
+serve the federation export, because any key could make it hand
+attacker-chosen invites to a downstream consumer. It still stores each
+seat's invite under the same snapshot lifecycle as the badged collector,
+so an export can be added later; federation-level guardian monitoring
+stays available through its metrics. Its seat-capacity and seat-readiness
+exports keep their shape but report unverified MGs.
 
 ## Metrics ownership and identity
 
@@ -160,7 +188,15 @@ already attributes the seat's metrics and carries no stronger guarantee.
 MG cannot remove registration and exposition for healthy targets from service.
 The private exposition reports each seat's observation timestamp and stale bit.
 It also reports `seat_fresh` for every seat of the MG's latest successful seat
-listing, including a seat with no observation yet. `seat_fresh=1` needs a
+listing, including a seat with no observation yet, labelled with the `state`
+the MG stated for it in that listing
+([SPEC-guardian-telemetry-proxy](../crates/mg/specs/SPEC-guardian-telemetry-proxy.md)).
+The label takes one of a fixed set of values, `unknown` for a seat an MG
+release before seat states listed without an invite and for a listing stored
+before the collector recorded states. Only `running` seats are scraped, and
+only a running seat's failed collection keeps a target poll from being
+complete: a seat stopped by a transfer, forming, or ended is listed with its
+state and never holds `target_fresh` at 0. `seat_fresh=1` needs a
 snapshot that passed the same persisted-row revalidation as the forwarded
 samples, so a rejected, future-dated or missing observation reports 0.
 `snapshot_stale=1`, `seat_fresh=0` and `target_fresh=0` use the same threshold:
@@ -178,7 +214,7 @@ and lease expiry suppress snapshots from every scrape ordered after that
 lifecycle transition. A scrape that overlaps the transition may finish with its
 coherent pre-transition body; it never combines lifecycle states from opposite
 sides of the transition. Renewal after expiry starts without the previous
-snapshot. The collector bounds all persisted metric state to 64 MiB and 200,000
+snapshot. The collector bounds all persisted metric state to 128 MiB and 400,000
 samples. A commit that would exceed the bound stores the snapshots that fit.
 Within one commit it applies replacements of already stored seats before new
 seats, so new seats do not take capacity ahead of them. A snapshot that does not

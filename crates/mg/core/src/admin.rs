@@ -59,11 +59,6 @@ pub enum AdminRequest {
     ShowCapacity,
     /// The latest new-seat readiness report, absent before the first run.
     ShowSeatReadiness,
-    /// Forget this MG's uptime history, so it restarts at 95% as on a new MG,
-    /// and rerun the readiness checks now. For an outage the MG's badge issuer
-    /// agrees was not the host's fault; uptime is self-reported, and the
-    /// issuer may revoke the badge of an MG that resets it otherwise.
-    ResetUptime,
     /// Replace the operator's admission ceiling without moving it below
     /// active seats. `null` is automatic: the memory and policy limits decide.
     SetCapacity {
@@ -88,13 +83,19 @@ pub enum AdminRequest {
     PayoutDestination,
     /// Replace or clear the global Lightning destination.
     SetPayoutDestination { destination: Option<String> },
-    /// Sweep one setup-payment wallet through an automatically selected gateway.
+    /// Pay one setup-payment wallet out: over Lightning through an
+    /// automatically selected gateway, or as one bearer ecash token of the
+    /// whole balance.
     SweepPaymentFees {
         #[ts(type = "FederationId")]
         federation_id: FederationId,
         /// Caller-generated idempotency identity.
         #[ts(type = "string")]
         request_id: crate::wallet::PayoutRequestId,
+        /// Absent means Lightning.
+        #[serde(default)]
+        #[ts(optional, type = "\"lightning\" | \"ecash\"")]
+        method: crate::wallet::PayoutRail,
     },
     /// Read one durable payout request and its exact native operation.
     PayoutStatus {
@@ -103,6 +104,23 @@ pub enum AdminRequest {
     },
     /// Await one durable payout request's exact native operation.
     AwaitPayout {
+        #[ts(type = "string")]
+        request_id: crate::wallet::PayoutRequestId,
+    },
+    /// Payouts of both methods, newest first: the 20 newest, plus every older
+    /// ecash payout still in progress. List items never carry an ecash token;
+    /// `PayoutStatus` returns it.
+    ListPayouts,
+    /// Mark an ecash payout redeemed: sets `confirmed_at_ms` on its job. The
+    /// daemon takes the operator's word for it; a cancel stays possible.
+    ConfirmEcashPayout {
+        #[ts(type = "string")]
+        request_id: crate::wallet::PayoutRequestId,
+    },
+    /// Take an issued ecash payout back into the wallet it left. Answers
+    /// `already_spent` when the token was redeemed first. Accepted after
+    /// `ConfirmEcashPayout` too, for a token that never arrived.
+    CancelEcashPayout {
         #[ts(type = "string")]
         request_id: crate::wallet::PayoutRequestId,
     },
@@ -118,6 +136,24 @@ pub enum AdminRequest {
     DecommissionSeat {
         #[ts(type = "SeatId")]
         seat_id: SeatId,
+    },
+    /// The SeatGrants this MG issued (SPEC-seat-grant), oldest first, each
+    /// with its state and, while unused, its shareable code. The list grants
+    /// nothing; it starts empty after a restore.
+    ListSeatGrants,
+    /// Issue a SeatGrant: one free seat for whichever FA redeems its code.
+    /// `label` is the operator's own, 1 to 32 characters or `null`, and is
+    /// shown to the FA that redeems it.
+    CreateSeatGrant {
+        #[ts(type = "string | null")]
+        label: Option<String>,
+    },
+    /// Revoke one unused SeatGrant, so its code is refused. Repeating it
+    /// succeeds; a used grant is refused.
+    RevokeSeatGrant {
+        /// The grant's nonce, 64 lowercase hex characters.
+        #[ts(type = "string")]
+        grant_nonce: fedi_decentralized_service_manifold_guardian::SeatGrantNonce,
     },
     /// Rotate the MG-wide telemetry capability and immediately schedule a
     /// fresh verified registration without returning the bearer.
@@ -144,13 +180,18 @@ pub enum AdminRequest {
         #[ts(type = "SeatId")]
         seat_id: SeatId,
     },
-    /// Sweep collected guardian-fee ecash through an automatically selected gateway.
+    /// Pay one seat's collected guardian-fee ecash out, by the same methods
+    /// as `SweepPaymentFees`.
     SweepGuardianFees {
         #[ts(type = "SeatId")]
         seat_id: SeatId,
         /// Caller-generated idempotency identity.
         #[ts(type = "string")]
         request_id: crate::wallet::PayoutRequestId,
+        /// Absent means Lightning.
+        #[serde(default)]
+        #[ts(optional, type = "\"lightning\" | \"ecash\"")]
+        method: crate::wallet::PayoutRail,
     },
     /// The operator's linked Fedi app, the open link offer, and whether this
     /// host can notify a phone at all (SPEC-guardian-link).
@@ -169,8 +210,14 @@ pub enum AdminRequest {
     /// Schedule one bounded relay fetch that verifies and durably retains any
     /// Holder authorizations addressed to this MG.
     RefreshHolderAuthorizations,
+    /// Leave the Holder-authorization onboarding stage without an
+    /// authorization, to run this MG without a badge. Its fleet opens but
+    /// publishes no advertisement until a later `RefreshHolderAuthorizations`
+    /// enrolls one.
+    SkipHolderAuthorization,
     /// Finish first-run setup with the admission limit and initial price. This
-    /// is accepted only after a Holder authorization has been retained.
+    /// is accepted only after the Holder-authorization stage has been settled,
+    /// by a retained authorization or an explicit skip.
     /// `max_seats` `null` is automatic. `monthly_data_budget` is the answer
     /// [`AdminRequest::SetDataBudget`] takes; setup does not finish without
     /// one.
@@ -503,10 +550,6 @@ pub(crate) async fn dispatch(
             fleet.ready_for_new_seats().await,
             fleet.seat_readiness(),
         )),
-        AdminRequest::ResetUptime => {
-            fleet.reset_uptime().await?;
-            Ok(reset_uptime_json())
-        }
         AdminRequest::SetCapacity { max_seats } => {
             fleet.set_max_seats(max_seats).await?;
             Ok(capacity_json(&fleet.availability_snapshot().await))
@@ -532,9 +575,10 @@ pub(crate) async fn dispatch(
         AdminRequest::SweepPaymentFees {
             federation_id,
             request_id,
+            method,
         } => Ok(serde_json::to_value(
             fleet
-                .payout_payment_fees(&federation_id, &request_id)
+                .payout_payment_fees(&federation_id, &request_id, method)
                 .await?,
         )?),
         AdminRequest::PayoutStatus { request_id } => Ok(serde_json::to_value(
@@ -542,6 +586,13 @@ pub(crate) async fn dispatch(
         )?),
         AdminRequest::AwaitPayout { request_id } => Ok(serde_json::to_value(
             fleet.await_payout_job(&request_id).await?,
+        )?),
+        AdminRequest::ListPayouts => Ok(serde_json::to_value(fleet.list_payouts().await?)?),
+        AdminRequest::ConfirmEcashPayout { request_id } => Ok(serde_json::to_value(
+            fleet.confirm_ecash_payout(&request_id).await?,
+        )?),
+        AdminRequest::CancelEcashPayout { request_id } => Ok(serde_json::to_value(
+            fleet.cancel_ecash_payout(&request_id).await?,
         )?),
         AdminRequest::ListSeats => Ok(seats_json(
             fleet.seat_summaries().await?,
@@ -559,6 +610,16 @@ pub(crate) async fn dispatch(
         }
         AdminRequest::DecommissionSeat { seat_id } => Ok(decommission_seat_json(
             fleet.decommission_seat(&seat_id).await?,
+        )),
+        AdminRequest::ListSeatGrants => Ok(seat_grants_json(fleet.seat_grants().await?)),
+        AdminRequest::CreateSeatGrant { label } => {
+            let label = label
+                .map(fedi_decentralized_service_manifold_guardian::SeatGrantLabel::new)
+                .transpose()?;
+            Ok(seat_grant_json(fleet.create_seat_grant(label).await?))
+        }
+        AdminRequest::RevokeSeatGrant { grant_nonce } => Ok(seat_grant_json(
+            fleet.revoke_seat_grant(&grant_nonce).await?,
         )),
         AdminRequest::ReenrollTelemetry => {
             fleet.reenroll_telemetry().await?;
@@ -590,8 +651,11 @@ pub(crate) async fn dispatch(
         AdminRequest::SweepGuardianFees {
             seat_id,
             request_id,
+            method,
         } => Ok(serde_json::to_value(
-            fleet.payout_guardian_fees(&seat_id, &request_id).await?,
+            fleet
+                .payout_guardian_fees(&seat_id, &request_id, method)
+                .await?,
         )?),
         AdminRequest::GuardianLink => Ok(guardian_link_json(fleet.guardian_link_status().await?)),
         AdminRequest::CreateGuardianLinkOffer => {
@@ -610,7 +674,7 @@ pub(crate) async fn dispatch(
             authorizations.refresh().await?;
             Ok(fleet_status_json(fleet, &directory.borrow()))
         }
-        AdminRequest::ConfigureInitialOffer { .. } => {
+        AdminRequest::SkipHolderAuthorization | AdminRequest::ConfigureInitialOffer { .. } => {
             Err(crate::restore::RestoreError::AlreadyOnboarded.into())
         }
         AdminRequest::ShowMnemonic => Ok(mnemonic_json(&fleet.identity().phrase())),
@@ -634,6 +698,7 @@ fn fleet_status_json(fleet: &Fleet, directory: &DirectoryPresence) -> Value {
         &env!("CARGO_PKG_VERSION")
             .parse::<MgVersion>()
             .expect("workspace package version is valid SemVer"),
+        fleet.config().manifold_environment.badgeless_mg(),
     )
 }
 
@@ -651,7 +716,7 @@ pub fn plans_json(plans: Vec<Plan>) -> Value {
 /// string. `cpu_max_seats` is `null` while the publication sets no per-seat
 /// CPU budget, and `cpu_benchmark`, the measured CPU capacity, before the
 /// first measurement. `disk_max_seats` is `null` while the data filesystem is
-/// not measured.
+/// not measured. `unlock_max_seats` is the seats unlocked so far.
 pub(crate) fn capacity_json(snapshot: &crate::fleet::AvailabilitySnapshot) -> Value {
     let limits = &snapshot.limits;
     json!({
@@ -665,6 +730,7 @@ pub(crate) fn capacity_json(snapshot: &crate::fleet::AvailabilitySnapshot) -> Va
             "single_core_iterations_per_sec": cpu.single_core_iterations_per_sec,
         })),
         "disk_max_seats": limits.disk_max_seats,
+        "unlock_max_seats": limits.unlock_max_seats,
         "monthly_data_budget": limits.monthly_data_budget,
         "seat_monthly_data_gb": limits.policy_seat_monthly_data_gb,
         "data_max_seats": limits.data_max_seats(),
@@ -779,10 +845,30 @@ pub fn decommission_seat_json(newly_decommissioned: bool) -> Value {
     json!({ "decommissioned": true, "already_decommissioned": !newly_decommissioned })
 }
 
-/// The readiness checks rerun on their own; `ShowSeatReadiness` shows the
-/// verdict once they finish.
-pub fn reset_uptime_json() -> Value {
-    json!({ "uptime_reset": "rechecking" })
+/// `ListSeatGrants`: every issued grant, as [`seat_grant_json`] states it.
+pub fn seat_grants_json(grants: Vec<crate::fleet::IssuedSeatGrant>) -> Value {
+    json!({ "grants": grants.into_iter().map(seat_grant_json).collect::<Vec<_>>() })
+}
+
+/// One issued grant, the answer of `CreateSeatGrant` and `RevokeSeatGrant`
+/// too. `issued_at` is the signed grant's, in Unix seconds. Only an unused
+/// grant carries its code (`uri`): a used or revoked one has nothing left to
+/// share.
+pub fn seat_grant_json(grant: crate::fleet::IssuedSeatGrant) -> Value {
+    use crate::fleet::IssuedSeatGrantStatus;
+    let status = match grant.status {
+        IssuedSeatGrantStatus::Unused { code } => {
+            json!({ "state": "unused", "uri": code.to_uri() })
+        }
+        IssuedSeatGrantStatus::Used { seat_id } => json!({ "state": "used", "seat_id": seat_id }),
+        IssuedSeatGrantStatus::Revoked => json!({ "state": "revoked" }),
+    };
+    json!({
+        "grant_nonce": grant.grant.grant_nonce,
+        "label": grant.grant.label,
+        "issued_at": grant.grant.issued_at.0,
+        "status": status,
+    })
 }
 
 /// The rotated bearer is deliberately absent from the operator response.
@@ -888,6 +974,7 @@ pub fn onboarding_json(
     service_pubkey: &str,
     directory: &DirectoryPresence,
     current_mg_version: &MgVersion,
+    badgeless_mg: bool,
 ) -> Value {
     let update_required = directory
         .latest_mg_version
@@ -924,6 +1011,10 @@ pub fn onboarding_json(
         "service_pubkey": service_pubkey,
         "service_nostr_pubkey": directory.service_nostr_pubkey.to_string(),
         "nostr": status,
+        // Whether this environment lets an MG run without a badge
+        // (`ManifoldEnvironment::badgeless_mg`). The dashboard shows the
+        // badgeless setup path and states only when it does.
+        "badgeless_mg": badgeless_mg,
         "fman_version": {
             "current": current_mg_version.to_string(),
             "latest": directory.latest_mg_version.as_ref().map(ToString::to_string),
@@ -1047,6 +1138,11 @@ pub fn summary_json(summary: SeatSummary) -> Value {
         "decommissioned": summary.decommissioned,
         "completion_callback": completion_callback_json(summary.completion_callback),
         "backup": backup,
+        // A seat given away by a SeatGrant rather than sold.
+        "seat_grant": summary.seat_grant.map(|grant| json!({
+            "grant_nonce": grant.grant_nonce,
+            "label": grant.label,
+        })),
     })
 }
 
@@ -1098,7 +1194,7 @@ pub fn report_json(report: SeatReport) -> Value {
                 SeatHealth::Failed => "failed",
             };
             let phase = match phase {
-                SeatPhase::Transfer { status } => json!({ "phase": status }),
+                SeatPhase::Transfer { status } => json!({ "phase": status.service_status() }),
                 SeatPhase::Created => json!({ "phase": "created" }),
                 SeatPhase::DkgInProgress => json!({ "phase": "dkg_in_progress" }),
                 SeatPhase::DataLoss { invite_code } => json!({

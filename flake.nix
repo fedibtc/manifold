@@ -21,10 +21,20 @@
       url = "github:fedibtc/peerbadge-sdk";
       flake = false;
     };
-    fedimint.url = "github:fedibtc/fedimint/v0.12.0-fedi28";
-    # SP-enabled fedimintd for the live stability-pool E2E. The stability-pool
-    # server module lives only in the fedixyz/fedi monorepo; its `fedi-fedimintd`
-    # package bundles it (enabled at runtime by FEDI_STABILITY_POOL_V2_MODULE_ENABLE).
+    # Fedi's 0.13 fork: v0.12.0-fedi34 merged into upstream releases/v0.13,
+    # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
+    # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
+    # MGs.
+    fedimint.url = "github:fedibtc/fedimint/v0.13.1-fedi3.2";
+    # Stability Pool v2 module crates. MG bundles the server module; FLIP and
+    # fa-client use the client.
+    stability-pool = {
+      url = "github:fedibtc/stability-pool/212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
+      flake = false;
+    };
+    # Source of the fedi-social server module that MG bundles, and the
+    # SP-enabled fedimintd for the live stability-pool E2E. The fedixyz/fedi
+    # monorepo's `fedi-fedimintd` package bundles the stability-pool server module (enabled at runtime by FEDI_STABILITY_POOL_V2_MODULE_ENABLE).
     # `fedimint-pkgs` follows our `fedimint` input for Fedi's Nix dependencies.
     # `fedi-fedimintd` still builds its Rust graph from this Fedi revision's
     # Cargo.lock, so that graph is not necessarily identical to FLIP's pin.
@@ -44,6 +54,7 @@
       selfci,
       peerbadge-sdk-src,
       fedimint,
+      stability-pool,
       fedi,
     }:
     flake-utils.lib.eachDefaultSystem (
@@ -83,6 +94,16 @@
           "linked-specs-review"
           "linked-specs-claims"
           "linked-specs-claims-verification"
+        ];
+        retiredReviewSkillNames = [
+          # Names before and after the multipart-review rename.
+          "dpc-general-multipart-review"
+          "dpc-review-coordination"
+          "dpc-review-architecture"
+          "dpc-review-judgment"
+          "dpc-review-maintainability"
+          "dpc-review-rust-style"
+          "dpc-review-reliability"
           "multipart-review"
           "multipart-review-coordination"
           "multipart-review-architecture"
@@ -90,6 +111,10 @@
           "multipart-review-maintainability"
           "multipart-review-rust-style"
           "multipart-review-reliability"
+        ];
+        retiredSkillPackages = [
+          "dpc-public-skills"
+          "maan2003-skills"
         ];
         linkProjectSkills = pkgs.writeShellScriptBin "link-project-skills" ''
           set -eu
@@ -99,20 +124,22 @@
           source_dir="${dpc-public-skills.packages.${system}.skills}/share/agents/skills"
           ${pkgs.coreutils}/bin/mkdir -p "$skills_dir"
 
-          remove_old_link() {
-            target="$skills_dir/$1"
-            if [ -L "$target" ]; then
-              ${pkgs.coreutils}/bin/rm -f "$target"
-            elif [ -e "$target" ]; then
-              printf 'refusing to replace non-symlink: %s\n' "$target" >&2
-              exit 1
+          remove_imported_link() {
+            local target="$skills_dir/$1" destination
+            # Read the direct target without resolving it: the store path may
+            # have been collected. Preserve even trailing newlines for matching.
+            if [ -L "$target" ] &&
+               IFS= read -r -d "" destination < <(${pkgs.coreutils}/bin/readlink -z "$target") &&
+               [[ "$destination" =~ ^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-"$2"$ ]]; then
+              ${pkgs.coreutils}/bin/rm -f -- "$target"
             fi
           }
 
-          remove_old_link dpc-public-skills
-          remove_old_link maan2003-skills
-          for name in dpc-general-multipart-review dpc-review-coordination dpc-review-architecture dpc-review-judgment dpc-review-maintainability dpc-review-rust-style dpc-review-reliability; do
-            remove_old_link "$name"
+          for name in ${pkgs.lib.escapeShellArgs retiredSkillPackages}; do
+            remove_imported_link "$name" "$name/share/agents/skills"
+          done
+          for name in ${pkgs.lib.escapeShellArgs retiredReviewSkillNames}; do
+            remove_imported_link "$name" "dpc-public-skills/share/agents/skills/$name"
           done
 
           for name in ${pkgs.lib.escapeShellArgs projectSkillNames}; do
@@ -135,11 +162,18 @@
             ${pkgs.coreutils}/bin/touch "$exclude_file"
 
             tmp_file="$(${pkgs.coreutils}/bin/mktemp "$exclude_file.XXXXXX")"
-            ${pkgs.gnugrep}/bin/grep -Fvx \
-              -e '/.agents/skills/dpc-public-skills' \
-              -e '/.agents/skills/maan2003-skills' \
-              "$exclude_file" >"$tmp_file" || true
-            ${pkgs.coreutils}/bin/mv -f "$tmp_file" "$exclude_file"
+            if ${pkgs.gnugrep}/bin/grep -aFvx \
+              ${
+                pkgs.lib.concatMapStringsSep " " (name: "-e ${pkgs.lib.escapeShellArg "/.agents/skills/${name}"}") (
+                  retiredSkillPackages ++ retiredReviewSkillNames
+                )
+              } \
+              "$exclude_file" >"$tmp_file" || [ "$?" -eq 1 ]; then
+              ${pkgs.coreutils}/bin/mv -f "$tmp_file" "$exclude_file"
+            else
+              ${pkgs.coreutils}/bin/rm -f "$tmp_file"
+              exit 1
+            fi
 
             for name in ${pkgs.lib.escapeShellArgs projectSkillNames}; do
               pattern="/.agents/skills/$name"
@@ -173,6 +207,11 @@
         # buckets (about 40 MiB resident per open database), and its C API
         # cannot set the count. Every bundled fedimintd and the MG client
         # database open one, so lower the default in the source Cargo builds.
+        # The second patch backports RocksDB 10.9.1's fix for a checkpoint
+        # that can wait forever on a purge with nothing to delete, such as a
+        # reader dropping its view of the database from before a flush.
+        # fedimintd flushes and checkpoints at the end of every session, so
+        # a guardian could hang there.
         librocksdbSysPatched = pkgs.applyPatches {
           name = "librocksdb-sys-small-occ-lock-buckets";
           src = pkgs.fetchCrate {
@@ -180,30 +219,22 @@
             version = "0.17.3+10.4.2";
             hash = "sha256-sqEgsbKycWQTh9s4mZNVLo+fxMfEgR/wlPlViE/hYEM=";
           };
-          patches = [ ./patches/librocksdb-sys-occ-lock-buckets.patch ];
-        };
-        # AlephBFT marks a peer as a forker when it proves the peer signed two
-        # units for one round, but reports the fact only in an info-level log
-        # that fedimintd's filter hides, while fedimint's `status` still shows
-        # the forker as contributing. Emit a safe event when a forker is
-        # marked, so a federation stalled on too few honest creators is
-        # visible in seat telemetry.
-        alephBftPatched = pkgs.applyPatches {
-          name = "fedimint-aleph-bft-forker-safe-event";
-          src = pkgs.fetchCrate {
-            pname = "fedimint-aleph-bft";
-            version = "0.36.0";
-            hash = "sha256-cg3E1x+N55JOe+q6eJW7gzy/e+IhSJbcpihcKta1D8Q=";
-          };
-          patches = [ ./patches/fedimint-aleph-bft-forker-safe-event.patch ];
+          patches = [
+            ./patches/librocksdb-sys-occ-lock-buckets.patch
+            ./patches/librocksdb-sys-find-obsolete-files-signal.patch
+          ];
         };
         # MG 0.1.5 hotfix: new federations record stability-pool module
         # version 2.1, as MG 0.1.3 does, so mixed 0.1.3 and 0.1.4 guardians
         # agree on the DKG consensus checksum. Votes still activate 2.2.
-        fediPatched = pkgs.applyPatches {
-          name = "fedi-stability-pool-config-version";
-          src = fedi;
-          patches = [ ./patches/fedi-stability-pool-config-version.patch ];
+        stabilityPoolPatched = pkgs.applyPatches {
+          name = "stability-pool-config-version";
+          src = stability-pool;
+          patches = [
+            ./patches/stability-pool-config-version.patch
+            # Adapts the stability-pool module to the Fedimint 0.13 API.
+            ./patches/stability-pool-fedimint-0.13.patch
+          ];
         };
         linkExternalDeps = pkgs.writeShellScriptBin "link-external-deps" ''
           set -eu
@@ -235,9 +266,9 @@
 
           link_dependency peerbadge-sdk ${peerbadge-sdk-src}
           link_dependency fedimint ${fedimintPatched}
-          link_dependency fedi ${fediPatched}
+          link_dependency stability-pool ${stabilityPoolPatched}
+          link_dependency fedi ${fedi}
           link_dependency librocksdb-sys ${librocksdbSysPatched}
-          link_dependency fedimint-aleph-bft ${alephBftPatched}
         '';
 
         flakeboxLib = flakebox.lib.mkLib pkgs {
@@ -290,7 +321,7 @@
           "crates"
           # The cloud telemetry policy checks its reviewed source manifest from
           # Rust tests, so it must be present in the filtered Nix build source.
-          "docs/telemetry/fedimint-metrics-v0.12.0-fedi28.tsv"
+          "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.2.tsv"
           # Same arrangement for the captured guardian response those tests
           # replay through the shipped policy. The manifest above records what
           # the pinned source registers; this records what a running producer
@@ -360,6 +391,17 @@
             defe = craneLib.buildPackage {
               cargoArtifacts = workspaceDeps;
               cargoExtraArgs = "-p defe";
+            };
+
+            manifoldTestIssuer = craneLib.buildPackage {
+              cargoArtifacts = workspaceDeps;
+              cargoExtraArgs = "-p devmon --bin manifold-test-issuer";
+            };
+
+            faCli = craneLib.buildPackage {
+              cargoArtifacts = workspaceDeps;
+              cargoExtraArgs = "-p fa-cli --bin fa-cli";
+              env.FEDIMINT_BUILD_FORCE_GIT_HASH = fedimintSourceRev;
             };
 
             pushGateway = craneLib.buildPackage {
@@ -996,14 +1038,16 @@
         # Single source of truth for the bundled fedimintd's fork release.
         # `fleetManagerReleaseSync` binds this to the Fedimint source revision,
         # the package README, and the OCI label. DKG uses a separate typed
-        # major/minor/vendor identity, independent of the fork tag revision.
-        fedimintdRelease = "0.12.0-fedi28";
+        # major/minor/vendor identity, independent of the fork tag revision: this
+        # 0.13 line advertises the 0.12 one, so it forms federations with 0.12 MGs.
+        fedimintdRelease = "0.13.1-fedi3.2";
         fedimintdDkgVersion = "0.12.0+fedi";
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
-        fedimintdMetricVersion = "0.12.0";
-        fedimintSourceRev = "5bdb75485c4aaaeead4ab655fff6c62852de80b0";
-        stabilityPoolSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
+        fedimintdMetricVersion = "0.13.1";
+        fedimintSourceRev = "e025b194424451cb07c7ccfeeb23b3b39d453ada";
+        stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
+        fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
         # Nextest, CLI checks, and OCI runtime-contract checks all stay on the
         # CI Cargo profile. `runtimeBins` enables the two package-qualified UI
@@ -1214,10 +1258,11 @@
             ''
               set -euo pipefail
 
-              manifest=${./docs/telemetry/fedimint-metrics-v0.12.0-fedi28.tsv}
+              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.2.tsv}
               privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
               source=${fedimint.outPath}
-              stability_pool_source=${fediPatched}
+              stability_pool_source=${stabilityPoolPatched}
+              fedi_social_source=${fedi}
 
               field() {
                 ${pkgs.gawk}/bin/awk -F '\t' -v key="$1" '$1 == key { print $2 }' "$manifest"
@@ -1237,17 +1282,26 @@
               grep -q -- "\"rev\": \"${fedimintSourceRev}\"" ${./flake.lock}
               grep -q -- "\"rev\": \"${stabilityPoolSourceRev}\"" ${./flake.lock}
               grep -q -- "fedibtc/fedimint/v${fedimintdRelease}" ${./flake.nix}
-              grep -q -- "fedixyz/fedi/${stabilityPoolSourceRev}" ${./flake.nix}
+              grep -q -- "fedibtc/stability-pool/${stabilityPoolSourceRev}" ${./flake.nix}
               grep -q -- $'producer\tfedimint\tfedibtc/fedimint\tv${fedimintdRelease}\t${fedimintSourceRev}' "$manifest"
-              grep -q -- $'producer\tstability_pool\tfedixyz/fedi\t${stabilityPoolSourceRev}\t${stabilityPoolSourceRev}' "$manifest"
-              grep -Fq -- "stability-pool-client = { git = \"https://github.com/fedixyz/fedi\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
-              grep -Fq -- "stability-pool-server = { git = \"https://github.com/fedixyz/fedi\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
-              grep -Fq -- "stability-pool-common = { git = \"https://github.com/fedixyz/fedi\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
-              if ${pkgs.ripgrep}/bin/rg -n 'github\.com/fedixyz/fedi' ${./crates} --glob Cargo.toml; then
-                echo "crate manifests must inherit Fedi dependencies from the workspace" >&2
+              grep -q -- $'producer\tstability_pool\tfedibtc/stability-pool\t${stabilityPoolSourceRev}\t${stabilityPoolSourceRev}' "$manifest"
+              grep -Fq -- "stability-pool-client = { git = \"https://github.com/fedibtc/stability-pool\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
+              grep -Fq -- "stability-pool-server = { git = \"https://github.com/fedibtc/stability-pool\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
+              grep -Fq -- "stability-pool-common = { git = \"https://github.com/fedibtc/stability-pool\", rev = \"${stabilityPoolSourceRev}\"" ${./Cargo.toml}
+              if ${pkgs.ripgrep}/bin/rg -n 'github\.com/fedibtc/stability-pool' ${./crates} --glob Cargo.toml; then
+                echo "crate manifests must inherit stability-pool dependencies from the workspace" >&2
                 exit 1
               fi
-              test -d "$stability_pool_source/crates/modules/stability-pool/server"
+              test -d "$stability_pool_source/crates/server"
+              grep -q -- "\"rev\": \"${fediSourceRev}\"" ${./flake.lock}
+              grep -q -- "fedixyz/fedi/${fediSourceRev}" ${./flake.nix}
+              grep -q -- $'producer\tfedi_social\tfedixyz/fedi\t${fediSourceRev}\t${fediSourceRev}' "$manifest"
+              grep -Fq -- "fedi-social-server = { git = \"https://github.com/fedixyz/fedi\", rev = \"${fediSourceRev}\"" ${./Cargo.toml}
+              if ${pkgs.ripgrep}/bin/rg -n 'github\.com/fedixyz/fedi' ${./crates} --glob Cargo.toml; then
+                echo "crate manifests must inherit fedi-social dependencies from the workspace" >&2
+                exit 1
+              fi
+              test -d "$fedi_social_source/crates/modules/fedi-social/server"
               source_metric_version=$(
                 ${pkgs.gawk}/bin/awk '
                   /^\[workspace\.package\]$/ { in_workspace_package = 1; next }
@@ -1265,12 +1319,9 @@
                   exit 1
                 }
 
-              stability_pool_closure="$TMPDIR/stability-pool-closure"
-              ${pkgs.python3}/bin/python3 - \
-                "$stability_pool_source" \
-                ${./Cargo.lock} \
-                "${stabilityPoolSourceRev}" \
-                > "$stability_pool_closure" <<'PY'
+              # Prints the normal and target-specific runtime closure of one
+              # bundled module's root package within its pinned source.
+              cat > "$TMPDIR/runtime-closure.py" <<'PY'
               import pathlib
               import sys
               import tomllib
@@ -1281,7 +1332,7 @@
               revision = sys.argv[3]
               expected_source = None  # Nix-patched, pinned path packages
               expected_dependency_source = (
-                  f"git+https://github.com/fedixyz/fedi?rev={revision}"
+                  f"git+{sys.argv[4]}?rev={revision}"
               )
               with open(source_root / "Cargo.toml", "rb") as manifest_file:
                   workspace_manifest = tomllib.load(manifest_file)
@@ -1312,7 +1363,7 @@
               workspace_alias_fixture = tomllib.loads(
                   """
                   [workspace.dependencies]
-                  pool-common-alias = { package = "stability-pool-common", version = "0.3" }
+                  pool-common-alias = { package = "fedi-stability-pool-common", version = "0.1" }
                   """
               )["workspace"]["dependencies"]
               assert (
@@ -1321,7 +1372,7 @@
                       {"workspace": True},
                       workspace_alias_fixture,
                   )
-                  == "stability-pool-common"
+                  == "fedi-stability-pool-common"
               )
 
               packages = {}
@@ -1336,7 +1387,7 @@
                   packages[name] = (path, manifest)
 
               closure = set()
-              pending = ["stability-pool-server"]
+              pending = [sys.argv[5]]
               while pending:
                   name = pending.pop()
                   if name in closure:
@@ -1410,13 +1461,36 @@
                   path, _ = packages[name]
                   print(f"{name}\t{path.parent.relative_to(source_root)}")
               PY
-              ${pkgs.gawk}/bin/awk -F '\t' \
-                '$1 == "package" && $2 == "stability_pool" { print $3 "\t" $4 }' \
-                "$manifest" \
-                | sort -u > "$TMPDIR/expected-stability-pool-closure"
-              ${pkgs.diffutils}/bin/diff -u \
-                "$TMPDIR/expected-stability-pool-closure" \
-                "$stability_pool_closure"
+              # Requires a producer's manifest package rows to equal the
+              # Cargo-selected runtime closure of its root package.
+              check_runtime_closure() {
+                producer="$1"
+                source_root="$2"
+                git_url="$3"
+                revision="$4"
+                root_package="$5"
+
+                ${pkgs.python3}/bin/python3 "$TMPDIR/runtime-closure.py" \
+                  "$source_root" \
+                  ${./Cargo.lock} \
+                  "$revision" \
+                  "$git_url" \
+                  "$root_package" \
+                  > "$TMPDIR/$producer-closure"
+                ${pkgs.gawk}/bin/awk -F '\t' -v producer="$producer" \
+                  '$1 == "package" && $2 == producer { print $3 "\t" $4 }' \
+                  "$manifest" \
+                  | sort -u > "$TMPDIR/expected-$producer-closure"
+                ${pkgs.diffutils}/bin/diff -u \
+                  "$TMPDIR/expected-$producer-closure" \
+                  "$TMPDIR/$producer-closure"
+              }
+              check_runtime_closure stability_pool "$stability_pool_source" \
+                https://github.com/fedibtc/stability-pool "${stabilityPoolSourceRev}" \
+                fedi-stability-pool-server
+              check_runtime_closure fedi_social "$fedi_social_source" \
+                https://github.com/fedixyz/fedi "${fediSourceRev}" \
+                fedi-social-server
 
               actual="$TMPDIR/actual"
               expected="$TMPDIR/expected"
@@ -1476,7 +1550,10 @@
                 extract_metrics fedimint "$source"
                 while IFS=$'\t' read -r _ path; do
                   extract_metrics stability_pool "$stability_pool_source/$path"
-                done < "$stability_pool_closure"
+                done < "$TMPDIR/stability_pool-closure"
+                while IFS=$'\t' read -r _ path; do
+                  extract_metrics fedi_social "$fedi_social_source/$path"
+                done < "$TMPDIR/fedi_social-closure"
               } | sort -u > "$actual"
               ${pkgs.gawk}/bin/awk -F '\t' '$1 == "metric" { print $3 "\t" $4 }' "$manifest" \
                 | sort -u > "$expected"
@@ -1631,10 +1708,6 @@
         # this output and serving it from their own listener, so there is no
         # second origin and no reverse proxy to keep in step.
         #
-        # Unlike the daemon closures this derivation carries no private
-        # PeerBadge SDK -- `src` is the JavaScript workspace alone -- so
-        # SECURITY.md's prohibition on pushing to the public Cachix does not
-        # apply to it.
         # Include the lockfile digest in the fixed-output derivation name. Nix
         # may otherwise reuse an already-valid dependency store path when the
         # lockfile changes but the manually maintained hash does not, masking a
@@ -1647,7 +1720,7 @@
           fetcherVersion = 2;
           # Refresh whenever operator-ui/pnpm-lock.yaml changes; the build error
           # prints the replacement.
-          hash = "sha256-2uuWz8DS7znGIxxN8d7UskHko52+Jskk3NsLdi0f1dk=";
+          hash = "sha256-uG4NFzjg1dyxVQYd3aT2z9+8/NDq9/cZ02mqY/zJoUw=";
         };
 
         operatorUi = pkgs.stdenv.mkDerivation {
@@ -1741,6 +1814,9 @@
           push-gateway = multiBuild.pushGateway;
           fleet-manager = multiBuild.fleetManager;
           fman-cli = multiBuild.fleetManager;
+          defe = multiBuild.defe;
+          manifold-test-issuer = multiBuild.manifoldTestIssuer;
+          fa-cli = multiBuild.faCli;
           setup-payment-publisher = multiBuild.setupPaymentPublisher;
           # The flake-pinned fedimint binaries, re-exposed so E2E runs can point
           # MG_E2E_FEDIMINTD_BIN / MG_E2E_FEDIMINT_CLI_BIN at the exact build
@@ -1882,8 +1958,12 @@
     );
 
   nixConfig = {
-    extra-substituters = [ "https://fedimint.cachix.org" ];
+    extra-substituters = [
+      "https://fedibtc-public.cachix.org"
+      "https://fedimint.cachix.org"
+    ];
     extra-trusted-public-keys = [
+      "fedibtc-public.cachix.org-1:mfQdWhP6FRvPKgQJ02b7K14BWZTll/nZx64E/7AU9KE="
       "fedimint.cachix.org-1:FpJJjy1iPVlvyv4OMiN5y9+/arFLPcnZhZVVCHCDYTs="
     ];
   };

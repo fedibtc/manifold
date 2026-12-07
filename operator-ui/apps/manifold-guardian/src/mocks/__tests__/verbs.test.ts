@@ -1,4 +1,4 @@
-import type { MonthlyDataBudget } from '@operator-ui/types';
+import type { MonthlyDataBudget, SeatGrantEntry } from '@operator-ui/types';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getState, resetState } from '@/mocks/state';
 import { dispatch } from '@/mocks/world/verbs';
@@ -105,6 +105,30 @@ describe('staged onboarding dispatch', () => {
     expect(refreshed.Ok.stage).toBe('initial_offer');
   });
 
+  it('should advance to the offer stage on a skip, with no authorization retained', () => {
+    onboardToAuthorizationStage();
+    getState().relayAuthorization = 'absent';
+
+    const skipped = dispatch('SkipHolderAuthorization') as { Ok: Record<string, unknown> };
+    const retried = dispatch('SkipHolderAuthorization') as { Ok: Record<string, unknown> };
+
+    expect(skipped.Ok.stage).toBe('initial_offer');
+    expect(retried.Ok.stage).toBe('initial_offer');
+    expect((skipped.Ok.nostr as { state: string }).state).not.toBe('authorization_observed');
+  });
+
+  it('should refuse the skip where the network has no badgeless path', () => {
+    onboardToAuthorizationStage();
+    getState().onboarding.badgeless_mg = false;
+
+    const refused = dispatch('SkipHolderAuthorization') as { Err: { message: string } };
+
+    expect(refused.Err.message).toMatch(/without a badge/);
+    expect((dispatch('Onboarding') as { Ok: { stage: string } }).Ok.stage).toBe(
+      'holder_authorization'
+    );
+  });
+
   it('should stop serving the refresh once the authorization question is settled', () => {
     onboardToOfferStage();
 
@@ -173,6 +197,7 @@ describe('staged onboarding dispatch', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: 'unlimited',
         seat_monthly_data_gb: 65,
         data_max_seats: null,
@@ -301,6 +326,7 @@ describe('SetCapacity', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: 'not_set',
         seat_monthly_data_gb: 65,
         data_max_seats: null,
@@ -324,6 +350,7 @@ describe('SetCapacity', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: 'not_set',
         seat_monthly_data_gb: 65,
         data_max_seats: null,
@@ -342,6 +369,7 @@ describe('SetCapacity', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: 'not_set',
         seat_monthly_data_gb: 65,
         data_max_seats: null,
@@ -369,6 +397,7 @@ describe('SetDataBudget', () => {
           single_core_iterations_per_sec: 810
         },
         disk_max_seats: null,
+        unlock_max_seats: 12,
         monthly_data_budget: '179',
         seat_monthly_data_gb: 65,
         data_max_seats: 2,
@@ -476,34 +505,223 @@ describe('guardian link', () => {
   });
 });
 
-describe('ResetUptime', () => {
-  it('should reopen an MG that only its uptime closed', () => {
-    resetState('uptime-low');
-    expect(dispatch('ShowSeatReadiness')).toMatchObject({ Ok: { ready_for_new_seats: false } });
-
-    expect(dispatch('ResetUptime')).toEqual({ Ok: { uptime_reset: 'rechecking' } });
-
-    expect(dispatch('ShowSeatReadiness')).toMatchObject({
-      Ok: {
-        ready_for_new_seats: true,
-        report: {
-          uptime: 'pass',
-          uptime_comparison: { scores: { '1d': 950, '7d': 950, '30d': 950 } }
-        }
-      }
+describe('payouts', () => {
+  const FEDERATION_A = 'fed1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const balance = () =>
+    getState().paymentFederations.find((federation) => federation.federation_id === FEDERATION_A)
+      ?.wallet.available_ecash_msat;
+  // An ecash sweep answers the job; the token comes from the payout's status.
+  const issue = (request_id: string) => {
+    const started = dispatch({
+      SweepPaymentFees: { federation_id: FEDERATION_A, request_id, method: 'ecash' }
     });
+    return (
+      'Err' in (started as object) ? started : dispatch({ PayoutStatus: { request_id } })
+    ) as {
+      Ok: { job: { operation: { amount_msat: number } }; ecash: { state: string; token?: string } };
+    };
+  };
+  const list = () =>
+    (
+      dispatch('ListPayouts') as {
+        Ok: {
+          payouts: { job: { request_id: string }; ecash?: unknown; payout?: { state: string } }[];
+        };
+      }
+    ).Ok.payouts;
+
+  // The mock is what the dashboard's tests run against, so it keeps the
+  // daemon's idempotency: a retry under the same id is the same payout.
+  it('should answer a retried request id with the first payout and spend once', () => {
+    resetState('earnings');
+
+    const first = issue('r1');
+    const retry = issue('r1');
+
+    expect(retry).toEqual(first);
+    expect(first.Ok.job.operation.amount_msat).toBe(150_000_000);
+    expect(balance()).toBe(0);
+    expect(list()).toHaveLength(1);
   });
 
-  it('should keep an MG closed while another check fails', () => {
-    resetState('uptime-low');
-    const report = getState().seatReadiness;
-    if (!report) throw new Error('the scenario has a report');
-    getState().seatReadiness = { ...report, bitcoin: 'bitcoin_syncing' };
+  // As the daemon does, a polled list never carries the bearer token; the
+  // payout's own status does.
+  it('should list an issued payout without its token', () => {
+    resetState('earnings');
+    const issued = issue('r1');
 
-    dispatch('ResetUptime');
+    const token = issued.Ok.ecash.token;
+    expect(token).toEqual(expect.any(String));
+    expect(list()[0]?.ecash).toEqual({ state: 'issued', token: null });
+    expect(JSON.stringify(list())).not.toContain(token as string);
+    expect(dispatch({ PayoutStatus: { request_id: 'r1' } })).toEqual(issued);
+  });
 
-    expect(dispatch('ShowSeatReadiness')).toMatchObject({
-      Ok: { ready_for_new_seats: false, report: { uptime: 'pass', bitcoin: 'bitcoin_syncing' } }
+  // Fedi's feature policy turned ecash payouts off: new ones are refused, the
+  // token issued before can still be taken back, and Lightning still leaves.
+  it('should refuse new ecash payouts while they are off and still reclaim an issued one', () => {
+    resetState('ecash-payouts-disabled');
+    expect((dispatch('ListPayouts') as { Ok: { ecash_payouts: string } }).Ok.ecash_payouts).toBe(
+      'disabled'
+    );
+
+    const refused = issue('new-ecash') as unknown as { Err: { message: string } };
+    expect(refused.Err.message).toMatch(/ecash payouts are turned off/);
+    expect(balance()).toBe(150_000_000);
+
+    const cancelled = dispatch({ CancelEcashPayout: { request_id: 'mock-ecash-payout-open' } }) as {
+      Ok: { ecash: { state: string } };
+    };
+    expect(cancelled.Ok.ecash.state).toBe('reclaimed');
+
+    expect(
+      'Ok' in
+        (dispatch({
+          SweepPaymentFees: { federation_id: FEDERATION_A, request_id: 'lightning-1' }
+        }) as object)
+    ).toBe(true);
+  });
+
+  it('should refuse a request id already used for a Lightning sweep', () => {
+    resetState('earnings');
+    dispatch({ SweepPaymentFees: { federation_id: FEDERATION_A, request_id: 'lightning-1' } });
+
+    const refused = issue('lightning-1') as unknown as { Err: { message: string } };
+
+    expect(refused.Err.message).toBe(
+      'payout request id is already bound to a different payout method'
+    );
+  });
+
+  it('should put a cancelled payout back into its balance and keep it listed as returned', () => {
+    resetState('earnings');
+    issue('cancel-1');
+
+    const cancelled = dispatch({ CancelEcashPayout: { request_id: 'cancel-1' } }) as {
+      Ok: { ecash: { state: string } };
+    };
+
+    expect(cancelled.Ok.ecash.state).toBe('reclaimed');
+    expect(balance()).toBe(150_000_000);
+    expect(list().map((payout) => payout.ecash)).toEqual([{ state: 'reclaimed' }]);
+  });
+
+  // Marking a token redeemed is no longer a one-way door: one that never
+  // arrived can still be taken back.
+  it('should take back a payout the operator marked redeemed', () => {
+    resetState('earnings');
+    issue('confirm-1');
+    dispatch({ ConfirmEcashPayout: { request_id: 'confirm-1' } });
+
+    const cancelled = dispatch({ CancelEcashPayout: { request_id: 'confirm-1' } }) as {
+      Ok: { ecash: { state: string } };
+    };
+
+    expect(cancelled.Ok.ecash.state).toBe('reclaimed');
+    expect(balance()).toBe(150_000_000);
+  });
+
+  it('should list newest first and keep an older open token past the limit', () => {
+    resetState('earnings');
+    getState().payouts = [];
+    // The open token, one closed payout, then twenty newer ones.
+    const ids = ['old-open', 'closed', ...Array.from({ length: 20 }, (_, n) => `newer-${n}`)];
+    ids.forEach((id, at) => {
+      getState().payouts.push({
+        job: {
+          request_id: id,
+          scope: { kind: 'payment_federation', federation_id: FEDERATION_A },
+          method: 'ecash',
+          operation: {
+            operation_id: `op-${id}`,
+            amount_msat: 1_000,
+            capped: null,
+            committed_at_ms: at,
+            confirmed_at_ms: null
+          },
+          created_at_ms: at
+        },
+        ecash: id === 'old-open' ? { state: 'issued', token: 'fedimint1x' } : { state: 'reclaimed' }
+      });
     });
+
+    const listed = list().map((payout) => payout.job.request_id);
+
+    expect(listed).toHaveLength(21);
+    expect(listed.slice(0, 2)).toEqual(['newer-19', 'newer-18']);
+    expect(listed.at(-1)).toBe('old-open');
+    expect(listed).not.toContain('closed');
+  });
+});
+
+describe('guardian codes', () => {
+  it('should issue an unused code with its label and list it last', () => {
+    resetState('guardian-codes-list');
+
+    const created = dispatch({ CreateSeatGrant: { label: 'Porto book club' } }) as {
+      Ok: SeatGrantEntry;
+    };
+    const listed = dispatch('ListSeatGrants') as { Ok: { grants: SeatGrantEntry[] } };
+
+    expect(created.Ok.label).toBe('Porto book club');
+    expect(created.Ok.grant_nonce).toMatch(/^[0-9a-f]{64}$/);
+    expect(created.Ok.status).toEqual({
+      state: 'unused',
+      uri: expect.stringMatching(/^manifold:seat-grant\?v=1&/)
+    });
+    expect(listed.Ok.grants.at(-1)?.grant_nonce).toBe(created.Ok.grant_nonce);
+  });
+
+  it('should take no label as null and refuse an empty one', () => {
+    resetState('guardian-codes-empty');
+
+    const unlabelled = dispatch({ CreateSeatGrant: { label: null } }) as {
+      Ok: { label: unknown };
+    };
+    const empty = dispatch({ CreateSeatGrant: { label: '' } }) as { Err?: unknown };
+
+    expect(unlabelled.Ok.label).toBeNull();
+    expect(empty.Err).toBeDefined();
+  });
+
+  // 32 characters, not 32 UTF-16 units: an emoji is one character.
+  it('should take a 32-character label and refuse a 33-character one', () => {
+    resetState('guardian-codes-empty');
+
+    const fits = dispatch({ CreateSeatGrant: { label: `${'a'.repeat(31)}🌳` } }) as {
+      Ok?: unknown;
+    };
+    const tooLong = dispatch({ CreateSeatGrant: { label: 'a'.repeat(33) } }) as {
+      Err?: { message: string };
+    };
+
+    expect(fits.Ok).toBeDefined();
+    expect(tooLong.Err?.message).toMatch(/32 characters/);
+  });
+
+  it('should revoke an unused code, stop sharing it, and accept a repeat', () => {
+    resetState('guardian-codes-list');
+    const unused = getState().seatGrants.find((grant) => grant.status.state === 'unused');
+    const request = { RevokeSeatGrant: { grant_nonce: unused?.grant_nonce ?? '' } };
+
+    expect(dispatch(request)).toMatchObject({ Ok: { status: { state: 'revoked' } } });
+    expect(dispatch(request)).toMatchObject({ Ok: { status: { state: 'revoked' } } });
+  });
+
+  // A used code already created its seat; revoking it would not remove that seat.
+  it('should refuse to revoke a used code and leave its seat', () => {
+    resetState('guardian-codes-list');
+    const used = getState().seatGrants.find((grant) => grant.status.state === 'used');
+    const seatsBefore = getState().seats.length;
+
+    const refused = dispatch({ RevokeSeatGrant: { grant_nonce: used?.grant_nonce ?? '' } }) as {
+      Err?: { message: string };
+    };
+
+    expect(refused.Err?.message).toMatch(/seat stays/);
+    expect(getState().seats).toHaveLength(seatsBefore);
+    expect(
+      getState().seatGrants.find((grant) => grant.grant_nonce === used?.grant_nonce)?.status.state
+    ).toBe('used');
   });
 });

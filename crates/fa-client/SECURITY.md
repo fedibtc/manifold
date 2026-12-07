@@ -244,8 +244,13 @@ probing reveals the FA's transport address and formation interest to every
 probed candidate before any approval — the same exposure quote time already
 creates for selected candidates, widened to reached candidates; consumers
 for whom pre-approval linkability matters should supply an ephemeral probe
-transport, as `fa-cli` does. Every product-path seat must pass the complete verification; there
-is no pinned/BYO exception. The sealed five-minute preview approval is the only input
+transport, as `fa-cli` does. Every selected seat must pass the complete verification; there
+is no pinned exception. The only seats without badge verification are those of
+a code-based federation, which never mixes with selected seats: each comes
+from a SeatGrant signed by the MG's service key, its Nostr identity comes from
+that MG's age-checked trust material, and the seat's DKG peer attestation must
+name that same identity. Sharing a code delegates the seat to whichever FA
+holds it ([REQ-bring-your-own-guardians](../../specs/REQ-bring-your-own-guardians.md)). The sealed five-minute preview approval is the only input
 to selected creation. Its usable window begins after the verified walk and it
 binds the complete request plus canonical verifier/environment provenance. The
 stable provenance is persisted separately on every selected or replacement
@@ -307,6 +312,14 @@ move of the guardian the caller was shown, and a receipt from another client
 or an earlier opening is refused before any purchase or transfer row. Re-check
 this when the approval gains or loses a field, or when the start reads guardians from a
 different source than the preview.
+
+A replacement from a guardian code has no approval: the start takes the code
+itself and previews it again under its run, against the guardians it has then,
+so the same custody and service-key checks hold at the start. Without a badge
+the custody check covers the MG identity only, which is within what the
+operators delegated by sharing their codes. The start refuses a code in a
+verified federation and an approval in a code-based one, so neither path can
+add a guardian of the other kind.
 
 The FA backup does not name an open transfer, so FA recovery does not keep
 transfer custody. A stopped source exports the guardian to any grant of the
@@ -498,7 +511,12 @@ keeps managing the federation after such a vote even though the FA did not
 consent to it. A guardian vote is not FA consent, so this is a deliberate
 tradeoff: the FA cannot undo the vote, and refusing management would only
 block maintenance. Protecting the FA's own fee share needs its own rule. Initial formation
-still requires every manager's health and agreed invite.
+still requires every manager's health, agreed invite, and attestation before the
+complete metadata proposal is saved. Once that validated proposal is durable,
+resume reads consensus first and replays it through whichever managers are
+reachable. Only fresh consensus with the exact saved directory, fee recipients,
+and initial rate confirms publication; acknowledgements or manager liveness
+alone do not.
 Every read of a formed federation dials the saved invite. After it verifies
 consensus, recovery saves the invite of the verified config: the f+1 lowest
 guardians at their current endpoints. It is a dialing hint only, never a

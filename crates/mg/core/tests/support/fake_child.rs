@@ -5,10 +5,12 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use fedimint_core::backup::BackupStatistics;
+use fedimint_core::endpoint_constants::BACKUP_STATISTICS_ENDPOINT;
 use jsonrpsee_server::types::{ErrorObjectOwned, Params};
 use jsonrpsee_server::{RpcModule, Server, ServerHandle};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use super::*;
 
@@ -18,10 +20,13 @@ use super::*;
 /// of reading the kind out of the config would miss every endpoint here.
 pub(crate) const FAKE_META_INSTANCE_ID: fedimint_core::core::ModuleInstanceId = 2;
 pub(crate) const FAKE_LNV2_INSTANCE_ID: fedimint_core::core::ModuleInstanceId = 3;
+pub(crate) const FAKE_FEDI_SOCIAL_INSTANCE_ID: fedimint_core::core::ModuleInstanceId = 4;
 
 /// The endpoint names below are string literals because `register_method`
-/// needs `&'static str`; this keeps them honest about the id above.
+/// needs `&'static str`; this keeps them honest about the ids above.
 const _: () = assert!(FAKE_META_INSTANCE_ID == 2);
+const _: () = assert!(FAKE_LNV2_INSTANCE_ID == 3);
+const _: () = assert!(FAKE_FEDI_SOCIAL_INSTANCE_ID == 4);
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FakeApiState {
@@ -46,6 +51,8 @@ pub(crate) struct FakeApiState {
     pub probe_calls: usize,
     /// Number of final-config reads received by the fake child.
     pub client_config_calls: usize,
+    /// Backup statistics served for wallet sampling tests.
+    pub wallet_backups: Option<BackupStatistics>,
     /// Number of meta-consensus reads received by the fake child.
     pub meta_consensus_calls: usize,
     /// Every value submitted to the meta module, in order.
@@ -76,9 +83,18 @@ pub(crate) struct FakeApiState {
     pub invite_gate: Option<Arc<Notify>>,
     /// The `auth` of each `shutdown_after_current_session` request.
     pub shutdown_after_current_session: Vec<Option<String>>,
+    /// Each features frame the parent sent after consensus started, in order.
+    pub features: Vec<fedimint_server::config::driven::Features>,
     /// Fail every local API request at the transport, as if the connection
     /// between the MG and its child were cut while consensus continues.
     pub api_cut: bool,
+    /// The `fedi-social` module's recoveries: the JSON recovery id and the
+    /// JSON verification document `get_verification` answers with.
+    pub social_recoveries: std::collections::BTreeMap<String, Value>,
+    /// Each `get_verification` request as `(recovery id, auth)`, in order.
+    pub social_verification_requests: Vec<(Value, Option<String>)>,
+    /// Each `approve_recovery` request as `(recovery id, auth)`, in order.
+    pub social_approvals: Vec<(Value, Option<String>)>,
 }
 
 #[derive(Clone)]
@@ -143,6 +159,16 @@ async fn start_api_server(api_port: u16, state: Arc<Mutex<FakeApiState>>) -> Fak
     };
 
     let mut module = RpcModule::new(state.clone());
+    module
+        .register_method(BACKUP_STATISTICS_ENDPOINT, |_params, state, _ext| {
+            let state = state.lock().unwrap();
+            state
+                .wallet_backups
+                .clone()
+                .filter(|_| state.consensus_running)
+                .ok_or_else(method_not_found)
+        })
+        .unwrap();
     module
         .register_async_method("status", |_params, state, _ext| async move {
             let (probe_entered, probe_gate) = {
@@ -291,6 +317,39 @@ async fn start_api_server(api_port: u16, state: Arc<Mutex<FakeApiState>>) -> Fak
             Ok::<_, ErrorObjectOwned>(state.lnv2_gateways.insert(gateway))
         })
         .unwrap();
+    module
+        .register_method("module_4_get_verification", |params, state, _ext| {
+            let auth = request_auth(params.clone())?;
+            let id = request_params(params)?;
+            let mut state = state.lock().unwrap();
+            if state.api_cut {
+                return Err(ErrorObjectOwned::owned(-32000, "api cut", None::<()>));
+            }
+            state.social_verification_requests.push((id.clone(), auth));
+            let key = id.as_str().unwrap_or_default().to_owned();
+            Ok::<_, ErrorObjectOwned>(state.social_recoveries.get(&key).cloned())
+        })
+        .unwrap();
+    module
+        .register_method("module_4_approve_recovery", |params, state, _ext| {
+            let auth = request_auth(params.clone())?;
+            let id = request_params(params)?;
+            let mut state = state.lock().unwrap();
+            if state.api_cut {
+                return Err(ErrorObjectOwned::owned(-32000, "api cut", None::<()>));
+            }
+            let key = id.as_str().unwrap_or_default().to_owned();
+            if !state.social_recoveries.contains_key(&key) {
+                return Err(ErrorObjectOwned::owned(
+                    -32000,
+                    "invalid request: recovery id not found",
+                    None::<()>,
+                ));
+            }
+            state.social_approvals.push((id, auth));
+            Ok::<_, ErrorObjectOwned>(Value::Null)
+        })
+        .unwrap();
     FakeApiServer {
         handle: server.start(module),
     }
@@ -424,6 +483,8 @@ pub struct FakeSeatProcessSpawner {
     /// API state each new child starts with, as its database would give it.
     spawn_state: Mutex<FakeApiState>,
     spawn_count: AtomicUsize,
+    /// The start-time features of each spawn, in order.
+    start_features: Mutex<Vec<crate::fedimintd_features::Features>>,
     request_count: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<(u16, Vec<String>)>>>,
     next_generation: AtomicU64,
@@ -438,6 +499,7 @@ impl Default for FakeSeatProcessSpawner {
             default_script: None,
             spawn_state: Default::default(),
             spawn_count: Default::default(),
+            start_features: Default::default(),
             request_count: Default::default(),
             requests: Default::default(),
             next_generation: Default::default(),
@@ -494,6 +556,11 @@ impl FakeSeatProcessSpawner {
         self.spawn_count.load(Ordering::Relaxed)
     }
 
+    /// The start-time features of each spawn so far, in order.
+    pub(crate) fn start_features(&self) -> Vec<crate::fedimintd_features::Features> {
+        self.start_features.lock().unwrap().clone()
+    }
+
     pub(crate) fn request_count(&self) -> usize {
         self.request_count.load(Ordering::Relaxed)
     }
@@ -531,7 +598,9 @@ impl FakeSeatProcessSpawner {
         seat_id: SeatId,
         seat_no: SeatNo,
         ports: SeatPorts,
+        features: &crate::fedimintd_features::Features,
     ) -> Result<SeatProcess, SeatProcessError> {
+        self.start_features.lock().unwrap().push(features.clone());
         self.spawn_count.fetch_add(1, Ordering::Relaxed);
         let mut steps = self
             .scripts
@@ -609,6 +678,19 @@ impl FakeSeatProcessSpawner {
             control: Some(parent),
         })
     }
+}
+
+/// Record the features frames the parent sends once consensus started, as
+/// the bundled child applies them; runs for the rest of the child's life.
+#[cfg(test)]
+async fn follow_features(
+    mut control: tokio::net::UnixStream,
+    api_state: &Mutex<FakeApiState>,
+) -> ! {
+    while let Ok(features) = read_frame(&mut control).await {
+        api_state.lock().unwrap().features.push(features);
+    }
+    std::future::pending().await
 }
 
 #[cfg(test)]
@@ -690,8 +772,7 @@ async fn run_fake_child(
             .await;
         }
         let _ = write_frame(&mut control, &ChildMessage::ConsensusStarted {}).await;
-        let _ = control.shutdown().await;
-        std::future::pending::<()>().await;
+        follow_features(control, &api_state).await;
     }
 
     for step in steps {
@@ -719,8 +800,7 @@ async fn run_fake_child(
                     return;
                 }
                 if consensus {
-                    let _ = control.shutdown().await;
-                    std::future::pending::<()>().await;
+                    follow_features(control, &api_state).await;
                 }
             }
             FakeDkgStep::Crash => {
@@ -739,6 +819,23 @@ async fn run_fake_child(
         }
     }
     std::future::pending::<()>().await;
+}
+
+/// A first port base for a test fleet whose fake children bind their seats'
+/// API ports, reserved through `defe-portalloc`. For the reservation's 120 s,
+/// concurrently running tests and defe resources (other test processes, real
+/// `fedimintd`s of e2e tests) are not handed the same ports; after that, the
+/// allocator skips them only while they are bound.
+///
+/// `lifetime_seats` bounds the seat numbers the fleet assigns over the whole
+/// test, which can exceed its concurrent seat limit: seat `n` takes the
+/// `n`-th [`crate::facts::SeatPorts::BLOCK`]-port block.
+pub(crate) fn reserved_port_base(lifetime_seats: u16) -> crate::facts::PortBase {
+    let ports = lifetime_seats
+        .checked_mul(crate::facts::SeatPorts::BLOCK)
+        .expect("test port grid fits in u16");
+    let base = defe_portalloc::port_alloc(ports).expect("reserve test fleet ports");
+    crate::facts::PortBase::new(base).expect("reserved port base starts a whole seat block")
 }
 
 /// A script line that keeps a spawned shell test child alive. The production

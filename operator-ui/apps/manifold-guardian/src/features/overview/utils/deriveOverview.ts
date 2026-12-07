@@ -7,6 +7,8 @@ import type {
 import { readOfferPriceMsat } from '@/shared/utils/offerPrice';
 import { failedChecks, labels } from '@/shared/utils/seatReadiness';
 
+export const WALLET_RECOVERING = 'Wallet recovering; balance temporarily unavailable';
+
 export interface AttentionItem {
   key: string;
   title: string;
@@ -28,6 +30,9 @@ export interface OverviewInputs {
   nostrState?: OnboardingNostrStatus['state'];
   /** Absent while ShowSeatReadiness has not answered. */
   seatReadiness?: ShowSeatReadinessResponse;
+  /** The host runs without a badge: it takes seats only through guardian
+   *  codes, so having no authorization is its normal state, not a problem. */
+  badgeless?: boolean;
 }
 
 // ListSeats returns SeatSummary only — no health/phase (that's SeatStatus, a
@@ -37,7 +42,8 @@ export const deriveOverview = ({
   paymentFederations = [],
   plans = [],
   nostrState,
-  seatReadiness
+  seatReadiness,
+  badgeless = false
 }: OverviewInputs): OverviewModel => {
   const priceMsat = readOfferPriceMsat(plans);
   const isSellingForMoney = priceMsat !== null && priceMsat > 0;
@@ -49,7 +55,10 @@ export const deriveOverview = ({
     .filter((federation) => federation.accepted && !federation.receivable)
     .map((federation) => ({
       key: federation.federation_id,
-      title: 'Payment federation not accepting payments',
+      // A recovering wallet is closed only until its scan finishes.
+      title: federation.wallet.recovering
+        ? WALLET_RECOVERING
+        : 'Payment federation not accepting payments',
       detail: federation.federation_id,
       // No screen can make a federation receivable again, so this points at the
       // only screen that lists it and offers an action on it.
@@ -75,15 +84,16 @@ export const deriveOverview = ({
   // one whose relay it had not read, so this could only report what was *not*
   // known. It reports the four states separately instead.
   //
-  // `checking` raises nothing. It is the state between daemon start and the
-  // first relay read, it clears on its own, and an attention item the operator
-  // cannot act on is noise.
-  if (nostrState === 'not_observed') {
+  // `checking` is not approved either: it reports no stored authorization and
+  // no relay read since startup. The daemon reads only when the operator asks,
+  // so it does not clear on its own, and a host set up without a badge stays
+  // in it (SPEC-advertisement).
+  if (!badgeless && (nostrState === 'checking' || nostrState === 'not_observed')) {
     attention.push({
       key: 'authorization-not-observed',
       title: 'This host is not approved yet',
       detail:
-        'Until it is approved it is not advertised and cannot sell seats. Open Authorization to check.',
+        'Until it is approved it is not advertised and cannot sell seats. Open Guardian badge to check.',
       path: '/authorization'
     });
   }
@@ -96,7 +106,7 @@ export const deriveOverview = ({
     attention.push({
       key: 'authorization-relay-error',
       title: 'Approval could not be checked',
-      detail: 'This host may or may not be approved. Open Authorization for the failure.',
+      detail: 'This host may or may not be approved. Open Guardian badge for the failure.',
       path: '/authorization'
     });
   }
@@ -118,7 +128,12 @@ export const deriveOverview = ({
 
   return {
     tone: attention.length === 0 ? 'success' : 'warn',
-    headline: attention.length === 0 ? 'Advertised and healthy' : 'Needs your attention',
+    headline:
+      attention.length > 0
+        ? 'Needs your attention'
+        : badgeless
+          ? 'Healthy · taking seats through guardian codes'
+          : 'Advertised and healthy',
     attention
   };
 };

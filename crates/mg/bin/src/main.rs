@@ -16,6 +16,9 @@ mod guardian_config;
 mod heap_profile;
 #[cfg(target_os = "linux")]
 mod huge_pages;
+#[cfg(target_os = "linux")]
+mod network_report;
+mod not_enabled_by_default;
 #[cfg(feature = "embedded-operator-ui")]
 mod operator_ui;
 mod push_callback;
@@ -33,15 +36,16 @@ use anyhow::Context as _;
 use clap::{Parser, ValueEnum};
 use fedi_decentralized_manifold_environment::{ManifoldEnvironment, ManifoldEnvironmentProfile};
 use fedi_decentralized_service_manifold_guardian::{
-    GUARDIAN_LINK_ALPN, GUARDIAN_TELEMETRY_ALPN, GuardianLinkServiceServer,
+    GUARDIAN_LINK_ALPN, GUARDIAN_LINK_MAX_RESPONSE_BYTES, GUARDIAN_TELEMETRY_ALPN,
     GuardianTelemetryApiServer, Locator, MANIFOLD_GUARDIAN_ALPN, MG_E2E_ENDPOINT_ADDRS_ENV,
     ManifoldGuardianServiceServer, parse_endpoint_addr_pairs,
 };
 use fedi_iroh_rpc::IrohProtocol;
+use fedi_social_server::FediSocialInit;
 use mg_core::admin;
 use mg_core::admin_http::{self, AdminHttpAuth};
 use mg_core::bundled_fedimintd;
-use mg_core::guardian_link::GuardianLinkRpc;
+use mg_core::guardian_link::GuardianLinkHandler;
 
 use fedimint_core::Amount;
 use fedimint_core::util::SafeUrl;
@@ -61,6 +65,7 @@ use mg_core::seat_process::{
 };
 use mg_core::service::ManifoldGuardianRpc;
 use mg_telemetry::GuardianTelemetryRpc;
+use not_enabled_by_default::NotEnabledByDefault;
 use push_callback::PushGatewayCallbackInvoker;
 use stability_pool_server::StabilityPoolInit;
 use stability_pool_server::common::config::{CollateralRatio, OracleConfig};
@@ -84,8 +89,8 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// same binary). A background thread returns freed pages within about a
 /// second, instead of on a later allocation in the same arena. Under a
 /// 30-minute federation workload this lowered `fedimintd` anonymous memory by
-/// about 8% and peak RSS by about 4%. Heap profiling is on but not sampling,
-/// which costs nothing until the daemon switches sampling on for itself
+/// about 8% and peak RSS by about 4%. Heap profiling is on but not sampling;
+/// the daemon and each seat switch sampling on for themselves
 /// ([`heap_profile`]). `MALLOC_CONF` overrides these per option.
 ///
 /// jemalloc reads this symbol by name. On Linux the
@@ -210,7 +215,11 @@ async fn run() -> anyhow::Result<()> {
                 },
             );
         #[cfg(target_os = "linux")]
-        resource_report::spawn(resource_report::Role::Fedimintd);
+        {
+            resource_report::spawn(resource_report::Role::Fedimintd);
+            network_report::spawn(network_report::Role::Fedimintd);
+            heap_profile::spawn();
+        }
         let never = run_bundled_fedimintd(safe_event_layer).await?;
         match never {}
     }
@@ -328,16 +337,47 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         })
         .transpose()?;
     init_daemon_logging(args.data_dir.join("safe-events").join("fman"))?;
-    // Measured once: the disk seat limit divides it, and the resource sample
-    // reports it.
+    // Created first, so that a first start measures its filesystem.
+    tokio::fs::create_dir_all(&args.data_dir).await?;
+    // Measured once: the disk seat limit divides the size by the kind's
+    // per-seat figure, and the resource sample reports both.
+    let data_filesystem_kind = mg_core::seat_capacity::FilesystemKind::of(&args.data_dir);
     let data_filesystem_bytes = mg_core::seat_capacity::data_filesystem_bytes(&args.data_dir)
         .inspect_err(|error| {
             tracing::warn!(%error, "cannot measure the data filesystem; no disk seat limit");
         })
         .ok();
+    // Before any seat runs, so that its new files take the attribute.
+    #[cfg(target_os = "linux")]
+    if data_filesystem_kind == mg_core::seat_capacity::FilesystemKind::BTRFS {
+        let seats_dir = args.data_dir.join("seats");
+        tokio::fs::create_dir_all(&seats_dir).await?;
+        match tokio::task::spawn_blocking(move || {
+            mg_core::nocow::set_seats_copy_on_write(&seats_dir)
+        })
+        .await?
+        {
+            Ok(outcome) if outcome.no_cow() => tracing::info!(
+                changed = outcome.changed,
+                failed = outcome.failed,
+                other_mounts = outcome.other_mounts,
+                "turned off btrfs copy-on-write for the seats' new files"
+            ),
+            Ok(outcome) => tracing::info!(
+                devices = outcome.devices,
+                changed = outcome.changed,
+                failed = outcome.failed,
+                other_mounts = outcome.other_mounts,
+                "kept btrfs copy-on-write on for the seats' new files: the filesystem spans several devices, and only copy-on-write data is checksummed and repaired from a mirror. Files written while it had one device stay without until rewritten"
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "cannot set btrfs copy-on-write for the seats; left as it was");
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     resource_report::spawn(resource_report::Role::Daemon {
-        data_filesystem: resource_report::DataFilesystem::of(&args.data_dir),
+        data_filesystem: data_filesystem_kind,
         data_filesystem_bytes,
     });
     tracing::info!(
@@ -384,11 +424,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
     // Phase one: complete operator onboarding before opening any fleet,
     // including restored guardian children.
-    tokio::fs::create_dir_all(&args.data_dir).await?;
     let db = mg_core::db::Db::open(&args.data_dir).await?;
-    // After the data-root lock, so one daemon at a time writes the dump file.
     #[cfg(target_os = "linux")]
-    heap_profile::spawn(args.data_dir.join("heap-profile.heap"));
+    heap_profile::spawn();
     db.bind_manifold_environment(manifold_environment.environment())
         .await?;
     // Operator surfaces bind once, before the fleet exists, and serve every
@@ -406,6 +444,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             Arc::new(FleetHolderAuthorizationStore::new(db.clone())),
         )),
         manifold_environment.setup_payment_publisher().is_some(),
+        manifold_environment.environment(),
     );
     let phase = admin::OperatorPhase::onboarding(onboarding.clone());
     let admin_task = admin::serve(&phase, &admin::socket_path(&args.data_dir))?;
@@ -482,7 +521,12 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     // E2E starts many MGs on one host's filesystem, often a small temporary
     // one, so it skips the disk seat limit as it skips the CPU one. A failed
     // measurement is no disk limit, not a failed start.
-    let disk_seat_limit_bytes = data_filesystem_bytes.filter(|_| !local_e2e);
+    let disk_seat_limit_filesystem = data_filesystem_bytes.filter(|_| !local_e2e).map(|bytes| {
+        mg_core::seat_capacity::DataFilesystem {
+            kind: data_filesystem_kind,
+            bytes,
+        }
+    });
 
     // Reuse the one service endpoint for outbound transfer pulls. It is bound
     // only after the duplicate-instance veto and before fleet workers start.
@@ -512,8 +556,48 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         )
         .bind()
         .await?;
+    #[cfg(target_os = "linux")]
+    network_report::spawn(network_report::Role::Daemon {
+        endpoint: endpoint.clone(),
+        bitcoin_backend: network_report::BitcoinBackendKind::of(&process.bitcoin_backend),
+    });
     let wallet_origin = db.wallet_origin().await?;
     let transfer_source = Arc::new(transfer_source::IrohTransferSource::new(endpoint.clone()));
+    // The Nostr boundary first: the fleet starts its seats with the feature
+    // policy it retained ([`mg_core::fedimintd_features`]).
+    let identity = db
+        .load_identity()
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("completed onboarding has no fleet identity"))?;
+    let service_pubkey = identity.derive_service_pubkey();
+    let setup_payment_publisher = manifold_environment.setup_payment_publisher().copied();
+    let policy_store = Arc::new(FleetSetupPaymentPolicyStore::new(db.clone()));
+    // Revalidate retained authority before exposing the RPC router. A publisher
+    // rotation must fail startup without a window serving the old policy.
+    let retained_setup_payment_federations = mg_nostr::load_retained_setup_payment_policy(
+        &policy_store,
+        setup_payment_publisher,
+        manifold_environment.feature_config_publisher().copied(),
+        &db,
+    )
+    .await?;
+    let keys = identity.derive_service_nostr_keys();
+    let telemetry_registration_keys = keys.clone();
+    let holder_authorization_store = Arc::new(FleetHolderAuthorizationStore::new(db.clone()));
+    let retained_holder_authorizations = mg_nostr::load_retained_holder_authorizations(
+        &holder_authorization_store,
+        keys.public_key(),
+    )
+    .await?;
+    let nostr = mg_nostr::ManifoldGuardianNostr::new(
+        keys,
+        setup_payment_publisher,
+        retained_holder_authorizations,
+        retained_setup_payment_federations,
+        manifold_environment.clone(),
+        holder_authorization_store,
+        db.clone(),
+    );
     let fleet = Arc::new(
         Fleet::open_with_wallet(
             db.clone(),
@@ -540,6 +624,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 completion_callback_invoker: Arc::new(PushGatewayCallbackInvoker::new()),
                 process_spawner: SeatProcessSpawner::Bundled,
                 process: process.clone(),
+                // The fleet reads the retained policy before its seats start.
+                fedimintd_features_policy: nostr.subscribe_features(),
             },
             async |identity| {
                 let wallet = mg_fedimint::Wallet::open_guarding(
@@ -561,39 +647,23 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         .await?,
     );
 
-    let identity = fleet.identity();
-    let service_pubkey = identity.derive_service_pubkey();
-    let setup_payment_publisher = manifold_environment.setup_payment_publisher().copied();
-    let policy_store = Arc::new(FleetSetupPaymentPolicyStore::new(fleet.clone()));
-    // Revalidate retained authority before exposing the RPC router. A publisher
-    // rotation must fail startup without a window serving the old policy.
-    let retained_setup_payment_federations = match setup_payment_publisher {
-        Some(publisher) => {
-            mg_nostr::load_retained_setup_payment_policy(&policy_store, publisher).await?
-        }
-        None => None,
-    };
-    let keys = identity.derive_service_nostr_keys();
-    let telemetry_registration_keys = keys.clone();
-    let holder_authorization_store = Arc::new(FleetHolderAuthorizationStore::for_fleet(&fleet));
-    let retained_holder_authorizations = mg_nostr::load_retained_holder_authorizations(
-        &holder_authorization_store,
-        keys.public_key(),
+    fleet.bind_feature_policy(nostr.subscribe_features());
+    // The retained policy's limits are in force before any seat RPC is
+    // served, so no quote settles under limits it does not allow.
+    let runtime_seat_limits = mg_core::seat_capacity::start_runtime_seat_limits(
+        fleet.clone(),
+        nostr.subscribe_features(),
+        cpu_capacity,
+        disk_seat_limit_filesystem,
     )
     .await?;
-    let nostr = mg_nostr::ManifoldGuardianNostr::new(
-        keys,
-        setup_payment_publisher,
-        retained_holder_authorizations,
-        retained_setup_payment_federations,
-        manifold_environment,
-        holder_authorization_store,
-        db,
-    );
-    fleet.bind_guardian_link_policy(nostr.subscribe_setup_payment_federations());
     // Construct the RPC only after the Nostr policy watch exists, so policy is
     // ordinary constructor-owned state rather than a late-bound service mode.
-    let rpc = ManifoldGuardianRpc::new(fleet.clone(), nostr.subscribe_setup_payment_federations());
+    let rpc = ManifoldGuardianRpc::new(
+        fleet.clone(),
+        nostr.subscribe_setup_payment_federations(),
+        nostr.subscribe_features(),
+    );
     let server = ManifoldGuardianServiceServer::new(rpc.clone());
     let telemetry = GuardianTelemetryApiServer::new(GuardianTelemetryRpc::new(fleet.clone())?);
     let router = Router::builder(endpoint)
@@ -620,25 +690,27 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         )
         .accept(
             GUARDIAN_LINK_ALPN,
-            // One phone makes one `link_device` call; with its hook URL it
-            // fits in a few kilobytes.
-            IrohProtocol::with_limits_and_request_read_timeout(
-                GuardianLinkServiceServer::new(GuardianLinkRpc::new(fleet.clone())),
+            // Every request fits in a few kilobytes: `link_device` with its
+            // hook URL is the largest. A response carries at most a member's
+            // recovery video, which a phone behind a relay takes a while to
+            // read.
+            IrohProtocol::with_resource_limits(
+                GuardianLinkHandler::new(fleet.clone()),
                 8 * 1024,
+                GUARDIAN_LINK_MAX_RESPONSE_BYTES,
                 4,
                 std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(120),
             ),
         )
         .spawn();
     fleet.bind_iroh_endpoint_id(router.endpoint().id().to_string());
-    let guardian_link_notifier = mg_core::guardian_link::spawn_notifier(
-        fleet.clone(),
-        nostr.subscribe_setup_payment_federations(),
-    );
+    let guardian_link_notifier =
+        mg_core::guardian_link::spawn_notifier(fleet.clone(), nostr.subscribe_features());
 
     let mut seat_readiness =
         seat_readiness::SeatReadiness::new(router.endpoint().clone(), &process, local_e2e)?
-            .spawn(fleet.clone(), nostr.subscribe_setup_payment_federations());
+            .spawn(fleet.clone(), nostr.subscribe_features());
     let host = Arc::new(FleetNostrHost::new(
         fleet.clone(),
         router.endpoint().id().to_string(),
@@ -656,12 +728,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         router.endpoint().id().to_string(),
         telemetry_registration_keys,
         nostr.subscribe_setup_payment_federations(),
-    );
-    let runtime_seat_limits = mg_core::seat_capacity::spawn_runtime_seat_limits(
-        fleet.clone(),
-        nostr.subscribe_setup_payment_federations(),
-        cpu_capacity,
-        disk_seat_limit_bytes,
     );
     let join_reconciler = mg_fedimint::setup_payment_policy::spawn_setup_payment_join_reconciler(
         fleet.wallet().clone(),
@@ -775,6 +841,9 @@ fn manifold_stability_pool_init() -> StabilityPoolInit {
 fn manifold_modules() -> ServerModuleInitRegistry {
     let mut modules = fedimintd::default_modules();
     modules.attach(manifold_stability_pool_init());
+    // Available to a formation whose setup code names it, never part of the
+    // default set: a federation gets social backup only by asking for it.
+    modules.attach(NotEnabledByDefault(FediSocialInit));
     modules
 }
 

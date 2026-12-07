@@ -1,5 +1,14 @@
 import type { ScenarioNote } from '@operator-ui/mock-devtools';
-import type { HostPressure, MgVersionReport } from '@operator-ui/types';
+import type {
+  EcashPayoutState,
+  EcashPayoutStatus,
+  HostPressure,
+  LightningPayoutStatus,
+  MgVersionReport,
+  PayoutScope,
+  SeatGrantEntry
+} from '@operator-ui/types';
+import { mockEcashToken } from '@/mocks/ecash-token';
 import type { MockGuardianFees, MockSeat, MockState } from '@/mocks/state';
 import { walletStatus } from '@/mocks/wallet-status';
 import { MOCK_HOLDER_PUBKEY, MOCK_SERVICE_NOSTR_PUBKEY } from '@/mocks/world/keys';
@@ -59,6 +68,8 @@ const onboarding = (
   service_pubkey: '02a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9',
   service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
   nostr,
+  // As in development and staging; the production scenario turns it off.
+  badgeless_mg: true,
   fman_version
 });
 
@@ -85,6 +96,9 @@ const READY: MockState['seatReadiness'] = {
     memory: { '6h': 63, '3.5d': 47 }
   },
   max_host_pressure: DEFAULT_MAX_PRESSURE,
+  ordering_latency: 'pass',
+  ordering_latency_6h_ms: 1400,
+  max_ordering_latency_6h_ms: 5000,
   uptime: 'pass',
   uptime_comparison: {
     scores: { '1d': 1000, '7d': 998, '30d': 991 },
@@ -132,6 +146,7 @@ const seat = (overrides: Partial<MockSeat> & Pick<MockSeat, 'seat_id' | 'report'
   completion_callback: { state: 'not_configured' },
   decommissioned: false,
   backup: { published_at_ms: NOW_MS - DAY_MS, archive_confirmed: true },
+  seat_grant: null,
   guardian_fee: {
     remittance_account: '{"id":"acct1mockguardianfeeaccount"}',
     share_matches_policy: true,
@@ -163,6 +178,57 @@ const runningSeat = (seat_id: string, invite: string) =>
     report: { state: 'active', health: 'healthy', phase: 'running', invite_code: invite }
   });
 
+// Guardian codes (SPEC-seat-grant). The URI has the shape the MG shares; its
+// key, payload and signature are placeholders that no FA would accept.
+export const mockSeatGrantUri = (grantNonce: string) =>
+  `manifold:seat-grant?v=1&env=development&node=mocknode7f3c19e4b6d02581cae37b90f4d6152ce8b41a09d7e3f26b5c08d419e2a6f3b&key=02a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9&grant=${grantNonce}&sig=mock`;
+
+const grant = (
+  grant_nonce: string,
+  label: string | null,
+  issuedDaysAgo: number,
+  status: SeatGrantEntry['status']
+): SeatGrantEntry => ({
+  grant_nonce,
+  label,
+  // Relative to the real clock, like a code the operator just made.
+  issued_at: Math.floor((Date.now() - issuedDaysAgo * DAY_MS) / 1000),
+  status
+});
+
+const GRANT_SEAT_ID = 'seat-code-cedar-01';
+const LISBON_NONCE = 'a9c42e7d0b1f5836c4a2e9d70b1f58364a2e9d70b1f58364c4a2e9d70b1f5836';
+const UNLABELLED_NONCE = '5e81d03c7a9f2b64e81d03c7a9f2b645e81d03c7a9f2b64e81d03c7a9f2b6401';
+const CEDAR_NONCE = 'c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2';
+const REVOKED_NONCE = '0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0';
+
+// Oldest first, as the MG lists them: one revoked, one used for a running
+// seat, two waiting.
+const issuedGrants = (): SeatGrantEntry[] => [
+  grant(REVOKED_NONCE, 'Test with Bob', 12, { state: 'revoked' }),
+  grant(CEDAR_NONCE, 'Cedar family federation', 6, { state: 'used', seat_id: GRANT_SEAT_ID }),
+  grant(UNLABELLED_NONCE, null, 2, { state: 'unused', uri: mockSeatGrantUri(UNLABELLED_NONCE) }),
+  grant(LISBON_NONCE, 'Lisbon meetup', 0, { state: 'unused', uri: mockSeatGrantUri(LISBON_NONCE) })
+];
+
+// A seat a guardian code created: free whatever the public price, and never
+// paid, so it is no sale.
+const grantSeat = () =>
+  seat({
+    seat_id: GRANT_SEAT_ID,
+    plan: { InfiniteBestEffort: { price_msats: 0 } },
+    payment_claim: { state: 'not_paid' },
+    seat_grant: { grant_nonce: CEDAR_NONCE, label: 'Cedar family federation' },
+    report: {
+      state: 'active',
+      health: 'healthy',
+      phase: 'running',
+      invite_code: 'fed1cedar00000000000000000000000000000000000000000000000000000000'
+    }
+  });
+
+const noAuthorization: MockState['onboarding']['nostr'] = { state: 'checking' };
+
 const base = (): Pick<
   MockState,
   | 'onboarded'
@@ -176,10 +242,13 @@ const base = (): Pick<
   | 'restoreSession'
   | 'onboardingTransport'
   | 'payoutDestination'
+  | 'payouts'
+  | 'ecashPayouts'
   | 'relayAuthorization'
   | 'maxSeats'
   | 'cpuMaxSeats'
   | 'diskMaxSeats'
+  | 'unlockMaxSeats'
   | 'monthlyDataBudget'
   | 'seatMonthlyDataGb'
   | 'readyForNewSeats'
@@ -189,6 +258,7 @@ const base = (): Pick<
   | 'supportMessages'
   | 'supportReadIds'
   | 'fleetOpensAfterReads'
+  | 'seatGrants'
 > => ({
   onboarded: true,
   maxSeats: 3,
@@ -196,6 +266,9 @@ const base = (): Pick<
   cpuMaxSeats: null,
   // As in local end-to-end tests, which do not measure the data filesystem.
   diskMaxSeats: null,
+  // A host that has run long enough to unlock more seats than any other
+  // limit allows.
+  unlockMaxSeats: 12,
   // An MG set up before the question, as every upgrade from 0.1.15 is.
   monthlyDataBudget: 'not_set',
   // The built-in default while the publication states no figure.
@@ -206,9 +279,12 @@ const base = (): Pick<
   supportAvailable: true,
   supportMessages: [],
   supportReadIds: [],
+  seatGrants: [],
   fleetOpensAfterReads: 0,
   relayAuthorization: 'present',
   payoutDestination: 'operator@example.com',
+  payouts: [],
+  ecashPayouts: 'enabled',
   authMode: 'password',
   sessionActive: false,
   password: 'test-password',
@@ -246,7 +322,158 @@ export const mockGuardianLinkOffer = () => ({
   expires_at: Math.floor(Date.now() / 1000) + 600
 });
 
+const HOUR_MS = 3_600_000;
+const FEDERATION_C = 'fed1cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+
+const paymentScope = (federation_id: string): PayoutScope => ({
+  kind: 'payment_federation',
+  federation_id
+});
+
+const EARNING_SEAT_SCOPE: PayoutScope = {
+  kind: 'guardian_fee',
+  federation_id: FEDERATION_A,
+  seat_id: 'seat-earning-01',
+  invite_code: 'fed1earning0000000000000000000000000000000000000000000000000000'
+};
+
+/** A Lightning payout of `balanceMsat`, started `agoMs` before now. */
+const lightningPayout = (
+  request_id: string,
+  scope: PayoutScope,
+  balanceMsat: number,
+  state: 'succeeded' | 'failed_or_refunded' | 'unknown',
+  agoMs: number
+): LightningPayoutStatus => {
+  const sent = walletStatus(balanceMsat).economically_sweepable_recipient_msat ?? 0;
+  const operation_id = `op_lnpay_${request_id}`;
+  return {
+    job: {
+      request_id,
+      scope,
+      method: 'lightning',
+      destination: 'operator@example.com',
+      operation: {
+        operation_id,
+        amount_msat: sent,
+        capped: null,
+        committed_at_ms: NOW_MS - agoMs,
+        confirmed_at_ms: null
+      },
+      created_at_ms: NOW_MS - agoMs
+    },
+    payout: {
+      operation_id,
+      rail: 'lnv2',
+      state,
+      recipient_amount_msat: sent,
+      contract_amount_msat: balanceMsat,
+      encumbered_msat: 0,
+      has_active_state_machines: false
+    }
+  };
+};
+
+/** An ecash payout of `amountMsat` in `ecash`, issued `agoMs` before now and
+ *  marked redeemed at `confirmedAtMs`. */
+const ecashPayout = (
+  request_id: string,
+  scope: PayoutScope,
+  amountMsat: number,
+  ecash: EcashPayoutState,
+  agoMs: number,
+  confirmedAtMs: number | null = null
+): EcashPayoutStatus => ({
+  job: {
+    request_id,
+    scope,
+    method: 'ecash',
+    operation: {
+      operation_id: `op_ecash_${request_id}`,
+      amount_msat: amountMsat,
+      capped: null,
+      committed_at_ms: NOW_MS - agoMs,
+      confirmed_at_ms: confirmedAtMs
+    },
+    created_at_ms: NOW_MS - agoMs
+  },
+  ecash
+});
+
 // `satisfies` keeps the keys literal, so notes must cover exactly this set.
+const earningsWorld = (): MockState => ({
+  ...base(),
+  seats: [
+    seat({
+      seat_id: 'seat-earning-01',
+      created_at_ms: NOW_MS - 5 * DAY_MS,
+      payment_claim: { state: 'success', at_ms: NOW_MS - 5 * DAY_MS },
+      report: {
+        state: 'active',
+        health: 'healthy',
+        phase: 'running',
+        invite_code: 'fed1earning0000000000000000000000000000000000000000000000000000'
+      },
+      fees: fees({
+        staged_msat: 12_000_000,
+        locked_msat: 3_000_000,
+        idle_msat: 1_000_000,
+        collected_ecash_msat: 8_000_000,
+        // More than the three remittances below add up to, and more than the
+        // pool holds: earlier money has already been swept out. A total read
+        // off the window would be short by the difference.
+        lifetime_remitted_msat: 41_500_000,
+        remittances: [
+          remittance(6_000_000, 0, 'txid-earning-today'),
+          remittance(4_000_000, 1, 'txid-earning-yesterday'),
+          remittance(6_000_000, 4, 'txid-earning-older')
+        ]
+      })
+    }),
+    seat({
+      seat_id: 'seat-earning-02',
+      created_at_ms: NOW_MS - DAY_MS,
+      payment_claim: { state: 'success', at_ms: NOW_MS - DAY_MS },
+      report: {
+        state: 'active',
+        health: 'healthy',
+        phase: 'running',
+        invite_code: 'fed1earning1111111111111111111111111111111111111111111111111111'
+      },
+      fees: fees({
+        federation_id: FEDERATION_B,
+        staged_msat: 2_000_000,
+        idle_msat: 500_000,
+        collected_ecash_msat: 0,
+        lifetime_remitted_msat: 2_500_000,
+        remittances: [remittance(2_500_000, 0, 'txid-earning-second')]
+      })
+    }),
+    seat({
+      seat_id: 'seat-unpaid-01',
+      created_at_ms: NOW_MS - 2 * DAY_MS,
+      payment_claim: { state: 'already_spent', at_ms: NOW_MS - 2 * DAY_MS },
+      report: { state: 'active', health: 'healthy', phase: 'dkg_in_progress' }
+    })
+  ],
+  paymentFederations: [
+    {
+      federation_id: FEDERATION_A,
+      accepted: true,
+      receivable: true,
+      wallet: walletStatus(150_000_000)
+    },
+    {
+      federation_id: FEDERATION_B,
+      accepted: false,
+      receivable: false,
+      wallet: walletStatus(12_000_000)
+    }
+  ],
+  price: SEAT_PRICE_MSAT,
+  onboarding: authorized
+});
+
 const builders = {
   'fedi-app-disabled': () => fediAppWorld({ availability: 'disabled', link: null, offer: null }),
   'fedi-app-unavailable': () =>
@@ -290,13 +517,14 @@ const builders = {
     // so there is no latest release to compare against yet.
     onboarding: onboarding({ state: 'checking' }, version({ latest: null }))
   }),
+  // Production: no badgeless path, so a missing approval is a problem to report.
   'awaiting-authorization': () => ({
     ...base(),
     relayAuthorization: 'absent',
     seats: [],
     paymentFederations: [],
     price: null,
-    onboarding: onboarding()
+    onboarding: { ...onboarding(), badgeless_mg: false }
   }),
   'setup-awaiting-authorization': () => ({
     ...base(),
@@ -308,6 +536,20 @@ const builders = {
       stage: 'holder_authorization',
       runtime: 'starting',
       minimum_max_seats: 0
+    }
+  }),
+  // Production, before bring-your-own guardians ships: no badgeless path.
+  'setup-awaiting-authorization-production': () => ({
+    ...base(),
+    seats: [],
+    paymentFederations: [],
+    price: null,
+    onboarding: {
+      ...onboarding(),
+      stage: 'holder_authorization',
+      runtime: 'starting',
+      minimum_max_seats: 0,
+      badgeless_mg: false
     }
   }),
   'setup-initial-offer': () => ({
@@ -322,15 +564,16 @@ const builders = {
       minimum_max_seats: 0
     }
   }),
-  // The window between daemon start and its first relay read. Nothing is known
-  // yet, and the Overview deliberately raises no attention item for it.
+  // No stored authorization and no relay read since startup, in production: an
+  // operator who has not asked for a read yet. It is not advertised, and the
+  // Overview says so. The badgeless counterpart is 'badgeless-ready'.
   'authorization-checking': () => ({
     ...base(),
     relayAuthorization: 'absent',
     seats: [],
     paymentFederations: [],
     price: null,
-    onboarding: onboarding({ state: 'checking' })
+    onboarding: { ...onboarding({ state: 'checking' }), badgeless_mg: false }
   }),
   // The relay refused the read. Distinct from an absent authorization: the fleet
   // may or may not be authorized, and the operator is the one who can act.
@@ -352,6 +595,15 @@ const builders = {
     price: null,
     onboarding: authorized
   }),
+  // Production with a badge: the host is approved, and the network offers no
+  // guardian codes.
+  'authorization-observed-production': () => ({
+    ...base(),
+    seats: [],
+    paymentFederations: [],
+    price: null,
+    onboarding: { ...authorized, badgeless_mg: false }
+  }),
   'authorization-read-error': () => ({
     ...base(),
     seats: [],
@@ -372,6 +624,65 @@ const builders = {
       authorizationObserved,
       version({ latest: '0.2.0', update_required: true })
     )
+  }),
+  'guardian-codes-empty': () => ({
+    ...base(),
+    seats: [],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized
+  }),
+  // One sold seat beside the seat a code gave away: only the sold one earns.
+  'guardian-codes-list': () => ({
+    ...base(),
+    seats: [
+      runningSeat(
+        'seat-running-01',
+        'fed1running0000000000000000000000000000000000000000000000000000'
+      ),
+      grantSeat()
+    ],
+    paymentFederations: [
+      {
+        federation_id: FEDERATION_A,
+        accepted: true,
+        receivable: true,
+        wallet: walletStatus(SEAT_PRICE_MSAT)
+      }
+    ],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized,
+    seatGrants: issuedGrants()
+  }),
+  // Every seat this host can take is taken: a code still issues, but no FA can
+  // use one until a seat frees up or the limit rises.
+  'guardian-codes-no-free-seats': () => ({
+    ...base(),
+    seats: [grantSeat()],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    maxSeats: 1,
+    onboarding: authorized,
+    seatGrants: issuedGrants()
+  }),
+  // Set up without a badge: no stored authorization, no price, seats only
+  // through guardian codes.
+  'badgeless-ready': () => ({
+    ...base(),
+    relayAuthorization: 'absent',
+    seats: [grantSeat()],
+    paymentFederations: [],
+    price: null,
+    onboarding: onboarding(noAuthorization),
+    seatGrants: issuedGrants()
+  }),
+  'badgeless-codes-empty': () => ({
+    ...base(),
+    relayAuthorization: 'absent',
+    seats: [],
+    paymentFederations: [],
+    price: null,
+    onboarding: onboarding(noAuthorization)
   }),
   'seats-empty': () => ({
     ...base(),
@@ -445,6 +756,42 @@ const builders = {
     price: SEAT_PRICE_MSAT,
     onboarding: authorized
   }),
+  'seats-transferred': () => ({
+    ...base(),
+    seats: [
+      runningSeat(
+        'seat-running-01',
+        'fed1running0000000000000000000000000000000000000000000000000000'
+      ),
+      runningSeat(
+        'seat-running-02',
+        'fed1running1111111111111111111111111111111111111111111111111111'
+      ),
+      seat({
+        seat_id: 'seat-transferred-01',
+        report: { state: 'active', health: 'unavailable', phase: 'Transferred' }
+      }),
+      seat({
+        seat_id: 'seat-removed-01',
+        backup: null,
+        report: { state: 'active', health: 'unavailable', phase: 'Removed' }
+      }),
+      preFormationSeat({
+        seat_id: 'seat-incoming-01',
+        report: { state: 'active', health: 'unavailable', phase: 'AwaitingTransfer' }
+      })
+    ],
+    paymentFederations: [
+      {
+        federation_id: FEDERATION_A,
+        accepted: true,
+        receivable: true,
+        wallet: walletStatus(250_000_000)
+      }
+    ],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized
+  }),
   'wallet-not-receivable': () => ({
     ...base(),
     seats: [
@@ -459,6 +806,25 @@ const builders = {
         accepted: true,
         receivable: false,
         wallet: walletStatus(40_000_000)
+      }
+    ],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized
+  }),
+  'wallet-recovering': () => ({
+    ...base(),
+    seats: [
+      runningSeat(
+        'seat-running-01',
+        'fed1running0000000000000000000000000000000000000000000000000000'
+      )
+    ],
+    paymentFederations: [
+      {
+        federation_id: FEDERATION_A,
+        accepted: true,
+        receivable: false,
+        wallet: { ...walletStatus(null), recovering: true }
       }
     ],
     price: SEAT_PRICE_MSAT,
@@ -574,6 +940,26 @@ const builders = {
       }
     }
   }),
+  // Other software on this host keeps its disk busy, so its guardians take 6.2 seconds on average
+  // to get their own consensus items ordered, while the MG's own pressure looks calm.
+  'ordering-latency-high': () => ({
+    ...base(),
+    seats: [
+      runningSeat(
+        'seat-running-01',
+        'fed1running0000000000000000000000000000000000000000000000000000'
+      )
+    ],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized,
+    readyForNewSeats: false,
+    seatReadiness: {
+      ...READY,
+      ordering_latency: 'ordering_latency_high',
+      ordering_latency_6h_ms: 6200
+    }
+  }),
   'cpu-limited': () => ({
     ...base(),
     maxSeats: null,
@@ -591,6 +977,15 @@ const builders = {
     price: SEAT_PRICE_MSAT,
     onboarding: authorized,
     diskMaxSeats: 6
+  }),
+  'unlock-limited': () => ({
+    ...base(),
+    maxSeats: null,
+    seats: [],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized,
+    unlockMaxSeats: 3
   }),
   'uptime-low': () => ({
     ...base(),
@@ -677,77 +1072,81 @@ const builders = {
     price: SEAT_PRICE_MSAT,
     onboarding: authorized
   }),
-  earnings: () => ({
-    ...base(),
-    seats: [
-      seat({
-        seat_id: 'seat-earning-01',
-        created_at_ms: NOW_MS - 5 * DAY_MS,
-        payment_claim: { state: 'success', at_ms: NOW_MS - 5 * DAY_MS },
-        report: {
-          state: 'active',
-          health: 'healthy',
-          phase: 'running',
-          invite_code: 'fed1earning0000000000000000000000000000000000000000000000000000'
-        },
-        fees: fees({
-          staged_msat: 12_000_000,
-          locked_msat: 3_000_000,
-          idle_msat: 1_000_000,
-          collected_ecash_msat: 8_000_000,
-          // More than the three remittances below add up to, and more than the
-          // pool holds: earlier money has already been swept out. A total read
-          // off the window would be short by the difference.
-          lifetime_remitted_msat: 41_500_000,
-          remittances: [
-            remittance(6_000_000, 0, 'txid-earning-today'),
-            remittance(4_000_000, 1, 'txid-earning-yesterday'),
-            remittance(6_000_000, 4, 'txid-earning-older')
-          ]
-        })
-      }),
-      seat({
-        seat_id: 'seat-earning-02',
-        created_at_ms: NOW_MS - DAY_MS,
-        payment_claim: { state: 'success', at_ms: NOW_MS - DAY_MS },
-        report: {
-          state: 'active',
-          health: 'healthy',
-          phase: 'running',
-          invite_code: 'fed1earning1111111111111111111111111111111111111111111111111111'
-        },
-        fees: fees({
-          federation_id: FEDERATION_B,
-          staged_msat: 2_000_000,
-          idle_msat: 500_000,
-          collected_ecash_msat: 0,
-          lifetime_remitted_msat: 2_500_000,
-          remittances: [remittance(2_500_000, 0, 'txid-earning-second')]
-        })
-      }),
-      seat({
-        seat_id: 'seat-unpaid-01',
-        created_at_ms: NOW_MS - 2 * DAY_MS,
-        payment_claim: { state: 'already_spent', at_ms: NOW_MS - 2 * DAY_MS },
-        report: { state: 'active', health: 'healthy', phase: 'dkg_in_progress' }
-      })
-    ],
-    paymentFederations: [
-      {
-        federation_id: FEDERATION_A,
-        accepted: true,
-        receivable: true,
-        wallet: walletStatus(150_000_000)
-      },
-      {
-        federation_id: FEDERATION_B,
-        accepted: false,
-        receivable: false,
-        wallet: walletStatus(12_000_000)
-      }
-    ],
-    price: SEAT_PRICE_MSAT,
-    onboarding: authorized
+  earnings: earningsWorld,
+  // One token waiting to be redeemed on top of the earnings world, and a
+  // History of every closed outcome: sent, redeemed, returned, and failed.
+  'ecash-payout-open': () => {
+    const world = earningsWorld();
+    return {
+      ...world,
+      paymentFederations: [
+        ...world.paymentFederations,
+        { federation_id: FEDERATION_C, accepted: true, receivable: true, wallet: walletStatus(0) }
+      ],
+      payouts: [
+        lightningPayout(
+          'mock-payout-failed',
+          paymentScope(FEDERATION_A),
+          60_000_000,
+          'failed_or_refunded',
+          13 * DAY_MS
+        ),
+        ecashPayout(
+          'mock-payout-returned',
+          paymentScope(FEDERATION_B),
+          8_000_000,
+          { state: 'reclaimed' },
+          11 * DAY_MS
+        ),
+        ecashPayout(
+          'mock-payout-redeemed',
+          EARNING_SEAT_SCOPE,
+          25_000_000,
+          { state: 'issued', token: mockEcashToken('mock-payout-redeemed') },
+          DAY_MS,
+          NOW_MS - DAY_MS + 60_000
+        ),
+        lightningPayout(
+          'mock-payout-sent',
+          paymentScope(FEDERATION_A),
+          150_000_000,
+          'succeeded',
+          3 * HOUR_MS
+        ),
+        ecashPayout(
+          'mock-ecash-payout-open',
+          paymentScope(FEDERATION_C),
+          40_000_000,
+          { state: 'issued', token: mockEcashToken('mock-ecash-payout-open') },
+          2 * HOUR_MS
+        )
+      ]
+    };
+  },
+  'lightning-payout-stopped': () => ({
+    ...earningsWorld(),
+    payouts: [
+      lightningPayout(
+        'mock-lightning-payout-stopped',
+        paymentScope(FEDERATION_A),
+        150_000_000,
+        'unknown',
+        HOUR_MS
+      )
+    ]
+  }),
+  'ecash-payouts-disabled': () => ({
+    ...earningsWorld(),
+    ecashPayouts: 'disabled',
+    payouts: [
+      ecashPayout(
+        'mock-ecash-payout-open',
+        EARNING_SEAT_SCOPE,
+        40_000_000,
+        { state: 'issued', token: mockEcashToken('mock-ecash-payout-open') },
+        2 * HOUR_MS
+      )
+    ]
   })
 } satisfies Record<string, () => MockState>;
 
@@ -804,12 +1203,16 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     desc: 'Onboarded and waiting in setup at the authorization step. Nothing is observed yet; the relay holds an authorization, so Check status approves the host.',
     affects: ['setup']
   },
+  'setup-awaiting-authorization-production': {
+    desc: 'Production network at the authorization step. Setup offers no way to continue without a badge.',
+    affects: ['setup']
+  },
   'setup-initial-offer': {
     desc: 'Authorized and back in setup at the initial-offer stage. Setup reopens on the terms step.',
     affects: ['setup']
   },
   'authorization-checking': {
-    desc: 'The daemon has not finished its first relay read. Nothing is known yet, and the Overview raises no item for it.',
+    desc: 'No stored authorization and no relay read since startup, as on a host set up without a badge. The Overview raises the not-approved item.',
     affects: ['setup', 'authorization', 'overview']
   },
   'authorization-relay-error': {
@@ -819,6 +1222,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   'authorization-observed': {
     desc: 'A holder authorization is on the relay. The Authorization page lists the holder and the full service Nostr public key.',
     affects: ['setup', 'authorization', 'backup', 'overview']
+  },
+  'authorization-observed-production': {
+    desc: 'Production network, host approved. Nothing mentions guardian codes, which production does not offer.',
+    affects: ['authorization', 'overview']
   },
   'authorization-read-error': {
     desc: 'The Onboarding read fails. The authorization state is unknown, and the app shell stays available.',
@@ -840,6 +1247,26 @@ const notes: Record<ScenarioName, ScenarioNote> = {
       'support'
     ]
   },
+  'guardian-codes-empty': {
+    desc: 'Badged host with a public price and no guardian codes issued yet.',
+    affects: ['guardian-codes']
+  },
+  'guardian-codes-list': {
+    desc: 'Badged host with one sold seat and four guardian codes: two unused, one used for a running seat, one revoked.',
+    affects: ['guardian-codes', 'seats']
+  },
+  'guardian-codes-no-free-seats': {
+    desc: 'The guardian code list on a host whose seat limit is reached; a new code cannot be used until a seat frees up.',
+    affects: ['guardian-codes']
+  },
+  'badgeless-ready': {
+    desc: 'Set up without a badge: no authorization, no price, one seat from a guardian code.',
+    affects: ['overview', 'authorization', 'guardian-codes']
+  },
+  'badgeless-codes-empty': {
+    desc: 'Set up without a badge and no guardian codes issued yet.',
+    affects: ['overview', 'authorization', 'guardian-codes']
+  },
   'seats-empty': {
     desc: 'Still no seats, but one receivable federation at a zero balance and a price set.',
     affects: ['seats', 'payouts']
@@ -852,8 +1279,16 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     desc: 'One running seat reporting unavailable health.',
     affects: ['seats', 'overview']
   },
+  'seats-transferred': {
+    desc: 'Two healthy seats beside one whose guardian moved to another host, one moved with its data removed, and one taking a guardian in.',
+    affects: ['seats', 'seat-detail']
+  },
   'wallet-not-receivable': {
     desc: 'Payment federation cannot receive.',
+    affects: ['payouts', 'overview']
+  },
+  'wallet-recovering': {
+    desc: 'The payment wallet is still recovering, so its balance is unreadable.',
     affects: ['payouts', 'overview']
   },
   'offer-without-payments': {
@@ -902,6 +1337,14 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     desc: "This host's data disk holds 6 seats at the setup-payment policy's disk per seat (a 512 GB drive at the default 80 GB), below memory's 9. The operator limit is automatic.",
     affects: ['offer']
   },
+  'unlock-limited': {
+    desc: "A new host that has unlocked 3 seats so far, below memory's 9; more unlock week by week. The operator limit is automatic.",
+    affects: ['offer']
+  },
+  'ordering-latency-high': {
+    desc: "Every prerequisite passes, but this host's guardians have taken 6.2 seconds on average over the last 6 hours to get their own consensus items ordered, above the 5-second maximum, so the daemon has stopped advertising and quoting new seats. Running seats and uptime are not affected.",
+    affects: ['overview', 'health']
+  },
   'uptime-low': {
     desc: 'Every prerequisite passes, but this host was online less than 90% of the past week (the 7-day uptime minimum), so the daemon has stopped advertising and quoting new seats.',
     affects: ['overview', 'health']
@@ -911,7 +1354,19 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['payouts']
   },
   'fees-dust': {
-    desc: 'One seat holding 93 sats in the pool. Below the threshold where the mint fee is a visible slice of a collection, so collecting asks for confirmation first.',
+    desc: 'One seat holding 93 sats in the pool. Below the threshold where the mint fee is a visible slice of a collection, so the withdraw dialog warns about it beside its Collect button.',
+    affects: ['payouts']
+  },
+  'ecash-payout-open': {
+    desc: 'The earnings world plus one ecash token waiting to be redeemed, and a History of closed payouts: one sent and one failed over Lightning, one ecash redeemed and one returned to its balance.',
+    affects: ['payouts']
+  },
+  'lightning-payout-stopped': {
+    desc: 'The earnings world plus one Lightning payout the client stopped without a readable result (unknown, no state machine left): it shows as needing attention, and its receipt asks the operator to check the destination before withdrawing again.',
+    affects: ['payouts']
+  },
+  'ecash-payouts-disabled': {
+    desc: "Fedi's feature policy turns ecash payouts off: the withdraw dialog offers Lightning only, and the sweep verbs refuse ecash. An ecash token issued before stays open and can still be cancelled back into its balance.",
     affects: ['payouts']
   },
   earnings: {

@@ -4,6 +4,11 @@
       "request_id": "fixture-payment-payout"
     }
   },
+  "CancelEcashPayout": {
+    "CancelEcashPayout": {
+      "request_id": "fixture-ecash-payout"
+    }
+  },
   "CollectGuardianFees": {
     "CollectGuardianFees": {
       "seat_id": "0707070707070707070707070707070707070707070707070707070707070707"
@@ -16,7 +21,17 @@
       "price_msats": 50000000
     }
   },
+  "ConfirmEcashPayout": {
+    "ConfirmEcashPayout": {
+      "request_id": "fixture-ecash-payout"
+    }
+  },
   "CreateGuardianLinkOffer": "CreateGuardianLinkOffer",
+  "CreateSeatGrant": {
+    "CreateSeatGrant": {
+      "label": "Book club"
+    }
+  },
   "DecommissionSeat": {
     "DecommissionSeat": {
       "seat_id": "0707070707070707070707070707070707070707070707070707070707070707"
@@ -30,6 +45,8 @@
   },
   "GuardianLink": "GuardianLink",
   "ListPaymentFederations": "ListPaymentFederations",
+  "ListPayouts": "ListPayouts",
+  "ListSeatGrants": "ListSeatGrants",
   "ListSeats": "ListSeats",
   "MarkSupportRead": {
     "MarkSupportRead": {
@@ -58,8 +75,12 @@
   },
   "ReenrollTelemetry": "ReenrollTelemetry",
   "RefreshHolderAuthorizations": "RefreshHolderAuthorizations",
-  "ResetUptime": "ResetUptime",
   "RevokeGuardianLink": "RevokeGuardianLink",
+  "RevokeSeatGrant": {
+    "RevokeSeatGrant": {
+      "grant_nonce": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+    }
+  },
   "SeatStatus": {
     "SeatStatus": {
       "seat_id": "0707070707070707070707070707070707070707070707070707070707070707"
@@ -94,9 +115,11 @@
   "ShowMnemonic": "ShowMnemonic",
   "ShowPlans": "ShowPlans",
   "ShowSeatReadiness": "ShowSeatReadiness",
+  "SkipHolderAuthorization": "SkipHolderAuthorization",
   "SupportChat": "SupportChat",
   "SweepGuardianFees": {
     "SweepGuardianFees": {
+      "method": "lightning",
       "request_id": "fixture-guardian-payout",
       "seat_id": "0707070707070707070707070707070707070707070707070707070707070707"
     }
@@ -104,6 +127,7 @@
   "SweepPaymentFees": {
     "SweepPaymentFees": {
       "federation_id": "fed1fixturepaymentfederation",
+      "method": "ecash",
       "request_id": "fixture-payment-payout"
     }
   },

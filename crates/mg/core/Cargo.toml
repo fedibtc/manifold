@@ -34,7 +34,8 @@ fedi-decentralized-manifold-environment = { path = "../../manifold-environment" 
 fedi-decentralized-nostr = { path = "../../nostr" }
 fedi-decentralized-service-manifold-guardian = { path = "../../service-manifold-guardian" }
 fedi-iroh-rpc = { path = "../../fedi-iroh-rpc" }
-fedimint-aead = "0.12.0"
+fedi-social-server = { workspace = true }
+fedimint-aead = "0.13.1"
 fedimint-api-client = { workspace = true }
 fedimint-connectors = { workspace = true }
 fedimint-core = { workspace = true }
@@ -44,6 +45,7 @@ fedimint-meta-client = { workspace = true }
 fedimint-meta-common = { workspace = true }
 fedimint-server = { workspace = true }
 fedimint-tbs = { workspace = true }
+fedimint-walletv2-common = { workspace = true }
 hex = "0.4"
 hkdf = "0.12"
 iroh = { workspace = true }
@@ -83,6 +85,7 @@ fedimint-build = { workspace = true }
 
 [dev-dependencies]
 blind-rsa-signatures = "0.17"
+defe-portalloc = { path = "../../defe-portalloc" }
 humantime = "2.4.0"
 jsonrpsee-server = "0.24"
 peerbadge-protocol.workspace = true

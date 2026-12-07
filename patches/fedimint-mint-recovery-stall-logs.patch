@@ -1,15 +1,6 @@
 --- a/modules/fedimint-mint-client/src/lib.rs
 +++ b/modules/fedimint-mint-client/src/lib.rs
-@@ -88,7 +88,7 @@
- use fedimint_core::secp256k1::rand::prelude::IteratorRandom;
- use fedimint_core::secp256k1::rand::thread_rng;
- use fedimint_core::secp256k1::{All, Keypair, Secp256k1};
--use fedimint_core::util::{BoxFuture, BoxStream, NextOrPending, SafeUrl};
-+use fedimint_core::util::{BoxFuture, BoxStream, FmtCompactAnyhow as _, NextOrPending, SafeUrl};
- use fedimint_core::{
-     Amount, IdxRange, OutPoint, PeerId, Tiered, TieredCounts, TieredMulti, TransactionId, apply,
-     async_trait_maybe_send, base32, push_db_pair_items,
-@@ -179,7 +179,9 @@
+@@ -183,7 +183,9 @@ async fn download_slice_with_hash(
  ) -> Vec<RecoveryItem> {
      const TIMEOUT: Duration = Duration::from_secs(30);
  
@@ -19,7 +10,7 @@
          let peer = peer_selector.choose_peer();
          let start_time = fedimint_core::time::now();
  
-@@ -199,15 +201,56 @@
+@@ -199,15 +201,65 @@ async fn download_slice_with_hash(
                      return data;
                  }
  
@@ -30,13 +21,22 @@
 +                );
                  peer_selector.remove(peer);
              }
--            Err(..) => {
-+            Err(err) => {
+-            Ok(Err(..)) | Err(..) => {
++            Ok(Err(err)) => {
 +                warn!(
 +                    target: LOG_CLIENT_MODULE_MINT,
 +                    %peer, start, end, attempt,
-+                    err = %err.fmt_compact_anyhow(),
++                    err = %err.fmt_compact(),
 +                    "Mint recovery slice download failed, retrying"
++                );
++                peer_selector.report(peer, TIMEOUT);
++            }
++            Err(..) => {
++                warn!(
++                    target: LOG_CLIENT_MODULE_MINT,
++                    %peer, start, end, attempt,
++                    timeout_secs = TIMEOUT.as_secs(),
++                    "Mint recovery slice download timed out, retrying"
 +                );
                  peer_selector.report(peer, TIMEOUT);
              }
@@ -59,9 +59,9 @@
 +    pin_mut!(fetch);
 +    let mut waited = Duration::ZERO;
 +    loop {
-+        match tokio::time::timeout(WARN_INTERVAL, &mut fetch).await {
++        match runtime::timeout(WARN_INTERVAL, &mut fetch).await {
 +            Ok(hash) => return hash,
-+            Err(_) => {
++            Err(..) => {
 +                waited += WARN_INTERVAL;
 +                warn!(
 +                    target: LOG_CLIENT_MODULE_MINT,
@@ -77,7 +77,7 @@
  /// An encapsulation of [`FederationId`] and e-cash notes in the form of
  /// [`TieredMulti<SpendableNote>`] for the purpose of spending e-cash
  /// out-of-band. Also used for validating and reissuing such out-of-band notes.
-@@ -634,7 +677,13 @@
+@@ -632,7 +684,13 @@ impl MintClientInit {
              let api = args.module_api().clone();
              let end = std::cmp::min(start + SLICE_SIZE, state.total_items);
  

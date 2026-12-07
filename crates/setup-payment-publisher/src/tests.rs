@@ -126,7 +126,10 @@ fn manifest_keeps_the_guardian_transfer_v2_flag() {
         content["guardian_transfer_v2"] = serde_json::json!(enabled);
         let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
         assert_eq!(
-            read_content(&path).unwrap().guardian_transfer_v2,
+            read_content(&path)
+                .unwrap()
+                .legacy_features
+                .guardian_transfer_v2,
             Some(enabled)
         );
     }
@@ -139,7 +142,52 @@ fn manifest_keeps_the_guardian_link_flag() {
         let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
         content["guardian_link"] = serde_json::json!(enabled);
         let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
-        assert_eq!(read_content(&path).unwrap().guardian_link, Some(enabled));
+        assert_eq!(
+            read_content(&path).unwrap().legacy_features.guardian_link,
+            Some(enabled)
+        );
+    }
+}
+
+/// The fedimintd switches pass through the publisher unchanged, and an idle
+/// round delay outside what fedimintd's session timeout allows is refused
+/// rather than signed.
+#[test]
+fn manifest_keeps_the_fedimintd_switches() {
+    let temp = TempDir::new().unwrap();
+    let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+    content["aleph_idle_round_delay_ms"] = serde_json::json!(250);
+    content["iroh_legacy_timeouts"] = serde_json::json!(true);
+    content["walletv2_legacy_vote_delay"] = serde_json::json!(false);
+    content["p2p_sequential_frame_reads"] = serde_json::json!(true);
+    let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+    let read = read_content(&path).expect("a policy with every switch is publishable");
+    assert_eq!(read.legacy_features.aleph_idle_round_delay_ms, Some(250));
+    assert_eq!(read.legacy_features.iroh_legacy_timeouts, Some(true));
+    assert_eq!(read.legacy_features.walletv2_legacy_vote_delay, Some(false));
+    assert_eq!(read.legacy_features.p2p_sequential_frame_reads, Some(true));
+    setup_payment_federations_event_builder(&read).expect("the switches are admitted");
+
+    content["aleph_idle_round_delay_ms"] = serde_json::json!(901);
+    let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+    let read = read_content(&path).unwrap();
+    assert!(setup_payment_federations_event_builder(&read).is_err());
+}
+
+#[test]
+fn manifest_keeps_the_ecash_payouts_disabled_switch() {
+    let temp = TempDir::new().unwrap();
+    for disabled in [true, false] {
+        let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+        content["ecash_payouts_disabled"] = serde_json::json!(disabled);
+        let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+        let read = read_content(&path).unwrap();
+        assert_eq!(read.legacy_features.ecash_payouts_disabled, Some(disabled));
+        assert_eq!(
+            serde_json::to_value(&read).unwrap()["ecash_payouts_disabled"],
+            serde_json::json!(disabled),
+            "the signed content carries the switch"
+        );
     }
 }
 
@@ -153,7 +201,7 @@ fn manifest_checks_uptime_windows_it_would_otherwise_drop() {
     let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
     let read = read_content(&path).expect("a partial minimum is publishable");
     assert_eq!(
-        read.min_uptime_percent,
+        read.legacy_features.min_uptime_percent,
         Some(MinUptimePercent {
             day: 70,
             week: 85,

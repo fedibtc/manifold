@@ -92,13 +92,13 @@ fn call(
     let signature = mg.sign_schnorr(&nostr_sdk::secp256k1::Message::from_digest(digest));
     TransferSeatCall::new(
         request,
-        DestinationAdmissionProof {
+        Some(DestinationAdmissionProof {
             version: 1,
             holder_authorization: envelope.clone(),
             signature: ManagerSignature(
                 secp256k1::schnorr::Signature::from_slice(signature.as_ref()).unwrap(),
             ),
-        },
+        }),
     )
 }
 

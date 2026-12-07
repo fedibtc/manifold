@@ -56,8 +56,10 @@ pub struct GuardianTelemetryRegistrationRequest {
     pub generation: u64,
     /// One bearer for seat discovery, metrics, and safe-event journals.
     pub capability: TelemetryCapability,
-    /// Current Holder authorization carrying the MG's PeerBadge.
-    pub holder_authorization: HolderAuthorizationEnvelope,
+    /// Current Holder authorization carrying the MG's PeerBadge. An MG
+    /// without one omits it and registers with the unbadged collector instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_authorization: Option<HolderAuthorizationEnvelope>,
 }
 
 impl core::fmt::Debug for GuardianTelemetryRegistrationRequest {
@@ -81,12 +83,83 @@ pub struct GuardianTelemetryRegistrationResponse {
 }
 
 /// One seat advertised by the authenticated MG.
+///
+/// Decoding also accepts the `{ seat_id, invite_code }` shape that MG releases
+/// before seat states sent: an invite reads as [`GuardianTelemetrySeatState::Running`]
+/// and its absence as [`GuardianTelemetrySeatState::Unknown`]. Encoding always
+/// uses the stated shape.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "GuardianTelemetrySeatWire")]
 pub struct GuardianTelemetrySeat {
     pub seat_id: SeatId,
-    /// Present after formation; absent for seats that do not yet have an invite.
-    pub invite_code: Option<InviteCode>,
+    pub state: GuardianTelemetrySeatState,
+}
+
+/// A listed seat's lifecycle state, as the MG's own seat status report
+/// derives it. Only a `Running` seat can be scraped.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GuardianTelemetrySeatState {
+    /// Created, or its DKG is in progress; no federation yet.
+    Forming,
+    /// Pulling its guardian from another MG under a transfer grant.
+    TransferringIn,
+    /// Consensus is serving.
+    Running { invite_code: InviteCode },
+    /// Formed, but the guardian's final data directory is absent.
+    DataLoss { invite_code: InviteCode },
+    /// The guardian moved to another MG; this seat is stopped for good.
+    Transferred,
+    /// Transferred, and its guardian data deleted.
+    Removed,
+    /// Ended by the operator.
+    Decommissioned,
+    /// The MG did not state a state this build knows: an MG release from
+    /// before seat states listing a seat without an invite, or a state added
+    /// after this build. An MG never sends it.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GuardianTelemetrySeatWire {
+    Stated(StatedGuardianTelemetrySeat),
+    Legacy(LegacyGuardianTelemetrySeat),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatedGuardianTelemetrySeat {
+    seat_id: SeatId,
+    state: GuardianTelemetrySeatState,
+}
+
+/// The shape MG releases before seat states sent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyGuardianTelemetrySeat {
+    seat_id: SeatId,
+    invite_code: Option<InviteCode>,
+}
+
+impl From<GuardianTelemetrySeatWire> for GuardianTelemetrySeat {
+    fn from(wire: GuardianTelemetrySeatWire) -> Self {
+        match wire {
+            GuardianTelemetrySeatWire::Stated(StatedGuardianTelemetrySeat { seat_id, state }) => {
+                Self { seat_id, state }
+            }
+            GuardianTelemetrySeatWire::Legacy(LegacyGuardianTelemetrySeat {
+                seat_id,
+                invite_code,
+            }) => Self {
+                seat_id,
+                state: invite_code.map_or(GuardianTelemetrySeatState::Unknown, |invite_code| {
+                    GuardianTelemetrySeatState::Running { invite_code }
+                }),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -333,7 +406,8 @@ pub const SEAT_READINESS_EVENT: &str = "seat readiness check completed";
 /// these field names for its stored reports and private exports. Releases before 0.1.4
 /// journal only the seat counts, the accepting flag and the operator limit,
 /// releases before 0.1.16 no CPU limit, CPU capacity or monthly data
-/// budget, and releases before 0.1.17 no disk limit.
+/// budget, releases before 0.1.17 no disk limit, and releases before 0.1.23
+/// no unlock limit.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct SeatCapacityEvent {
     pub available_seats: u32,
@@ -364,6 +438,9 @@ pub struct SeatCapacityEvent {
     /// filesystem.
     #[serde(default)]
     pub disk_max_seats: Option<u32>,
+    /// The seats unlocked so far.
+    #[serde(default)]
+    pub unlock_max_seats: Option<u32>,
     /// The operator's monthly data answer, as its token. Releases before
     /// 0.1.16 do not journal it, and a token this release does not know
     /// decodes as absent rather than refusing the record.
@@ -438,6 +515,18 @@ pub struct SeatReadinessEvent {
     pub max_memory_pressure_6h_pct: Option<f64>,
     #[serde(default)]
     pub max_memory_pressure_3_5d_pct: Option<f64>,
+    /// The ordering latency outcome: how fast the MG's running seats order
+    /// their own consensus items. Releases before the check journal none.
+    #[serde(default)]
+    pub ordering_latency: Option<String>,
+    /// The 6-hour average of the per-run median seat's mean ordering
+    /// latency, in milliseconds; absent where the check does not apply or
+    /// nothing has been measured yet.
+    #[serde(default)]
+    pub ordering_latency_6h_ms: Option<u32>,
+    /// The maximum that average compared against, in milliseconds.
+    #[serde(default)]
+    pub max_ordering_latency_6h_ms: Option<u32>,
     #[serde(default)]
     pub uptime: Option<String>,
     #[serde(default)]
@@ -533,7 +622,7 @@ mod tests {
             iroh_endpoint_id: "endpoint-a".to_owned(),
             generation: 17,
             capability: TelemetryCapability::from_bytes([9; 32]),
-            holder_authorization: holder_authorization(),
+            holder_authorization: Some(holder_authorization()),
         }
     }
 
@@ -567,6 +656,28 @@ mod tests {
         assert!(
             serde_json::from_value::<GuardianTelemetryRegistrationRequest>(legacy).is_err(),
             "the required generation deliberately rejects the old wire shape"
+        );
+        // An MG without a badge omits the field instead of sending null, so
+        // the badged body that deployed collectors parse keeps its bytes.
+        let unbadged = GuardianTelemetryRegistrationRequest {
+            holder_authorization: None,
+            ..registration_fixture()
+        };
+        let unbadged_json = serde_json::to_value(&unbadged).unwrap();
+        assert_eq!(
+            unbadged_json,
+            serde_json::json!({
+                "version": 1,
+                "iroh_endpoint_id": "endpoint-a",
+                "generation": 17,
+                "capability": vec![9; 32],
+            })
+        );
+        assert!(
+            serde_json::from_value::<GuardianTelemetryRegistrationRequest>(unbadged_json)
+                .unwrap()
+                .holder_authorization
+                .is_none()
         );
 
         let request = ListGuardianTelemetrySeatsRequest {
@@ -605,6 +716,126 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn seat_listing_wire_shape_states_each_seat() {
+        let seat_id = SeatId::from(QuoteId([7; 32]));
+        let invite = InviteCode("fed11running".to_owned());
+        let response = ListGuardianTelemetrySeatsResponse {
+            seats: vec![
+                GuardianTelemetrySeat {
+                    seat_id: seat_id.clone(),
+                    state: GuardianTelemetrySeatState::Running {
+                        invite_code: invite.clone(),
+                    },
+                },
+                GuardianTelemetrySeat {
+                    seat_id: seat_id.clone(),
+                    state: GuardianTelemetrySeatState::Transferred,
+                },
+            ],
+        };
+        let json = serde_json::json!({
+            "seats": [
+                {
+                    "seat_id": hex::encode([7; 32]),
+                    "state": {"kind": "running", "invite_code": "fed11running"},
+                },
+                {
+                    "seat_id": hex::encode([7; 32]),
+                    "state": {"kind": "transferred"},
+                },
+            ]
+        });
+        assert_eq!(serde_json::to_value(&response).unwrap(), json);
+        assert_eq!(
+            serde_json::from_value::<ListGuardianTelemetrySeatsResponse>(json).unwrap(),
+            response
+        );
+
+        // The production transport is CBOR; every state round-trips there.
+        for state in [
+            GuardianTelemetrySeatState::Forming,
+            GuardianTelemetrySeatState::TransferringIn,
+            GuardianTelemetrySeatState::Running {
+                invite_code: invite.clone(),
+            },
+            GuardianTelemetrySeatState::DataLoss {
+                invite_code: invite.clone(),
+            },
+            GuardianTelemetrySeatState::Transferred,
+            GuardianTelemetrySeatState::Removed,
+            GuardianTelemetrySeatState::Decommissioned,
+        ] {
+            let seat = GuardianTelemetrySeat {
+                seat_id: seat_id.clone(),
+                state,
+            };
+            let mut encoded = Vec::new();
+            ciborium::into_writer(&seat, &mut encoded).unwrap();
+            assert_eq!(
+                ciborium::from_reader::<GuardianTelemetrySeat, _>(encoded.as_slice()).unwrap(),
+                seat
+            );
+        }
+    }
+
+    #[test]
+    fn seat_listing_decodes_mg_releases_before_seat_states() {
+        #[derive(Serialize)]
+        struct LegacySeat {
+            seat_id: SeatId,
+            invite_code: Option<InviteCode>,
+        }
+        let seat_id = SeatId::from(QuoteId([7; 32]));
+        let decode = |invite_code: Option<InviteCode>| {
+            let mut encoded = Vec::new();
+            ciborium::into_writer(
+                &LegacySeat {
+                    seat_id: seat_id.clone(),
+                    invite_code,
+                },
+                &mut encoded,
+            )
+            .unwrap();
+            ciborium::from_reader::<GuardianTelemetrySeat, _>(encoded.as_slice())
+                .unwrap()
+                .state
+        };
+        assert_eq!(
+            decode(Some(InviteCode("fed11legacy".to_owned()))),
+            GuardianTelemetrySeatState::Running {
+                invite_code: InviteCode("fed11legacy".to_owned())
+            }
+        );
+        assert_eq!(decode(None), GuardianTelemetrySeatState::Unknown);
+
+        // A state added by a later MG is unknown, not a failed listing.
+        assert_eq!(
+            serde_json::from_value::<GuardianTelemetrySeat>(serde_json::json!({
+                "seat_id": hex::encode([7; 32]),
+                "state": {"kind": "paused", "since": 4},
+            }))
+            .unwrap()
+            .state,
+            GuardianTelemetrySeatState::Unknown
+        );
+        // A seat stating both shapes, or another field, is malformed.
+        for malformed in [
+            serde_json::json!({
+                "seat_id": hex::encode([7; 32]),
+                "state": {"kind": "transferred"},
+                "invite_code": "fed11legacy",
+            }),
+            serde_json::json!({
+                "seat_id": hex::encode([7; 32]),
+                "state": {"kind": "transferred"},
+                "extra": 1,
+            }),
+        ] {
+            assert!(serde_json::from_value::<GuardianTelemetrySeat>(malformed).is_err());
+        }
     }
 
     #[test]

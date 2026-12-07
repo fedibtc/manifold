@@ -164,7 +164,7 @@ entry per active, unexpired MG that has a stored report:
 - `/v1/seat-capacity`: `mg_pubkey`, `observed_at`, `available_seats`,
   `accepting_seats`, `max_seats`, `memory_max_seats`, `policy_max_seats`,
   `cpu_max_seats`, `cpu_count`, `cpu_iterations_per_sec`,
-  `cpu_single_core_iterations_per_sec`, `disk_max_seats`,
+  `cpu_single_core_iterations_per_sec`, `disk_max_seats`, `unlock_max_seats`,
   `monthly_data_budget` (`"not_set"`,
   `"unlimited"`, or the operator's GB as a decimal string; `null` before
   0.1.16 or for a token the collector does not know) and `mg_version`.
@@ -174,8 +174,9 @@ entry per active, unexpired MG that has a stored report:
   `max_cpu_pressure_6h_pct`, `max_cpu_pressure_3_5d_pct`,
   `max_io_pressure_6h_pct`, `max_io_pressure_3_5d_pct`,
   `memory_pressure_6h_pct`, `memory_pressure_3_5d_pct`,
-  `max_memory_pressure_6h_pct`, `max_memory_pressure_3_5d_pct`, `uptime`,
-  `uptime_1d_pct`, `uptime_7d_pct`,
+  `max_memory_pressure_6h_pct`, `max_memory_pressure_3_5d_pct`,
+  `ordering_latency`, `ordering_latency_6h_ms`, `max_ordering_latency_6h_ms`,
+  `uptime`, `uptime_1d_pct`, `uptime_7d_pct`,
   `uptime_30d_pct`, `min_uptime_1d_pct`, `min_uptime_7d_pct` and
   `min_uptime_30d_pct`.
 
@@ -184,9 +185,13 @@ Times are RFC 3339 UTC. A field that the MG's release does not journal is
 `accepting_seats` and `max_seats`, and no readiness uptime fields, and
 releases before 0.1.9 no readiness `version`, and releases before 0.1.16 no
 `pressure` or pressure fields and no CPU fields, and releases before 0.1.17
-no `disk_max_seats`. A pressure average is also `null` where the MG
+no `disk_max_seats`, and releases before 0.1.23 no `unlock_max_seats`. A pressure average is also `null` where the MG
 cannot read its counters or has not yet sampled half its window, and the
-thresholds without a policy limit.
+thresholds without a policy limit. Releases without the ordering latency
+check journal none of its fields; `ordering_latency_6h_ms` (the 6-hour
+average of the median running seat's consensus ordering latency, in
+milliseconds) is also `null` until the MG has measured an interval, and both
+figures are `null` while it runs no seat.
 `max_seats` is also `null` while the operator limit is automatic, and
 `cpu_max_seats` while the setup-payment policy sets no per-seat CPU budget,
 and `disk_max_seats` while the MG does not measure its data filesystem (local
@@ -238,15 +243,33 @@ The collector exports
 `cloud_fman_telemetry_metrics_admission_total{event=...}` with exactly six
 events: `admitted`, `known_deny_discarded`, `unknown_discarded`,
 `invalid_admitted_discarded`, `rejected`, and `invalid_federation_invite`. The
-last one counts a listed seat that the collector skipped because it had no valid
-current federation invite. Discard events mean the collector
+last one counts a running seat that the collector skipped because its invite
+does not parse. The collector scrapes only seats the MG lists as `running`. A
+seat in any other state has nothing to collect: the collector skips it without
+counting it, the poll still completes, and its `seat_fresh` stays 0. Discard events mean the collector
 kept independently valid allowlisted families while omitting the affected
 family; they do not expose the discarded family's name, labels, or values.
 `target_fresh=1` therefore means the target completed a bounded safe projection,
 not that every desired family was present or valid.
-`cloud_fman_telemetry_seat_fresh{fman_id,fman_name,guardian_seat_id}` reports
-each seat of the MG's latest successful seat listing. It shows which seat keeps
-`target_fresh` at 0, including a seat that never served an observation. Alert on increases in
+`cloud_fman_telemetry_seat_fresh{fman_id,fman_name,guardian_seat_id,state}`
+reports each seat of the MG's latest successful seat listing. `state` is the
+lifecycle state the MG stated for the seat, one of `forming`,
+`transferring_in`, `running`, `data_loss`, `transferred`, `removed`,
+`decommissioned`, and `unknown`. `unknown` is a seat that an MG release before
+seat states listed without an invite, or a listing stored before the collector
+recorded states. A `running` seat at 0 is a seat that keeps `target_fresh` at
+0, including one that never served an observation. A seat in any other state,
+such as `transferred` for a seat whose guardian moved to another MG, is
+expected at 0 and does not keep `target_fresh` at 0, so alert on
+`seat_fresh{state="running"} == 0`, not on every seat at 0. A seat that
+changes state starts a new series. A collector built before seat states
+cannot read the listing of an MG that states them and counts every poll of
+that MG as a `list` failure, so upgrade the collector before MGs. Upgrading
+the collector alone does not clear a target held at `target_fresh` 0 by a seat
+whose guardian moved away in a transfer: an MG release before seat states
+(0.1.21 and older) still lists that seat with its formed invite, which the
+collector reads as `running` and keeps scraping. That target becomes fresh
+only once its MG runs a release that states seat states. Alert on increases in
 `unknown_discarded`, `invalid_admitted_discarded`, or `rejected` and investigate
 before changing the inventory. The collector also emits at most one fixed,
 `safe_to_share` projection-degradation warning per five minutes; it never puts
@@ -266,6 +289,75 @@ policy admission that ran out of the budget. Invite and policy failures are not
 counted here; they
 have their own admission events. When target snapshots stop advancing, the
 stage that increased shows where polls fail.
+
+## Unbadged instance
+
+MGs without a badge register with a second, separate collector deployment
+([ARCH-cloud-mg-telemetry](../../specs/ARCH-cloud-mg-telemetry.md#unbadged-instance)).
+It runs the same image with `CLOUD_FMAN_TELEMETRY_ADMISSION=unbadged` and
+follows every control in this guide, with its own volume, its own 32-byte key
+and key ID, and its own public HTTPS origin. Never point it at the badged
+collector's volume or key: the store is bound to its admission mode and
+refuses to open the other mode's database.
+
+Unbadged mode requires four limits, and badged mode refuses them:
+
+| Variable | Meaning | Starting value |
+| --- | --- | --- |
+| `CLOUD_FMAN_TELEMETRY_MAX_TARGETS` | Targets the store holds, 1 to 4,096. A target frees its slot once its lease has lapsed for more than `LOG_RETENTION_DAYS` and retention has emptied its archive. | `1024` |
+| `CLOUD_FMAN_TELEMETRY_NEW_TARGETS_PER_HOUR` | Targets created in any trailing hour, across all sources. | `60` |
+| `CLOUD_FMAN_TELEMETRY_SOURCE_NEW_TARGETS_PER_HOUR` | Targets one source `/24` or `/64` creates in any trailing hour. The store counts that source's committed creations in the admission transaction, so a registration it refuses or a renewal spends nothing, and a restart does not reset the count. | `4` |
+| `CLOUD_FMAN_TELEMETRY_LOG_TARGET_QUOTA_BYTES` | Compressed archive bytes one target holds within retention, at most `LOG_QUOTA_BYTES`. A full target's journal collection waits for retention; nothing is evicted. | `8388608` |
+
+Renewing an existing target counts against none of them. A refused creation
+answers 503, and the MG retries at its next reconcile. The existing
+per-minute `CLOUD_FMAN_TELEMETRY_SOURCE_BUDGET` applies in both modes and
+counts renewals too.
+
+To count creations, the store writes a `(prefix, created_at)` record in
+each creation's transaction, with no target identifier, and every journal
+poll cycle deletes the records older than one hour. The live store
+therefore holds a client prefix for at most one hour plus one
+`CLOUD_FMAN_TELEMETRY_LOG_POLL_SECONDS` cycle. A target outlives its record.
+A backup taken within that time holds the records it copied, which last as
+long as backup retention keeps that backup.
+
+The unbadged build adds migration `0008`, which adds the `source_creations`
+table; it runs on badged collectors too, where the table stays empty. An
+older collector image does not start on a database that holds a migration it
+does not know. To roll back, restore the coupled backup taken before the
+upgrade, or stop the collector, drop `source_creations` and delete the
+version 8 row from `_sqlx_migrations`.
+
+Both source limits key on the client network prefix, so before opening the
+instance, check through its intended ingress that registrations from distinct
+client networks reach it as distinct prefixes. List every immediate proxy in
+`CLOUD_FMAN_TELEMETRY_TRUSTED_PROXY`. Without that, every MG shares the
+proxy's prefix and its budgets.
+
+The unbadged collector has no direct UDP transport. It reaches MGs only
+through the default n0 relays and resolves endpoints through n0 DNS and
+pkarr, so allow egress to those. For now it does not serve
+`GET /v1/federations`, so connect no invite consumer to it. It still stores
+each seat's invite as the badged collector does, so an export can be added
+later. Its metrics still cover federation-level guardian monitoring. Its MG
+series carry `fman_verified="false"`. Scrape it as its own Prometheus job.
+
+Its `GET /v1/seat-capacity` and `GET /v1/seat-readiness` keep the badged
+response shape, but every entry comes from an unverified MG. Keep them away
+from consumers that expect badged data.
+
+Roll it out in this order:
+
+1. Deploy the unbadged collector.
+2. Upgrade the setup-payment publisher to a build that knows
+   `unbadged_telemetry_registration_url`. The publisher refuses content
+   fields it does not recognize, so an older one rejects the policy, even
+   though older policy readers ignore the field.
+3. Wait for an MG release that reads the field, planned as 0.1.21.
+4. Publish its registration URL, `<origin>/v1/telemetry/registrations`, as
+   `unbadged_telemetry_registration_url` in the setup-payment publication
+   ([SPEC-setup-payment-federations](../../specs/SPEC-setup-payment-federations.md)).
 
 ## Read-only staging comparison
 

@@ -15,7 +15,9 @@ mod tests;
 /// lookup); this client never enriches the signed grant or its service identity.
 pub(crate) struct IrohTransferSource {
     endpoint: iroh::Endpoint,
-    /// Bound after startup; resumed workers fail closed until it exists.
+    /// Bound after startup; resumed workers fail closed until it exists. An
+    /// MG without a badge pulls without a proof, which only a source seat
+    /// that came from a SeatGrant admits.
     proof_source: OnceLock<mg_nostr::ManifoldGuardianNostr>,
 }
 

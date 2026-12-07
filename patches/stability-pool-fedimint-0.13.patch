@@ -1,0 +1,101 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 704605d..0be6ac2 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -14,12 +14,12 @@ bitcoin = { version = "0.32.4", features = ["rand", "serde"] }
+ clap = "4"
+ erased-serde = "0.4"
+ fedi-stability-pool-common = { path = "crates/common", version = "0.1.0" }
+-fedimint-api-client = "0.12"
+-fedimint-client = "0.12"
+-fedimint-connectors = "0.12"
+-fedimint-core = "0.12"
+-fedimint-derive-secret = "0.12"
+-fedimint-server-core = "0.12"
++fedimint-api-client = ">=0.12, <0.14"
++fedimint-client = ">=0.12, <0.14"
++fedimint-connectors = ">=0.12, <0.14"
++fedimint-core = ">=0.12, <0.14"
++fedimint-derive-secret = ">=0.12, <0.14"
++fedimint-server-core = ">=0.12, <0.14"
+ futures = "0.3"
+ itertools = "0.14"
+ rand = "0.8"
+diff --git a/crates/client/src/lib.rs b/crates/client/src/lib.rs
+index f10e775..a4af691 100644
+--- a/crates/client/src/lib.rs
++++ b/crates/client/src/lib.rs
+@@ -22,6 +22,7 @@ use fedi_stability_pool_common::{
+     UnlockRequestStatus, WithdrawalInput,
+ };
+ use fedimint_api_client::api::{DynModuleApi, FederationApiExt as _, FederationError};
++use fedimint_client::module::error::ClientModuleError;
+ use fedimint_client::module::module::init::{ClientModuleInit, ClientModuleInitArgs};
+ use fedimint_client::module::module::recovery::NoModuleBackup;
+ use fedimint_client::module::module::{ClientContext, OutPointRange};
+@@ -96,7 +97,10 @@ impl ModuleInit for StabilityPoolClientInit {
+ impl ClientModuleInit for StabilityPoolClientInit {
+     type Module = StabilityPoolClientModule;
+ 
+-    async fn init(&self, args: &ClientModuleInitArgs<Self>) -> anyhow::Result<Self::Module> {
++    async fn init(
++        &self,
++        args: &ClientModuleInitArgs<Self>,
++    ) -> Result<Self::Module, ClientModuleError> {
+         Ok(StabilityPoolClientModule {
+             cfg: args.cfg().to_owned(),
+             client_key_pair: args
+@@ -199,8 +203,11 @@ impl ClientModule for StabilityPoolClientModule {
+     async fn handle_cli_command(
+         &self,
+         args: &[ffi::OsString],
+-    ) -> anyhow::Result<serde_json::Value> {
+-        self.handle_cli_command_inner(args).await
++    ) -> Result<serde_json::Value, ClientModuleError> {
++        // Fedimint 0.13 types this error.
++        self.handle_cli_command_inner(args)
++            .await
++            .map_err(|e| ClientModuleError::Other(e.into()))
+     }
+ }
+ 
+@@ -1468,6 +1475,7 @@ async fn submit_tx_with_output_dbtx(
+             tx,
+         )
+         .await
++        .map_err(anyhow::Error::from)
+ }
+ 
+ /// Composes an atomic multi-output deposit into an existing caller-owned DB
+@@ -1492,6 +1500,7 @@ async fn submit_tx_with_deposit_outputs_dbtx(
+             tx,
+         )
+         .await
++        .map_err(anyhow::Error::from)
+ }
+ 
+ fn validate_btc_balance_deposit_batch(
+@@ -1883,8 +1892,7 @@ mod tests {
+             client_key_pair: module_root_secret.clone().to_secp_key(secp256k1::SECP256K1),
+             btc_depositor_keypair_override,
+             module_api: DynGlobalApi::new(
+-                futures::executor::block_on(ConnectorRegistry::build_from_client_defaults().bind())
+-                    .expect("valid connector registry"),
++                futures::executor::block_on(ConnectorRegistry::build_from_client_defaults().bind()),
+                 Default::default(),
+                 None,
+             )
+diff --git a/crates/common/src/lib.rs b/crates/common/src/lib.rs
+index 46d540d..ed450ee 100644
+--- a/crates/common/src/lib.rs
++++ b/crates/common/src/lib.rs
+@@ -213,7 +213,8 @@ impl Decodable for Account {
+         modules: &ModuleDecoderRegistry,
+     ) -> Result<Self, DecodeError> {
+         let raw = AccountUnchecked::consensus_decode_partial(r, modules)?;
+-        Ok(raw.try_into()?)
++        raw.try_into()
++            .map_err(|e: anyhow::Error| DecodeError::custom(e.to_string()))
+     }
+ }
+ 

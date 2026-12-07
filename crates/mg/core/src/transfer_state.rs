@@ -180,12 +180,35 @@ pub(crate) enum TransferPhase {
 
 impl TransferPhase {
     /// Transfer statuses override both formed-directory and missing-data status.
-    pub(crate) fn service_status(self) -> Option<ServiceStatus> {
+    pub(crate) fn transfer_status(self) -> Option<TransferStatus> {
         Some(match self {
-            Self::Waiting => ServiceStatus::AwaitingTransfer,
+            Self::Waiting => TransferStatus::AwaitingTransfer,
             Self::Imported => return None,
-            Self::Outgoing(OutgoingTransfer::Removed) => ServiceStatus::Removed,
-            Self::Outgoing(OutgoingTransfer::Stopped) => ServiceStatus::Transferred,
+            Self::Outgoing(OutgoingTransfer::Removed) => TransferStatus::Removed,
+            Self::Outgoing(OutgoingTransfer::Stopped) => TransferStatus::Transferred,
         })
+    }
+}
+
+/// The status a seat's transfer work gives it, overriding its formation status.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferStatus {
+    /// Pulling a guardian from another MG.
+    AwaitingTransfer,
+    /// The guardian moved away; the seat is stopped for good.
+    Transferred,
+    /// Transferred, and the guardian data deleted.
+    Removed,
+}
+
+impl TransferStatus {
+    /// The canonical wire status.
+    #[must_use]
+    pub fn service_status(self) -> ServiceStatus {
+        match self {
+            Self::AwaitingTransfer => ServiceStatus::AwaitingTransfer,
+            Self::Transferred => ServiceStatus::Transferred,
+            Self::Removed => ServiceStatus::Removed,
+        }
     }
 }

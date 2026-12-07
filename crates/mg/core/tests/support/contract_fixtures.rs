@@ -23,17 +23,23 @@
 
 use bitcoin::secp256k1::{PublicKey, SECP256K1, SecretKey};
 use fedi_decentralized_domain::MgVersion;
+use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_service_manifold_guardian::{
     DkgCompletionCallback, DkgCompletionCallbackInput, FaId, FederationId, GuardianLinkInvite,
     InviteCode, LinkSecret, Plan, QuoteId, SeatHealth, SeatId,
+};
+use fedi_decentralized_service_manifold_guardian::{
+    SeatGrant, SeatGrantCode, SeatGrantInstallation, SeatGrantLabel, SeatGrantNonce, Timestamp,
 };
 use fedimint_core::Amount;
 use mg_core::admin::{self, AdminError, AdminErrorKind, AdminRequest};
 use mg_core::backup_worker::BackupScanOutcome;
 use mg_core::db::{GuardianLinkDelivery, GuardianLinkRecord};
 use mg_core::directory::{DirectoryPresence, OnboardingStatus};
+use mg_core::facts::SeatGrantRedemption;
 use mg_core::facts::{CompletionCallbackReason, CompletionCallbackStatus};
 use mg_core::fleet::PaymentFederationStatus;
+use mg_core::fleet::{IssuedSeatGrant, IssuedSeatGrantStatus};
 use mg_core::guardian_fee::{
     Collected, CollectionFailure, CollectionFailurePhase, FederationFeeStatus, FeePolicy,
     Remittance,
@@ -44,9 +50,10 @@ use mg_core::guardian_link::{
 use mg_core::host_pressure::{HostPressure, PressurePermille};
 use mg_core::onboarding;
 use mg_core::payout_wire::{
-    DestinationCapWire, DrainStateWire, OutgoingOperationWire, OutgoingRailWire, OutgoingStateWire,
-    PayoutJobOperationWire, PayoutJobStatusWire, PayoutJobWire, PayoutScopeWire,
-    WalletDrainStatusWire,
+    DestinationCapWire, DrainStateWire, EcashPayoutStateWire, EcashPayoutsWire, EcashTokenWire,
+    OutgoingOperationWire, OutgoingRailWire, OutgoingStateWire, PayoutJobOperationWire,
+    PayoutJobStatusWire, PayoutJobWire, PayoutMethodWire, PayoutNativeStatusWire, PayoutScopeWire,
+    PayoutsWire, WalletDrainStatusWire,
 };
 use mg_core::push_callback::CallbackAttemptOutcome;
 use mg_core::remittance_metadata::{RemittanceBreakdownItem, RemittanceMetadata};
@@ -54,7 +61,8 @@ use mg_core::seat::{PaymentClaimStatus, SeatBackupStatus, SeatPhase, SeatReport,
 use mg_core::seat_readiness::{
     ReadinessOutcome, ReadinessReport, UptimeComparison, UptimePermille, UptimeWaitSecs,
 };
-use mg_core::wallet::PayoutRequestId;
+use mg_core::transfer_state::TransferStatus;
+use mg_core::wallet::{PayoutRail, PayoutRequestId};
 use serde_json::Value;
 use stability_pool_client::common::{Account, AccountType};
 
@@ -79,13 +87,18 @@ pub const FIXTURE_NAMES: &[&str] = &[
     "mg_payout_job",
     "mg_payout_job_capped",
     "mg_payout_job_status",
+    "mg_payouts",
+    "mg_ecash_payout_issued",
+    "mg_ecash_payout_job_confirmed",
+    "mg_ecash_payout_reclaimed",
+    "mg_ecash_payout_already_spent",
     "mg_seats",
+    "mg_seat_grants",
     "mg_seat_reports",
     "mg_seat_guardian_fees",
     "mg_seat_status",
     "mg_decommission_seat",
     "mg_reenroll_telemetry",
-    "mg_reset_uptime",
     "mg_guardian_fees",
     "mg_guardian_fees_policy_error",
     "mg_collect_guardian_fees",
@@ -152,6 +165,10 @@ pub fn fixture_json() -> Vec<(&'static str, String)> {
                             three_and_a_half_days: 650,
                         },
                     }),
+                    // 6.2 s, above the 5 s maximum.
+                    ordering_latency: ReadinessOutcome::OrderingLatencyHigh,
+                    ordering_latency_6h_ms: Some(6_200),
+                    max_ordering_latency_6h_ms: Some(5_000),
                     uptime: ReadinessOutcome::WeekUptimeLow,
                     uptime_comparison: Some(UptimeComparison {
                         scores: UptimePermille {
@@ -178,13 +195,38 @@ pub fn fixture_json() -> Vec<(&'static str, String)> {
         ("mg_payout_job", payout_job_fixture()),
         ("mg_payout_job_capped", payout_job_capped_fixture()),
         ("mg_payout_job_status", payout_job_status_fixture()),
+        ("mg_payouts", payouts_fixture()),
+        (
+            "mg_ecash_payout_issued",
+            ecash_payout_fixture(EcashPayoutStateWire::Issued {
+                token: Some(EcashTokenWire(
+                    "fedimint1fixtureecashtokenplaceholder".into(),
+                )),
+            }),
+        ),
+        (
+            "mg_ecash_payout_job_confirmed",
+            ecash_payout_job_confirmed_fixture(),
+        ),
+        (
+            "mg_ecash_payout_reclaimed",
+            ecash_payout_fixture(EcashPayoutStateWire::Reclaimed),
+        ),
+        (
+            "mg_ecash_payout_already_spent",
+            ecash_payout_fixture(EcashPayoutStateWire::AlreadySpent {
+                token: Some(EcashTokenWire(
+                    "fedimint1fixtureecashtokenplaceholder".into(),
+                )),
+            }),
+        ),
         ("mg_seats", seats_fixture()),
+        ("mg_seat_grants", seat_grants_fixture()),
         ("mg_seat_reports", seat_reports_fixture()),
         ("mg_seat_guardian_fees", seat_guardian_fees_fixture()),
         ("mg_seat_status", seat_status_fixture()),
         ("mg_decommission_seat", decommission_seat_fixture()),
         ("mg_reenroll_telemetry", reenroll_telemetry_fixture()),
-        ("mg_reset_uptime", admin::reset_uptime_json()),
         ("mg_guardian_fees", guardian_fees_fixture()),
         (
             "mg_guardian_fees_policy_error",
@@ -397,8 +439,7 @@ fn after(request: &AdminRequest) -> Option<AdminRequest> {
         },
         AdminRequest::SetPrice { .. } => AdminRequest::ShowCapacity,
         AdminRequest::ShowCapacity => AdminRequest::ShowSeatReadiness,
-        AdminRequest::ShowSeatReadiness => AdminRequest::ResetUptime,
-        AdminRequest::ResetUptime => AdminRequest::SetCapacity { max_seats: Some(4) },
+        AdminRequest::ShowSeatReadiness => AdminRequest::SetCapacity { max_seats: Some(4) },
         AdminRequest::SetCapacity { .. } => AdminRequest::SetDataBudget {
             monthly_data_budget:
                 fedi_decentralized_service_manifold_guardian::MonthlyDataBudget::Gb(
@@ -413,6 +454,7 @@ fn after(request: &AdminRequest) -> Option<AdminRequest> {
         AdminRequest::SetPayoutDestination { .. } => AdminRequest::SweepPaymentFees {
             federation_id: FederationId("fed1fixturepaymentfederation".to_owned()),
             request_id: "fixture-payment-payout".parse().unwrap(),
+            method: PayoutRail::Ecash,
         },
         AdminRequest::SweepPaymentFees { .. } => AdminRequest::PayoutStatus {
             request_id: "fixture-payment-payout".parse().unwrap(),
@@ -420,14 +462,28 @@ fn after(request: &AdminRequest) -> Option<AdminRequest> {
         AdminRequest::PayoutStatus { .. } => AdminRequest::AwaitPayout {
             request_id: "fixture-payment-payout".parse().unwrap(),
         },
-        AdminRequest::AwaitPayout { .. } => AdminRequest::ListSeats,
+        AdminRequest::AwaitPayout { .. } => AdminRequest::ListPayouts,
+        AdminRequest::ListPayouts => AdminRequest::ConfirmEcashPayout {
+            request_id: "fixture-ecash-payout".parse().unwrap(),
+        },
+        AdminRequest::ConfirmEcashPayout { .. } => AdminRequest::CancelEcashPayout {
+            request_id: "fixture-ecash-payout".parse().unwrap(),
+        },
+        AdminRequest::CancelEcashPayout { .. } => AdminRequest::ListSeats,
         AdminRequest::ListSeats => AdminRequest::SeatStatus {
             seat_id: seat_id.clone(),
         },
         AdminRequest::SeatStatus { .. } => AdminRequest::DecommissionSeat {
             seat_id: seat_id.clone(),
         },
-        AdminRequest::DecommissionSeat { .. } => AdminRequest::ReenrollTelemetry,
+        AdminRequest::DecommissionSeat { .. } => AdminRequest::ListSeatGrants,
+        AdminRequest::ListSeatGrants => AdminRequest::CreateSeatGrant {
+            label: Some("Book club".to_owned()),
+        },
+        AdminRequest::CreateSeatGrant { .. } => AdminRequest::RevokeSeatGrant {
+            grant_nonce: unused_grant_nonce(),
+        },
+        AdminRequest::RevokeSeatGrant { .. } => AdminRequest::ReenrollTelemetry,
         AdminRequest::ReenrollTelemetry => AdminRequest::SupportChat,
         AdminRequest::SupportChat => AdminRequest::SendSupportMessage {
             body: "Seat 2 stopped after the update.".to_owned(),
@@ -445,6 +501,7 @@ fn after(request: &AdminRequest) -> Option<AdminRequest> {
         AdminRequest::CollectGuardianFees { .. } => AdminRequest::SweepGuardianFees {
             seat_id,
             request_id: "fixture-guardian-payout".parse().unwrap(),
+            method: PayoutRail::Lightning,
         },
         AdminRequest::SweepGuardianFees { .. } => AdminRequest::GuardianLink,
         AdminRequest::GuardianLink => AdminRequest::CreateGuardianLinkOffer,
@@ -452,7 +509,8 @@ fn after(request: &AdminRequest) -> Option<AdminRequest> {
         AdminRequest::RevokeGuardianLink => AdminRequest::TestGuardianLinkNotification,
         AdminRequest::TestGuardianLinkNotification => AdminRequest::Onboarding,
         AdminRequest::Onboarding => AdminRequest::RefreshHolderAuthorizations,
-        AdminRequest::RefreshHolderAuthorizations => AdminRequest::ConfigureInitialOffer {
+        AdminRequest::RefreshHolderAuthorizations => AdminRequest::SkipHolderAuthorization,
+        AdminRequest::SkipHolderAuthorization => AdminRequest::ConfigureInitialOffer {
             max_seats: Some(4),
             price_msats: Some(50_000_000),
             monthly_data_budget:
@@ -476,7 +534,6 @@ pub fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::SetPrice { .. } => "SetPrice",
         AdminRequest::ShowCapacity => "ShowCapacity",
         AdminRequest::ShowSeatReadiness => "ShowSeatReadiness",
-        AdminRequest::ResetUptime => "ResetUptime",
         AdminRequest::SetCapacity { .. } => "SetCapacity",
         AdminRequest::SetDataBudget { .. } => "SetDataBudget",
         AdminRequest::ListPaymentFederations => "ListPaymentFederations",
@@ -485,9 +542,15 @@ pub fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::SweepPaymentFees { .. } => "SweepPaymentFees",
         AdminRequest::PayoutStatus { .. } => "PayoutStatus",
         AdminRequest::AwaitPayout { .. } => "AwaitPayout",
+        AdminRequest::ListPayouts => "ListPayouts",
+        AdminRequest::ConfirmEcashPayout { .. } => "ConfirmEcashPayout",
+        AdminRequest::CancelEcashPayout { .. } => "CancelEcashPayout",
         AdminRequest::ListSeats => "ListSeats",
         AdminRequest::SeatStatus { .. } => "SeatStatus",
         AdminRequest::DecommissionSeat { .. } => "DecommissionSeat",
+        AdminRequest::ListSeatGrants => "ListSeatGrants",
+        AdminRequest::CreateSeatGrant { .. } => "CreateSeatGrant",
+        AdminRequest::RevokeSeatGrant { .. } => "RevokeSeatGrant",
         AdminRequest::ReenrollTelemetry => "ReenrollTelemetry",
         AdminRequest::SupportChat => "SupportChat",
         AdminRequest::SendSupportMessage { .. } => "SendSupportMessage",
@@ -501,6 +564,7 @@ pub fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::TestGuardianLinkNotification => "TestGuardianLinkNotification",
         AdminRequest::Onboarding => "Onboarding",
         AdminRequest::RefreshHolderAuthorizations => "RefreshHolderAuthorizations",
+        AdminRequest::SkipHolderAuthorization => "SkipHolderAuthorization",
         AdminRequest::ConfigureInitialOffer { .. } => "ConfigureInitialOffer",
         AdminRequest::ShowMnemonic => "ShowMnemonic",
         AdminRequest::OnboardAsNew { .. } => "OnboardAsNew",
@@ -518,9 +582,9 @@ pub fn plans_fixture() -> Value {
     admin::plans_json(vec![plan()])
 }
 
-/// Covers all three states an operator sees: an accepted federation with a
-/// balance, an accepted one whose wallet cannot answer (null, never zero), and
-/// a wallet-only leftover of a removed member.
+/// Covers the states an operator sees: an accepted federation with a balance,
+/// an accepted one whose wallet cannot answer (null, never zero), one whose
+/// wallet is recovering, and a wallet-only leftover of a removed member.
 pub fn payment_federations_fixture() -> Value {
     admin::payment_federations_json(vec![
         PaymentFederationStatus {
@@ -544,6 +608,7 @@ pub fn payment_federations_fixture() -> Value {
                 active_operation_count: 1,
                 query_errors: vec![],
                 drain_state: DrainStateWire::PendingWalletWork,
+                recovering: false,
             },
         },
         PaymentFederationStatus {
@@ -551,6 +616,12 @@ pub fn payment_federations_fixture() -> Value {
             accepted: true,
             receivable: false,
             wallet: unavailable_wallet(),
+        },
+        PaymentFederationStatus {
+            federation_id: FederationId("fed1fixturerecoveringfederation".into()),
+            accepted: true,
+            receivable: false,
+            wallet: WalletDrainStatusWire::recovering(),
         },
         PaymentFederationStatus {
             federation_id: FederationId("fed1fixtureleftoverfederation".into()),
@@ -576,6 +647,7 @@ fn drained_wallet(available: u64, sweepable: u64) -> WalletDrainStatusWire {
         } else {
             DrainStateWire::Drained
         },
+        recovering: false,
     }
 }
 
@@ -589,12 +661,15 @@ pub fn payout_job() -> PayoutJobWire {
         scope: PayoutScopeWire::PaymentFederation {
             federation_id: FederationId("fed1fixturepayment".into()),
         },
-        destination: "operator@example.com".into(),
+        method: PayoutMethodWire::Lightning {
+            destination: "operator@example.com".into(),
+        },
         operation: Some(PayoutJobOperationWire {
             operation_id: "0f7c1b9a3e5d4c2b8a6f0e1d2c3b4a5960718293a4b5c6d7e8f90a1b2c3d4e5f".into(),
             amount_msat: 250_000,
             capped: None,
             committed_at_ms: 1_753_600_002_000,
+            confirmed_at_ms: None,
         }),
         created_at_ms: 1_753_600_001_000,
     }
@@ -614,17 +689,109 @@ pub fn payout_job_capped_fixture() -> Value {
     serde_json::to_value(job).unwrap()
 }
 pub fn payout_job_status_fixture() -> Value {
-    serde_json::to_value(PayoutJobStatusWire {
+    serde_json::to_value(payout_job_status()).unwrap()
+}
+fn payout_job_status() -> PayoutJobStatusWire {
+    PayoutJobStatusWire {
         job: payout_job(),
-        payout: Some(OutgoingOperationWire {
-            operation_id: "0f7c1b9a3e5d4c2b8a6f0e1d2c3b4a5960718293a4b5c6d7e8f90a1b2c3d4e5f".into(),
-            rail: OutgoingRailWire::Lnv2,
-            state: OutgoingStateWire::Succeeded,
-            recipient_amount_msat: 250_000,
-            contract_amount_msat: 251_000,
-            encumbered_msat: Some(0),
-            has_active_state_machines: false,
+        native: PayoutNativeStatusWire::Lightning {
+            payout: Some(OutgoingOperationWire {
+                operation_id: "0f7c1b9a3e5d4c2b8a6f0e1d2c3b4a5960718293a4b5c6d7e8f90a1b2c3d4e5f"
+                    .into(),
+                rail: OutgoingRailWire::Lnv2,
+                state: OutgoingStateWire::Succeeded,
+                recipient_amount_msat: 250_000,
+                contract_amount_msat: 251_000,
+                encumbered_msat: Some(0),
+                has_active_state_machines: false,
+            }),
+        },
+    }
+}
+
+/// One committed ecash payout job, marked redeemed at `confirmed_at_ms`.
+fn ecash_job(
+    request_id: &str,
+    scope: PayoutScopeWire,
+    confirmed_at_ms: Option<u64>,
+) -> PayoutJobWire {
+    PayoutJobWire {
+        request_id: PayoutRequestId::parse(request_id).unwrap(),
+        scope,
+        method: PayoutMethodWire::Ecash,
+        operation: Some(PayoutJobOperationWire {
+            operation_id: "5e1d2c3b4a5960718293a4b5c6d7e8f90a1b2c3d4e5f0f7c1b9a3e5d4c2b8a6f".into(),
+            amount_msat: 1_234_000,
+            capped: None,
+            committed_at_ms: 1_753_600_062_000,
+            confirmed_at_ms,
         }),
+        created_at_ms: 1_753_600_061_000,
+    }
+}
+fn payment_scope() -> PayoutScopeWire {
+    PayoutScopeWire::PaymentFederation {
+        federation_id: FederationId("fed1fixturepayment".into()),
+    }
+}
+/// One ecash payout of a payment federation's balance, in `state`.
+pub fn ecash_payout_fixture(state: EcashPayoutStateWire) -> Value {
+    serde_json::to_value(PayoutJobStatusWire {
+        job: ecash_job("fixture-ecash-payout", payment_scope(), None),
+        native: PayoutNativeStatusWire::Ecash { ecash: Some(state) },
+    })
+    .unwrap()
+}
+/// The `ConfirmEcashPayout` answer: the job with the operator's mark.
+pub fn ecash_payout_job_confirmed_fixture() -> Value {
+    serde_json::to_value(ecash_job(
+        "fixture-ecash-payout",
+        payment_scope(),
+        Some(1_753_600_090_000),
+    ))
+    .unwrap()
+}
+/// What the dashboard lists, newest first: a guardian-fee token waiting to be
+/// redeemed (listed without its token), a payment-federation reclaim still
+/// running, an issued ecash payout the operator marked redeemed, and a
+/// Lightning payout that succeeded. The token is a made-up placeholder, not a
+/// decodable note.
+pub fn payouts_fixture() -> Value {
+    let ecash_payout = |request_id, scope, confirmed_at_ms, state| PayoutJobStatusWire {
+        job: ecash_job(request_id, scope, confirmed_at_ms),
+        native: PayoutNativeStatusWire::Ecash { ecash: Some(state) },
+    };
+    serde_json::to_value(PayoutsWire {
+        ecash_payouts: EcashPayoutsWire::Enabled,
+        payouts: vec![
+            ecash_payout(
+                "fixture-guardian-ecash-payout",
+                PayoutScopeWire::GuardianFee {
+                    federation_id: FederationId(
+                        "0b0dc4f1bf47d72e3fc7f62c2e6a5a1b0f3dcd8b2a0e2f9a47d4a3c0f18a2d01".into(),
+                    ),
+                    seat_id: seat_id(),
+                    invite_code: fedi_decentralized_service_manifold_guardian::InviteCode(
+                        "fed11fixtureguardianinvite".into(),
+                    ),
+                },
+                None,
+                EcashPayoutStateWire::Issued { token: None },
+            ),
+            ecash_payout(
+                "fixture-ecash-payout",
+                payment_scope(),
+                None,
+                EcashPayoutStateWire::Reclaiming,
+            ),
+            ecash_payout(
+                "fixture-confirmed-ecash-payout",
+                payment_scope(),
+                Some(1_753_600_090_000),
+                EcashPayoutStateWire::Issued { token: None },
+            ),
+            payout_job_status(),
+        ],
     })
     .unwrap()
 }
@@ -635,12 +802,20 @@ pub fn payout_job_status_fixture() -> Value {
 pub fn seats_fixture() -> Value {
     admin::seats_json(
         vec![
-            seat_summary(
-                PaymentClaimStatus::NotPaid,
-                CompletionCallbackStatus::NotConfigured,
-                false,
-                None,
-            ),
+            // A seat given away by a SeatGrant.
+            SeatSummary {
+                plan: Plan::InfiniteBestEffort { price_msats: 0 },
+                seat_grant: Some(SeatGrantRedemption {
+                    grant_nonce: used_grant_nonce(),
+                    label: Some(SeatGrantLabel::new("Cedar family").unwrap()),
+                }),
+                ..seat_summary(
+                    PaymentClaimStatus::NotPaid,
+                    CompletionCallbackStatus::NotConfigured,
+                    false,
+                    None,
+                )
+            },
             seat_summary(
                 PaymentClaimStatus::Pending,
                 CompletionCallbackStatus::Pending {
@@ -719,11 +894,67 @@ fn seat_summary(
         decommissioned,
         completion_callback,
         backup,
+        seat_grant: None,
     }
 }
 
-/// Every `SeatReport` shape: the decommissioned terminal, and each `SeatPhase`
-/// an active seat passes through, across the three `SeatHealth` values.
+fn unused_grant_nonce() -> SeatGrantNonce {
+    SeatGrantNonce::from_bytes([0x5a; 32])
+}
+
+fn used_grant_nonce() -> SeatGrantNonce {
+    SeatGrantNonce::from_bytes([0x3c; 32])
+}
+
+fn fixture_installation() -> SeatGrantInstallation {
+    SeatGrantInstallation::from_bytes([0x1e; 32])
+}
+
+/// A grant in each state, oldest first as the list is: revoked, used by a
+/// seat, and unused with its code. The
+/// unused grant's code is a committed URI rather than a fresh signature,
+/// because BIP-340 signing draws auxiliary randomness and a fixture must not.
+pub fn seat_grants_fixture() -> Value {
+    let code = SeatGrantCode::parse(SEAT_GRANT_FIXTURE_URI, ManifoldEnvironment::Development)
+        .expect("the committed fixture code verifies");
+    assert_eq!(code.grant().grant_nonce, unused_grant_nonce());
+    assert_eq!(code.grant().installation, fixture_installation());
+    admin::seat_grants_json(vec![
+        IssuedSeatGrant {
+            grant: SeatGrant {
+                grant_nonce: SeatGrantNonce::from_bytes([0x77; 32]),
+                installation: fixture_installation(),
+                issued_at: Timestamp(1_753_300_000),
+                label: None,
+            },
+            status: IssuedSeatGrantStatus::Revoked,
+        },
+        IssuedSeatGrant {
+            grant: SeatGrant {
+                grant_nonce: used_grant_nonce(),
+                installation: fixture_installation(),
+                issued_at: Timestamp(1_753_400_000),
+                label: Some(SeatGrantLabel::new("Cedar family").unwrap()),
+            },
+            status: IssuedSeatGrantStatus::Used { seat_id: seat_id() },
+        },
+        IssuedSeatGrant {
+            grant: code.grant().clone(),
+            status: IssuedSeatGrantStatus::Unused {
+                code: Box::new(code.clone()),
+            },
+        },
+    ])
+}
+
+/// An unused grant with nonce `5a…5a`, installation `1e…1e`, label "Book
+/// club", issued at 1_753_500_000, signed by the fixture MG key.
+const SEAT_GRANT_FIXTURE_URI: &str = "manifold:seat-grant?v=1&env=development&node=a09aa5f47a67598\
+    02ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0&key=4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa&grant=eyJncmFudF9ub25jZSI6IjVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWEiLCJpbnN0YWxsYXRpb24iOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlIiwiaXNzdWVkX2F0IjoxNzUzNTAwMDAwLCJsYWJlbCI6IkJvb2sgY2x1YiJ9&sig=33dd2ff96722771034eb6659b0891ed820eecdccfeb9f74dfa677631682c8c7b5cba389ca3997cddd264472fc44cf624755fe1f3cd4b82f4d0c91858e1e1b02f";
+
+/// Every `SeatReport` shape: the decommissioned terminal, each `SeatPhase`
+/// an active seat passes through across the three `SeatHealth` values, and
+/// each transfer status `SeatRuntimeFacts::report` emits (always unavailable).
 pub fn seat_reports_fixture() -> Value {
     let reports = vec![
         SeatReport::Decommissioned {
@@ -746,6 +977,24 @@ pub fn seat_reports_fixture() -> Value {
         SeatReport::Active {
             phase: SeatPhase::DataLoss {
                 invite_code: InviteCode("fed11fixturelostinvite".to_owned()),
+            },
+            health: SeatHealth::Unavailable,
+        },
+        SeatReport::Active {
+            phase: SeatPhase::Transfer {
+                status: TransferStatus::AwaitingTransfer,
+            },
+            health: SeatHealth::Unavailable,
+        },
+        SeatReport::Active {
+            phase: SeatPhase::Transfer {
+                status: TransferStatus::Transferred,
+            },
+            health: SeatHealth::Unavailable,
+        },
+        SeatReport::Active {
+            phase: SeatPhase::Transfer {
+                status: TransferStatus::Removed,
             },
             health: SeatHealth::Unavailable,
         },
@@ -809,6 +1058,7 @@ pub fn guardian_link_fixture() -> Value {
         availability: GuardianLinkAvailability::Ready,
         link: Some(GuardianLinkRecord {
             device_label: "Pixel 8".to_owned(),
+            device_endpoint_id: Some(iroh::SecretKey::from_bytes(&[9; 32]).public()),
             callback: Some(callback),
             linked_at_ms: 1_700_000_000_000,
             notification_seq: 3,
@@ -968,6 +1218,7 @@ pub fn onboarding_fixture() -> Value {
             latest_mg_version: Some(mg_version("0.2.0")),
         },
         &mg_version("0.1.0"),
+        true,
     )
 }
 

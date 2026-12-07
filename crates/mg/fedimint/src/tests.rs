@@ -10,7 +10,7 @@ use fedimint_core::encoding::DynRawFallback;
 use fedimint_core::module::registry::ModuleRegistry;
 use fedimint_core::module::{AmountUnit, CoreConsensusVersion};
 use locked_payments::standard_module_root_secret;
-use mg_core::wallet::{EcashWallet as _, LockedPaymentPrepareError};
+use mg_core::wallet::{EcashWallet, JoinError, LockedPaymentPrepareError};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -868,12 +868,93 @@ async fn preview_timeout_does_not_fence_same_process_retry() {
                     scope.clone(),
                     std::time::Duration::from_millis(10),
                     None,
+                    OpenWait::Wait,
                 )
                 .await,
             Err(WalletError::JoinTimedOut { .. })
         ));
         assert!(!wallet.open_attempted.lock().await.contains(&scope));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn payment_join_is_retryable_until_its_open_is_fenced() {
+    // Nothing listens on the invite's address, so the config download fails
+    // before the wallet opens anything.
+    let address = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let invite = InviteCode::new(
+        fedimint_core::util::SafeUrl::parse(&format!("http://{address}")).unwrap(),
+        fedimint_core::PeerId::from(0),
+        FederationId::dummy(),
+        None,
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let wallet = Wallet::open(
+        temp.path().to_owned(),
+        &WalletSecret([42; 64]),
+        WalletOrigin::Fresh,
+    )
+    .await
+    .unwrap();
+
+    let first = EcashWallet::join(&wallet, &invite.to_string()).await;
+    assert!(matches!(first, Err(JoinError::Retryable(_))), "{first:?}");
+
+    // Once an open of the scope has started in this process, the same failure
+    // must be reported as needing a restart.
+    wallet
+        .open_attempted
+        .lock()
+        .await
+        .insert(ClientScope::Payment(invite.federation_id()));
+    let fenced = EcashWallet::join(&wallet, &invite.to_string()).await;
+    assert!(
+        matches!(fenced, Err(JoinError::RestartRequired(_))),
+        "{fenced:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_reuses_a_scope_mapping_missing_from_memory() {
+    let temp = tempfile::tempdir().unwrap();
+    let wallet = Wallet::open(
+        temp.path().to_owned(),
+        &WalletSecret([42; 64]),
+        WalletOrigin::Fresh,
+    )
+    .await
+    .unwrap();
+    // A join cancelled after its reservation committed never recorded the
+    // prefix in memory; the retried join reserves again.
+    assert_eq!(
+        reserve_prefix(&wallet.database, &payment(1)).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        reserve_prefix(&wallet.database, &payment(2)).await.unwrap(),
+        2
+    );
+    assert_eq!(
+        reserve_prefix(&wallet.database, &payment(1)).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        reserve_prefix(&wallet.database, &payment(3)).await.unwrap(),
+        3
+    );
+    drop(wallet);
+
+    let reopened = Wallet::open(
+        temp.path().to_owned(),
+        &WalletSecret([42; 64]),
+        WalletOrigin::Fresh,
+    )
+    .await
+    .expect("one scope is never mapped twice");
+    assert_eq!(reopened.prefixes.read().await.get(&payment(1)), Some(&1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -966,6 +1047,137 @@ async fn same_federation_join_is_excluded_while_unrelated_join_progresses() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_reads_refuse_while_another_task_opens_the_client() {
+    let temp = tempfile::tempdir().unwrap();
+    let wallet = Wallet::open(
+        temp.path().to_owned(),
+        &WalletSecret([42; 64]),
+        WalletOrigin::Fresh,
+    )
+    .await
+    .unwrap();
+    let federation_id = federation_id(1);
+    let invite = InviteCode::new(
+        fedimint_core::util::SafeUrl::parse("https://example.com").unwrap(),
+        fedimint_core::PeerId::from(0),
+        federation_id,
+        None,
+    );
+    let seat_id =
+        fedi_decentralized_service_manifold_guardian::SeatId::new("01".repeat(32)).unwrap();
+    let key = GuardianFeeAccountKey::from_secret_bytes(&[7; 32]);
+    let _payment_opening = wallet
+        .join_exclusion(ClientScope::Payment(federation_id))
+        .await;
+    let _guardian_opening = wallet
+        .join_exclusion(ClientScope::Guardian {
+            federation_id,
+            seat_id: seat_id.to_string(),
+        })
+        .await;
+    let quickly = std::time::Duration::from_millis(100);
+
+    let payment =
+        tokio::time::timeout(quickly, wallet.client_with(federation_id, OpenWait::Refuse))
+            .await
+            .expect("a status read does not wait for the open");
+    assert!(matches!(
+        payment,
+        Err(WalletError::ClientOpening { federation_id: id, recovering: false })
+            if id == federation_id
+    ));
+    let guardian = tokio::time::timeout(
+        quickly,
+        wallet.guardian_fee_client(&invite, &seat_id, &key, OpenWait::Refuse),
+    )
+    .await
+    .expect("a guardian-fee status read does not wait for the open");
+    assert!(matches!(
+        guardian.unwrap_err().downcast_ref::<WalletError>(),
+        Some(WalletError::ClientOpening { .. })
+    ));
+
+    // Acting on the client still waits for the open to finish.
+    assert!(
+        tokio::time::timeout(quickly, wallet.client_with(federation_id, OpenWait::Wait))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_status_read_says_when_the_open_is_an_unfinished_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let wallet = Wallet::open(
+        temp.path().to_owned(),
+        &WalletSecret([42; 64]),
+        WalletOrigin::Fresh,
+    )
+    .await
+    .unwrap();
+    let recovering = federation_id(1);
+    let fresh = federation_id(2);
+    for (federation_id, prefix, state) in [
+        (
+            recovering,
+            1u64,
+            InitState::Pending(InitMode::Recover { snapshot: None }),
+        ),
+        (fresh, 2u64, InitState::Complete(InitModeComplete::Fresh)),
+    ] {
+        let scope = ClientScope::Payment(federation_id);
+        wallet.prefixes.write().await.insert(scope, prefix);
+        let database = wallet
+            .database
+            .with_prefix(prefix.consensus_encode_to_vec());
+        let mut dbtx = database.begin_transaction().await;
+        dbtx.insert_entry(&ClientInitStateKey, &state).await;
+        dbtx.commit_tx().await;
+    }
+    let _opening = [
+        wallet
+            .join_exclusion(ClientScope::Payment(recovering))
+            .await,
+        wallet.join_exclusion(ClientScope::Payment(fresh)).await,
+    ];
+
+    assert!(matches!(
+        wallet.client_with(recovering, OpenWait::Refuse).await,
+        Err(WalletError::ClientOpening {
+            recovering: true,
+            ..
+        })
+    ));
+    assert!(matches!(
+        wallet.client_with(fresh, OpenWait::Refuse).await,
+        Err(WalletError::ClientOpening {
+            recovering: false,
+            ..
+        })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_reads_open_the_client_when_no_open_is_running() {
+    let temp = tempfile::tempdir().unwrap();
+    let wallet = Wallet::open(
+        temp.path().to_owned(),
+        &WalletSecret([42; 64]),
+        WalletOrigin::Fresh,
+    )
+    .await
+    .unwrap();
+    let federation_id = federation_id(1);
+
+    // Nothing holds the exclusion, so the read goes on to look the
+    // federation up rather than reporting an open in progress.
+    assert!(matches!(
+        wallet.client_with(federation_id, OpenWait::Refuse).await,
+        Err(WalletError::UnknownFederation(id)) if id == federation_id
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]

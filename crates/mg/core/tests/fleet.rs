@@ -1,9 +1,9 @@
 use fedi_decentralized_service_manifold_guardian::{
     DkgCompletionCallback, FEDERATION_METADATA_OBJECT_MAX_BYTES, FEDERATION_NAME_META_FIELD_KEY,
     FederationName, FederationSize, FormationSeatBinding, GetQuoteRequest, GuardianCode,
-    GuardianFeeAccount, GuardianFeeRecipient, InviteCode, ManagerSignature, MetaConsensusBase,
-    MetaFieldKey, MetaFieldValue, MonthlyDataBudget, OfferEpoch, SeatCapacityEvent, SeatHealth,
-    ServiceStatus,
+    GuardianFeeAccount, GuardianFeeRecipient, GuardianTelemetrySeatState, InviteCode,
+    ManagerSignature, MetaConsensusBase, MetaFieldKey, MetaFieldValue, MonthlyDataBudget,
+    OfferEpoch, SeatCapacityEvent, SeatHealth, ServiceStatus,
 };
 use fedimint_server::config::driven::{ChildMessage, ChildState, PROTOCOL_VERSION};
 use stability_pool_client::common::Account;
@@ -13,16 +13,19 @@ use tokio::sync::Notify;
 use super::*;
 use crate::facts::{DkgCodeSet, SeatNo};
 use crate::fedimint_api::FedimintApi;
+use crate::fedimintd_features::Features;
 use crate::seat::SeatPhase;
 use crate::seat_process::fake::{
-    FAKE_LNV2_INSTANCE_ID, FAKE_META_INSTANCE_ID, FakeApiState, FakeDkgStep, FakeSeatChildHandle,
-    FakeSeatProcessSpawner, block_forever, write_fake_fedimintd,
+    FAKE_FEDI_SOCIAL_INSTANCE_ID, FAKE_LNV2_INSTANCE_ID, FAKE_META_INSTANCE_ID, FakeApiState,
+    FakeDkgStep, FakeSeatChildHandle, FakeSeatProcessSpawner, block_forever, reserved_port_base,
+    write_fake_fedimintd,
 };
 use crate::seat_process::{BitcoindConfig, seat_data_dir};
 use crate::seat_readiness::{
     ReadinessOutcome, ReadinessReport, UPTIME_SLOT_SECS, UptimeComparison, UptimePermille,
     UptimeScores, UptimeWaitSecs,
 };
+use crate::transfer_state::TransferStatus;
 use crate::wallet::NoWallet;
 use crate::wallet::testutil::GatedRefundWallet;
 
@@ -32,6 +35,17 @@ mod transfer_binding;
 mod transfer_import;
 #[path = "transfer_source.rs"]
 mod transfer_source;
+
+/// The state the telemetry listing states for one seat.
+fn telemetry_state(fleet: &Fleet, seat_id: &SeatId) -> GuardianTelemetrySeatState {
+    fleet
+        .telemetry_seats()
+        .unwrap()
+        .into_iter()
+        .find(|seat| seat.seat_id == *seat_id)
+        .expect("every known seat is listed")
+        .state
+}
 
 fn owned_seat(fleet: &Fleet, fa_id: &FaId, seat_id: &SeatId) -> Result<Arc<Seat>, SeatVerbError> {
     let seat = fleet
@@ -48,7 +62,7 @@ async fn restored_retirement_fences_override_missing_directory_and_never_spawn()
     use crate::transfer_state::OutgoingTransfer;
     for phase in [OutgoingTransfer::Stopped, OutgoingTransfer::Removed] {
         let temp = TempDir::new().unwrap();
-        let mut config = config(&temp, 1, 31_213).await;
+        let mut config = config(&temp, 1, reserved_port_base(1)).await;
         // The same retirement fences apply on the production Bitcoin network.
         config.process.bitcoin_network = bitcoin::Network::Bitcoin;
         let spawner = Arc::new(FakeSeatProcessSpawner::default());
@@ -71,15 +85,21 @@ async fn restored_retirement_fences_override_missing_directory_and_never_spawn()
         drop(fleet);
         let reopened = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
         let seat = owned_seat(&reopened, &fa_id, &seat_id).unwrap();
-        let status = if phase == OutgoingTransfer::Removed {
-            ServiceStatus::Removed
+        let (status, listed) = if phase == OutgoingTransfer::Removed {
+            (TransferStatus::Removed, GuardianTelemetrySeatState::Removed)
         } else {
-            ServiceStatus::Transferred
+            (
+                TransferStatus::Transferred,
+                GuardianTelemetrySeatState::Transferred,
+            )
         };
         assert!(matches!(
             seat.report().await.unwrap(),
             SeatReport::Active { phase: SeatPhase::Transfer { status: found }, .. } if found == status
         ));
+        // The seat keeps its formed invite, but its guardian is stopped for
+        // good: telemetry must not list it as a seat to scrape.
+        assert_eq!(telemetry_state(&reopened, &seat_id), listed);
         assert!(matches!(
             seat.start_dkg(&[], None).await,
             Err(SeatVerbError::WrongState { .. })
@@ -237,6 +257,7 @@ fn input(
                 plan: Plan::InfiniteBestEffort { price_msats: 0 },
                 payment_federation_id: None,
                 refund_issuance: None,
+                seat_grant: None,
             },
             price_msats,
             payment: None,
@@ -249,6 +270,7 @@ fn input(
         } else {
             VerifiedPayment::Free
         },
+        seat_grant: None,
     }
 }
 
@@ -268,16 +290,11 @@ async fn current_input(
     )
 }
 
-/// Tests that probe or fake a child's API must use disjoint
-/// `first_port_base` values: the lib tests run concurrently in one
-/// process, so a shared base lets one test's fake answer another
-/// test's probe.
 /// A data root a fleet can be opened against: onboarded, as a real one is
 /// before its daemon reaches [`Fleet::open`].
 /// A setup-payment policy that lets MGs start guardian transfers.
 fn transfer_policy()
--> tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedSetupPaymentFederations>>
-{
+-> tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>> {
     policy_with_transfer_flag("guardian_transfer_v2", Some(true))
 }
 
@@ -285,8 +302,7 @@ fn transfer_policy()
 fn policy_with_transfer_flag(
     field: &str,
     flag: Option<bool>,
-) -> tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedSetupPaymentFederations>>
-{
+) -> tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>> {
     let mut content = serde_json::json!({
         "version": 1,
         "fman_version": "0.1.0",
@@ -299,7 +315,9 @@ fn policy_with_transfer_flag(
     let policy = fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
         content.to_string().as_bytes(),
     )
-    .expect("test policy parses");
+    .expect("test policy parses")
+    .features()
+    .clone();
     assert_eq!(
         policy.guardian_transfer_v2(),
         if field == "guardian_transfer_v2" {
@@ -311,7 +329,7 @@ fn policy_with_transfer_flag(
     tokio::sync::watch::channel(Some(policy)).1
 }
 
-async fn config(temp: &TempDir, max_seats: u32, first_port_base: u16) -> FleetConfig {
+async fn config(temp: &TempDir, max_seats: u32, first_port_base: PortBase) -> FleetConfig {
     let db = Db::open(temp.path()).await.unwrap();
     if db.load_identity().await.unwrap().is_none() {
         crate::onboarding::onboard_as_new(&db).await.unwrap();
@@ -321,6 +339,7 @@ async fn config(temp: &TempDir, max_seats: u32, first_port_base: u16) -> FleetCo
         .unwrap();
     drop(db);
     FleetConfig {
+        fedimintd_features_policy: tokio::sync::watch::channel(None).1,
         transfer_source: Arc::new(crate::transfer_source::UnavailableTransferSource),
         replacement_guardian_verifier: Arc::new(
             crate::replacement_guardian::UnverifiedReplacementGuardian,
@@ -331,7 +350,7 @@ async fn config(temp: &TempDir, max_seats: u32, first_port_base: u16) -> FleetCo
         )),
         manifold_environment:
             fedi_decentralized_manifold_environment::ManifoldEnvironment::Development,
-        first_port_base: PortBase::new(first_port_base).unwrap(),
+        first_port_base,
         respawn: RespawnPolicy::default(),
         setup_payments_configured: true,
         guardian_verification_fee_account: Some(guardian_verification_fee_account()),
@@ -517,6 +536,53 @@ fn running_federation(peer: u16, meta_consensus: Option<Vec<u8>>) -> FakeApiStat
     }
 }
 
+/// A seat's guardian samples its active wallets as soon as it serves, without
+/// waiting for its federation's first session, and the sample counts as
+/// complete however the guardian arrived.
+#[tokio::test]
+async fn healthy_seat_samples_wallets_as_soon_as_it_serves() {
+    use fedimint_core::backup::BackupStatistics;
+
+    let temp = TempDir::new().unwrap();
+    let config = config(&temp, 1, reserved_port_base(1)).await;
+    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    let (_, seat_id) = create_free_seat(&fleet, 142).await;
+    fleet
+        .form_fake_child(
+            &seat_id,
+            FakeApiState {
+                wallet_backups: Some(BackupStatistics {
+                    refreshed_1m: 7,
+                    ..Default::default()
+                }),
+                ..running_federation(0, None)
+            },
+        )
+        .await;
+    // The worker dates the observation, so look for the first row even if
+    // midnight UTC passes before the test reads it.
+    let sample = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(sample) = sqlx::query_as::<_, (i64, bool)>(
+                "SELECT wallet_count, complete FROM active_wallet_samples
+                 WHERE quote_id = ? ORDER BY utc_day LIMIT 1",
+            )
+            .bind(seat_id.as_bytes().as_slice())
+            .fetch_optional(fleet.db.pool())
+            .await
+            .unwrap()
+            {
+                break sample;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a serving seat samples without waiting for a session");
+    assert_eq!(sample, (7, true));
+    fleet.shutdown().await;
+}
+
 fn fee_account(byte: u8) -> Account {
     crate::guardian_fee::GuardianFeeAccountKey::from_secret_bytes(&[byte; 32]).account()
 }
@@ -696,8 +762,10 @@ fn endpoint_setup(index: usize) -> fedimint_core::setup_code::PeerSetupCode {
         enabled_modules: None,
         federation_size: None,
         network: bitcoin::Network::Regtest,
-        fedimint_version: fedi_decentralized_service_manifold_guardian::FEDIMINTD_VERSION_0_1
-            .to_owned(),
+        fedimint_version: fedimint_core::version::DkgVersion::parse(
+            fedi_decentralized_service_manifold_guardian::FEDIMINTD_VERSION_0_1,
+        )
+        .expect("FEDIMINTD_VERSION_0_1 is valid SemVer"),
     }
 }
 
@@ -730,7 +798,7 @@ async fn create_free_seat(fleet: &Fleet, quote: u8) -> (FaId, SeatId) {
 #[tokio::test]
 async fn create_is_atomic_idempotent_and_rebuilds_as_live() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_000).await;
+    let config = config(&temp, 1, reserved_port_base(2)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -794,9 +862,12 @@ async fn create_is_atomic_idempotent_and_rebuilds_as_live() {
 #[tokio::test]
 async fn accepted_replay_repairs_a_missing_runtime_registry_entry() {
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 1, 30_070).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 1, reserved_port_base(1)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let epoch = fleet.db.offer_epoch().await.unwrap();
     let accepted = fleet
         .create_seat(
@@ -834,7 +905,7 @@ async fn imported_startup_and_replay_use_original_keys_and_refuse_missing_materi
     use fedi_decentralized_service_manifold_guardian::{Locator, SeatTransferGrant, Timestamp};
 
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_225).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.guardian_config_validator = Arc::new(CoreConfigValidator);
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
@@ -985,6 +1056,10 @@ async fn imported_startup_and_replay_use_original_keys_and_refuse_missing_materi
             ..
         }
     ));
+    assert!(matches!(
+        telemetry_state(&reopened, &seat_id),
+        GuardianTelemetrySeatState::DataLoss { .. }
+    ));
     reopened.shutdown().await;
     drop(reopened);
     crate::backup::write_restored_seat_dir(&data, &package.archive, &package.archive.digest())
@@ -1028,7 +1103,7 @@ async fn imported_startup_and_replay_use_original_keys_and_refuse_missing_materi
             .unwrap(),
         SeatReport::Active {
             phase: SeatPhase::Transfer {
-                status: ServiceStatus::Removed
+                status: TransferStatus::Removed
             },
             ..
         }
@@ -1040,9 +1115,12 @@ async fn imported_startup_and_replay_use_original_keys_and_refuse_missing_materi
 async fn availability_is_bounded_by_the_remaining_lifetime_port_grid() {
     let temp = TempDir::new().unwrap();
     // Exactly two complete four-port blocks remain: 65528 and 65532.
-    let fleet = open_fleet(config(&temp, 3, 65_528).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 3, PortBase::new(65_528).unwrap()).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     assert_eq!(fleet.available_slots().await, 2);
 
     let (_, first_id) = create_free_seat(&fleet, 31).await;
@@ -1082,7 +1160,7 @@ async fn availability_is_bounded_by_the_remaining_lifetime_port_grid() {
 #[tokio::test]
 async fn accepted_paid_quote_cannot_become_a_refund_after_restart() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_000).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -1120,9 +1198,12 @@ async fn accepted_paid_quote_cannot_become_a_refund_after_restart() {
 async fn advertisement_eligibility_changes_wake_publication_without_waiting_for_the_wallet() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 1, 30_620).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 1, reserved_port_base(1)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     fleet.set_seat_readiness(readiness(true)).await.unwrap();
     let host = FleetNostrHost::new(
@@ -1167,9 +1248,12 @@ async fn advertisement_eligibility_changes_wake_publication_without_waiting_for_
 async fn advertisement_reports_the_compared_uptime_scores() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 1, 31_700).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 1, reserved_port_base(1)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     fleet.set_offered_price(Some(Msats(0))).await.unwrap();
     fleet.set_seat_readiness(readiness(true)).await.unwrap();
@@ -1245,9 +1329,12 @@ fn journaled_seat_capacity(directory: &std::path::Path) -> Vec<serde_json::Value
 async fn runtime_limits_divide_the_data_budget_by_the_published_data_per_seat() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 20, 31_700).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 20, reserved_port_base(20)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let policy = |field: &str| {
         fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
@@ -1256,7 +1343,7 @@ async fn runtime_limits_divide_the_data_budget_by_the_published_data_per_seat() 
             )
             .as_bytes(),
         )
-        .unwrap()
+        .unwrap().features().clone()
     };
     fleet
         .set_monthly_data_budget(MonthlyDataBudget::Gb(
@@ -1266,7 +1353,9 @@ async fn runtime_limits_divide_the_data_budget_by_the_published_data_per_seat() 
         .unwrap();
     let (publish, policies) =
         tokio::sync::watch::channel(Some(policy(r#","seat_monthly_data_gb":60"#)));
-    let task = crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), policies, None, None);
+    let task = crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), policies, None, None)
+        .await
+        .unwrap();
     let data_max_seats = || async { fleet.availability_snapshot().await.limits.data_max_seats() };
     let wait_for = |seats: u32, why: &'static str| {
         let data_max_seats = &data_max_seats;
@@ -1303,9 +1392,12 @@ async fn advertisement_cycle_shares_seat_capacity() {
     );
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 3, 31_660).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 3, reserved_port_base(3)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     fleet.set_seat_readiness(readiness(true)).await.unwrap();
     fleet.set_offered_price(Some(Msats(0))).await.unwrap();
@@ -1375,6 +1467,8 @@ async fn advertisement_cycle_shares_seat_capacity() {
             "cpu_iterations_per_sec": 2_600,
             "cpu_single_core_iterations_per_sec": 700,
             "disk_max_seats": 5,
+            // A fresh store has unlocked the default start of 3 seats.
+            "unlock_max_seats": 3,
             // A token, so the collector tells no cap from no answer.
             "monthly_data_budget": budget,
             "available_seats": available,
@@ -1401,6 +1495,7 @@ async fn advertisement_cycle_shares_seat_capacity() {
         cpu_iterations_per_sec: Some(2_600),
         cpu_single_core_iterations_per_sec: Some(700),
         disk_max_seats: Some(5),
+        unlock_max_seats: Some(3),
         monthly_data_budget: Some(budget),
         mg_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
     };
@@ -1421,7 +1516,7 @@ async fn advertisement_cycle_shares_seat_capacity() {
 /// A setup-payment publication with a per-seat CPU budget, or without one.
 fn cpu_budget_policy(
     budget: Option<u32>,
-) -> Option<fedi_decentralized_domain::AdmittedSetupPaymentFederations> {
+) -> Option<fedi_decentralized_domain::AdmittedFeaturePolicy> {
     let mut content = serde_json::json!({
         "version": 1,
         "fman_version": "0.1.0",
@@ -1435,7 +1530,9 @@ fn cpu_budget_policy(
         fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
             content.to_string().as_bytes(),
         )
-        .expect("test policy parses"),
+        .expect("test policy parses")
+        .features()
+        .clone(),
     )
 }
 
@@ -1456,9 +1553,12 @@ async fn cpu_limit_becomes(fleet: &Fleet, expected: Option<u32>) {
 async fn runtime_seat_limits_divide_the_total_iterations_by_the_published_budget() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 12, 31_800).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     // The single-worker rate divides to 1 seat, so a limit from it fails.
     let cpu = crate::cpu_capacity::CpuCapacity {
@@ -1470,7 +1570,9 @@ async fn runtime_seat_limits_divide_the_total_iterations_by_the_published_budget
     };
     let (policy, receiver) = tokio::sync::watch::channel(cpu_budget_policy(Some(500)));
     let limits =
-        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, Some(cpu), None);
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, Some(cpu), None)
+            .await
+            .unwrap();
     cpu_limit_becomes(&fleet, Some(8)).await;
     // A newer publication without a budget lifts the limit.
     policy.send_replace(cpu_budget_policy(None));
@@ -1489,7 +1591,9 @@ async fn runtime_seat_limits_divide_the_total_iterations_by_the_published_budget
     cpu_limit_becomes(&fleet, Some(3)).await;
     let (_policy, receiver) = tokio::sync::watch::channel(cpu_budget_policy(Some(500)));
     let limits =
-        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, None);
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
     cpu_limit_becomes(&fleet, None).await;
     limits.abort();
     fleet.shutdown().await;
@@ -1511,46 +1615,345 @@ async fn disk_limit_becomes(fleet: &Fleet, expected: Option<u32>) {
 async fn runtime_seat_limits_divide_the_data_filesystem_by_the_published_disk_figure() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 12, 31_900).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
-    let policy = |figure: Option<u32>| {
+    let policy = |figure: Option<(&str, u32)>| {
         let mut content = serde_json::json!({
             "version": 1,
             "fman_version": "0.1.0",
             "federations": [],
             "telemetry_registration_url": "https://push.fedi.example/v1/telemetry/registrations",
         });
-        if let Some(figure) = figure {
-            content["seat_disk_gb"] = serde_json::json!(figure);
+        if let Some((field, figure)) = figure {
+            content[field] = serde_json::json!(figure);
         }
         Some(
             fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
                 content.to_string().as_bytes(),
             )
-            .expect("test policy parses"),
+            .expect("test policy parses")
+            .features()
+            .clone(),
         )
     };
     // A 1 TB drive's ext4 size: 12 seats at the default 80 GB, 6 at 160 GB.
-    let (publish, receiver) = tokio::sync::watch::channel(policy(Some(160)));
-    let limits = crate::seat_capacity::spawn_runtime_seat_limits(
-        fleet.clone(),
-        receiver,
-        None,
-        Some(984_000_000_000),
-    );
+    let ext4 = crate::seat_capacity::DataFilesystem {
+        kind: crate::seat_capacity::FilesystemKind::Known("ext4"),
+        bytes: 984_000_000_000,
+    };
+    let (publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 160))));
+    let limits =
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, Some(ext4))
+            .await
+            .unwrap();
     disk_limit_becomes(&fleet, Some(6)).await;
     publish.send_replace(policy(None));
     disk_limit_becomes(&fleet, Some(12)).await;
     limits.abort();
 
-    // Without a measurement there is no disk limit: it clears a stored one.
-    let (_publish, receiver) = tokio::sync::watch::channel(policy(Some(160)));
+    // The same size on btrfs takes the btrfs figure, which defaults to 160 GB
+    // whatever the general one says, and which a publication can move.
+    let btrfs = crate::seat_capacity::DataFilesystem {
+        kind: crate::seat_capacity::FilesystemKind::BTRFS,
+        ..ext4
+    };
+    let (publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 40))));
     let limits =
-        crate::seat_capacity::spawn_runtime_seat_limits(fleet.clone(), receiver, None, None);
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, Some(btrfs))
+            .await
+            .unwrap();
+    disk_limit_becomes(&fleet, Some(6)).await;
+    publish.send_replace(policy(Some(("seat_disk_gb_btrfs", 240))));
+    disk_limit_becomes(&fleet, Some(4)).await;
+    limits.abort();
+
+    // Without a measurement there is no disk limit: it clears a stored one.
+    let (_publish, receiver) = tokio::sync::watch::channel(policy(Some(("seat_disk_gb", 160))));
+    let limits =
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
     disk_limit_becomes(&fleet, None).await;
     limits.abort();
+    fleet.shutdown().await;
+}
+
+/// A feature policy with `fields` beside the required ones.
+fn unlock_policy(
+    fields: serde_json::Value,
+) -> Option<fedi_decentralized_domain::AdmittedFeaturePolicy> {
+    let mut content = serde_json::json!({
+        "version": 1,
+        "fman_version": "0.1.0",
+        "federations": [],
+        "telemetry_registration_url": "https://push.fedi.example/v1/telemetry/registrations",
+    });
+    content
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    Some(
+        fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
+            content.to_string().as_bytes(),
+        )
+        .expect("test policy parses")
+        .features()
+        .clone(),
+    )
+}
+
+async fn unlock_limit_becomes(fleet: &Fleet, expected: u32) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fleet.availability_snapshot().await.limits.unlock_max_seats != expected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("the unlock seat limit did not become {expected}");
+    });
+}
+
+/// The unlock limit follows the publication's figures over the stored clock:
+/// absent figures take the default 3 and 3 a week, while a published rate of
+/// 0 holds the MG at its start.
+#[tokio::test]
+async fn runtime_seat_limits_unlock_the_published_rate_each_week() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    let policy = unlock_policy;
+    // The clock started two weeks and an hour ago, with no seat.
+    let started_at_ms = crate::db::now_ms() - (2 * 7 * 24 + 1) * 60 * 60 * 1000;
+    sqlx::query("UPDATE offer_state SET seat_unlock_started_at_ms = ? WHERE id = 1")
+        .bind(started_at_ms)
+        .execute(fleet.db.pool())
+        .await
+        .unwrap();
+
+    let weeks = 2;
+
+    // Without a publication: 3 + 3 a week. The clock trusts any time here, so
+    // the backdated start stands.
+    let (publish, receiver) = tokio::sync::watch::channel(None);
+    let limits = crate::seat_capacity::start_with_credible_time(
+        fleet.clone(),
+        receiver,
+        None,
+        None,
+        std::time::SystemTime::UNIX_EPOCH,
+    )
+    .await
+    .unwrap();
+    unlock_limit_becomes(&fleet, 3 + 3 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 5})));
+    unlock_limit_becomes(&fleet, 5 + 3 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_per_week": 2})));
+    unlock_limit_becomes(&fleet, 3 + 2 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({"seat_unlock_start_seats": 256})));
+    unlock_limit_becomes(&fleet, 256 + 3 * weeks).await;
+    publish.send_replace(policy(serde_json::json!({
+        "seat_unlock_start_seats": 5,
+        "seat_unlock_per_week": 0,
+    })));
+    unlock_limit_becomes(&fleet, 5).await;
+    limits.abort();
+    fleet.shutdown().await;
+}
+
+/// The retained publication's unlock limit is written before the limits
+/// start returns, so the daemon, which awaits it before serving seat RPCs,
+/// settles no quote from before the upgrade under the migration's default.
+#[tokio::test]
+async fn runtime_seat_limits_apply_the_retained_policy_before_returning() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    fleet.set_offered_price(Some(Msats(0))).await.unwrap();
+    // A fresh store has unlocked 3 seats; a quote holds this epoch.
+    let quoted = fleet.db.offer_epoch().await.unwrap();
+    assert!(fleet.availability_snapshot().await.available_seats > 0);
+
+    let (_publish, receiver) = tokio::sync::watch::channel(unlock_policy(
+        serde_json::json!({"seat_unlock_start_seats": 0}),
+    ));
+    let limits =
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .unwrap();
+    // Nothing else may write the limits from here on.
+    limits.abort();
+
+    let snapshot = fleet.availability_snapshot().await;
+    assert_eq!(
+        (snapshot.limits.unlock_max_seats, snapshot.available_seats),
+        (0, 0)
+    );
+    // Taking the last slot retired the quoted epoch, so that quote is refused.
+    assert_ne!(fleet.db.offer_epoch().await.unwrap(), quoted);
+    fleet.shutdown().await;
+}
+
+/// A first limits write that does not commit fails the start, so the
+/// daemon does not serve seats under the migration's default allowance.
+#[tokio::test]
+async fn runtime_seat_limits_fail_to_start_without_a_first_write() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse_limits BEFORE UPDATE OF unlock_max_seats ON offer_state \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(fleet.db.pool())
+    .await
+    .unwrap();
+    let (_publish, receiver) = tokio::sync::watch::channel(unlock_policy(
+        serde_json::json!({"seat_unlock_start_seats": 0}),
+    ));
+    assert!(
+        crate::seat_capacity::start_runtime_seat_limits(fleet.clone(), receiver, None, None)
+            .await
+            .is_err()
+    );
+    fleet.shutdown().await;
+}
+
+/// When the restarted start does not commit, the old start still counts no
+/// week: a 1970 start does not unlock the whole ramp.
+#[tokio::test]
+async fn an_unlock_clock_that_cannot_restart_counts_no_week() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    sqlx::raw_sql(
+        "UPDATE offer_state SET seat_unlock_started_at_ms = 1000, seat_unlock_base_seats = 2 \
+         WHERE id = 1; \
+         CREATE TRIGGER refuse_restart BEFORE UPDATE OF seat_unlock_started_at_ms \
+         ON offer_state BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .execute(fleet.db.pool())
+    .await
+    .unwrap();
+    let (_publish, receiver) = tokio::sync::watch::channel(None);
+    let limits = crate::seat_capacity::start_with_credible_time(
+        fleet.clone(),
+        receiver,
+        None,
+        None,
+        std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60),
+    )
+    .await
+    .unwrap();
+    limits.abort();
+    assert_eq!(
+        fleet.availability_snapshot().await.limits.unlock_max_seats,
+        5
+    );
+    assert_eq!(
+        fleet.db.seat_unlock_clock().await.unwrap().started_at,
+        std::time::UNIX_EPOCH + Duration::from_secs(1)
+    );
+    fleet.shutdown().await;
+}
+
+/// An unlock clock that started while the host's clock was wrong starts
+/// again once the clock is credible, with the same seats: a late install
+/// whose clock read 1970 gets its initial allowance, not 56 years of weeks,
+/// and keeps it across a restart.
+#[tokio::test]
+async fn an_unlock_clock_started_before_credible_time_starts_again() {
+    let temp = TempDir::new().unwrap();
+    let fleet = Arc::new(
+        open_fleet(
+            config(&temp, 12, reserved_port_base(12)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
+    );
+    sqlx::query(
+        "UPDATE offer_state SET seat_unlock_started_at_ms = 1000, seat_unlock_base_seats = 2 \
+         WHERE id = 1",
+    )
+    .execute(fleet.db.pool())
+    .await
+    .unwrap();
+    let credible_from = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    // Stored in whole milliseconds.
+    let before =
+        std::time::UNIX_EPOCH + Duration::from_millis(crate::db::now_ms().try_into().unwrap());
+    for _restart in 0..2 {
+        let (_publish, receiver) = tokio::sync::watch::channel(None);
+        let limits = crate::seat_capacity::start_with_credible_time(
+            fleet.clone(),
+            receiver,
+            None,
+            None,
+            credible_from,
+        )
+        .await
+        .unwrap();
+        limits.abort();
+        assert_eq!(
+            fleet.availability_snapshot().await.limits.unlock_max_seats,
+            5
+        );
+        let clock = fleet.db.seat_unlock_clock().await.unwrap();
+        assert_eq!(clock.base_seats, 2);
+        assert!(clock.started_at >= before);
+    }
+    // A start recorded at a credible time stays.
+    let started_at_ms = crate::db::now_ms() - 3 * 7 * 24 * 60 * 60 * 1000;
+    sqlx::query("UPDATE offer_state SET seat_unlock_started_at_ms = ? WHERE id = 1")
+        .bind(started_at_ms)
+        .execute(fleet.db.pool())
+        .await
+        .unwrap();
+    let (_publish, receiver) = tokio::sync::watch::channel(None);
+    let limits = crate::seat_capacity::start_with_credible_time(
+        fleet.clone(),
+        receiver,
+        None,
+        None,
+        std::time::SystemTime::now() - Duration::from_secs(365 * 24 * 60 * 60),
+    )
+    .await
+    .unwrap();
+    limits.abort();
+    assert_eq!(
+        fleet.availability_snapshot().await.limits.unlock_max_seats,
+        2 + 3 + 9
+    );
     fleet.shutdown().await;
 }
 
@@ -1569,8 +1972,40 @@ fn readiness(ready: bool) -> ReadinessReport {
         pressure: ReadinessOutcome::NotApplicable,
         host_pressure: None,
         max_host_pressure: None,
+        ordering_latency: ReadinessOutcome::NotApplicable,
+        ordering_latency_6h_ms: None,
+        max_ordering_latency_6h_ms: None,
         uptime: ReadinessOutcome::Pass,
         uptime_comparison: None,
+    }
+}
+
+/// The ordering latency readings of the running seats, as a test sets them
+/// before each run.
+#[derive(Clone, Default)]
+struct SeatReadings(Arc<std::sync::Mutex<Vec<SeatReading>>>);
+
+type SeatReading = (SeatId, Option<crate::ordering_latency::OrderingTotals>);
+
+impl SeatReadings {
+    /// Running seats with these cumulative `(sum seconds, count)` totals.
+    fn set(&self, totals: &[(u8, f64, f64)]) {
+        *self.0.lock().unwrap() = totals
+            .iter()
+            .map(|&(byte, sum_secs, count)| {
+                (
+                    SeatId::new(hex::encode([byte; 32])).unwrap(),
+                    Some(crate::ordering_latency::OrderingTotals { sum_secs, count }),
+                )
+            })
+            .collect();
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::seat_readiness::OrderingLatencySource for SeatReadings {
+    async fn read(&mut self) -> Vec<SeatReading> {
+        self.0.lock().unwrap().clone()
     }
 }
 
@@ -1579,7 +2014,8 @@ fn readiness(ready: bool) -> ReadinessReport {
 #[tokio::test]
 async fn readiness_verdict_survives_restart() {
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 2, 30_680).await, Arc::new(NoWallet))
+    let ports = reserved_port_base(2);
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     fleet.set_offered_price(Some(Msats(0))).await.unwrap();
@@ -1588,7 +2024,7 @@ async fn readiness_verdict_survives_restart() {
     fleet.shutdown().await;
     drop(fleet);
 
-    let fleet = open_fleet(config(&temp, 2, 30_680).await, Arc::new(NoWallet))
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     assert_eq!(fleet.seat_readiness(), None);
@@ -1602,7 +2038,7 @@ async fn readiness_verdict_survives_restart() {
     fleet.shutdown().await;
     drop(fleet);
 
-    let fleet = open_fleet(config(&temp, 2, 30_680).await, Arc::new(NoWallet))
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     assert!(!fleet.availability_snapshot().await.accepting_seats);
@@ -1616,10 +2052,11 @@ async fn readiness_verdict_survives_restart() {
 #[tokio::test]
 async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
     let temp = TempDir::new().unwrap();
+    let ports = reserved_port_base(2);
     let slot = |n: u64| {
         std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + n * UPTIME_SLOT_SECS)
     };
-    let fleet = open_fleet(config(&temp, 2, 30_740).await, Arc::new(NoWallet))
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     assert_eq!(
@@ -1642,7 +2079,7 @@ async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
     fleet.shutdown().await;
     drop(fleet);
 
-    let fleet = open_fleet(config(&temp, 2, 30_740).await, Arc::new(NoWallet))
+    let fleet = open_fleet(config(&temp, 2, ports).await, Arc::new(NoWallet))
         .await
         .unwrap();
     // A day passes unrecorded; the slot after it is up.
@@ -1668,9 +2105,12 @@ async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
 async fn uptime_records_alongside_concurrent_writes() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 2, 30_760).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 2, reserved_port_base(2)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
     let mut tasks = Vec::new();
@@ -1702,9 +2142,12 @@ async fn uptime_records_alongside_concurrent_writes() {
 async fn readiness_gates_new_seats_and_refuses_outstanding_quotes() {
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 2, 30_660).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 2, reserved_port_base(2)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let host = FleetNostrHost::new(
         fleet.clone(),
@@ -1769,85 +2212,6 @@ async fn readiness_gates_new_seats_and_refuses_outstanding_quotes() {
     fleet.shutdown().await;
 }
 
-/// Resetting the uptime history reopens an MG an outage closed at once: the
-/// readiness worker reruns without waiting out its retry minute, and the
-/// history restarts at 95% from the slot it records.
-#[tokio::test]
-async fn resetting_uptime_reruns_readiness_and_restarts_the_history() {
-    use crate::seat_readiness::{ReadinessProbe, run};
-
-    /// Passing prerequisites on every run, counting the runs.
-    struct CountingProbe(Arc<std::sync::atomic::AtomicUsize>);
-
-    #[async_trait::async_trait]
-    impl ReadinessProbe for CountingProbe {
-        async fn probe(&mut self) -> ReadinessReport {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            readiness(true)
-        }
-    }
-
-    let temp = TempDir::new().unwrap();
-    let fleet = Arc::new(
-        open_fleet(config(&temp, 2, 31_400).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
-    );
-    fleet.set_offered_price(Some(Msats(0))).await.unwrap();
-    let slot = |n: u64| {
-        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + n * UPTIME_SLOT_SECS)
-    };
-    // Up, then four days no daemon recorded: every window falls below its
-    // default minimum.
-    let day = 24 * 60 * 60 / UPTIME_SLOT_SECS;
-    fleet.record_uptime_slot(slot(1), true).await.unwrap();
-    let now = slot(1 + 4 * day);
-    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (_publish, policies) = tokio::sync::watch::channel(None);
-    let worker = tokio::spawn(run(
-        CountingProbe(runs.clone()),
-        fleet.clone(),
-        policies,
-        move || now,
-        None::<fn() -> anyhow::Result<crate::host_pressure::PressureTotals>>,
-    ));
-    let report_where = |wanted: fn(&ReadinessReport) -> bool| {
-        let fleet = fleet.clone();
-        async move {
-            // Well under the worker's one-minute retry while it fails.
-            tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    if let Some(report) = fleet.seat_readiness().filter(wanted)
-                        && fleet.ready_for_new_seats().await == report.ready()
-                    {
-                        break report;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("a run reports it")
-        }
-    };
-    let closed = report_where(|report| report.uptime != ReadinessOutcome::Pass).await;
-    assert_eq!(closed.uptime, ReadinessOutcome::DayUptimeLow);
-    assert!(!fleet.availability_snapshot().await.accepting_seats);
-    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-    fleet.reset_uptime().await.unwrap();
-    let reopened = report_where(|report| report.uptime == ReadinessOutcome::Pass).await;
-    assert!(reopened.ready(), "{reopened:?}");
-    assert!(fleet.availability_snapshot().await.accepting_seats);
-    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
-    // The rerun's own up slot is the history's first.
-    let scores = fleet.uptime().await.unwrap();
-    for score in [scores.day, scores.week, scores.month] {
-        assert!((0.95..0.951).contains(&score), "{scores:?}");
-    }
-    worker.abort();
-    fleet.shutdown().await;
-}
-
 /// The readiness worker follows the setup-payment policy's minimum release
 /// and maximum pressures: raising the minimum above this release, or a
 /// maximum below the host's CPU, IO or memory pressure average, stops
@@ -1883,9 +2247,12 @@ async fn the_readiness_worker_follows_the_policy_gates_and_keeps_uptime_up() {
 
     let temp = TempDir::new().unwrap();
     let fleet = Arc::new(
-        open_fleet(config(&temp, 2, 31_500).await, Arc::new(NoWallet))
-            .await
-            .unwrap(),
+        open_fleet(
+            config(&temp, 2, reserved_port_base(2)).await,
+            Arc::new(NoWallet),
+        )
+        .await
+        .unwrap(),
     );
     let host = FleetNostrHost::new(
         fleet.clone(),
@@ -1909,7 +2276,7 @@ async fn the_readiness_worker_follows_the_policy_gates_and_keeps_uptime_up() {
             )
             .as_bytes(),
         )
-        .unwrap()
+        .unwrap().features().clone()
     };
     let first_slot = 3_000_000;
     let slot = Arc::new(AtomicU64::new(first_slot));
@@ -1939,6 +2306,7 @@ async fn the_readiness_worker_follows_the_policy_gates_and_keeps_uptime_up() {
         policies,
         clock,
         Some(read_pressure),
+        None::<SeatReadings>,
     ));
 
     let this = env!("CARGO_PKG_VERSION");
@@ -2040,6 +2408,187 @@ async fn the_readiness_worker_follows_the_policy_gates_and_keeps_uptime_up() {
     fleet.shutdown().await;
 }
 
+/// The ordering latency check: it does not apply without running seats, nor
+/// to running seats until one orders items over an interval; the median seat
+/// decides, so one slow seat does not close the MG; a slow median closes it
+/// to new seats while every slot stays up; and the average survives a
+/// restart, which leaves the seats' baselines to start again.
+#[tokio::test]
+async fn the_ordering_latency_check_closes_new_seats_without_costing_uptime() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use ReadinessOutcome::{NotApplicable, OrderingLatencyHigh, Pass};
+
+    use crate::host_pressure::PressureTotals;
+    use crate::ordering_latency::MAX_ORDERING_LATENCY_MS;
+    use crate::seat_readiness::{ReadinessProbe, run};
+
+    /// Passing prerequisites, one run per step, each in the next slot.
+    struct SteppedProbe {
+        slot: Arc<AtomicU64>,
+        steps: tokio::sync::mpsc::Receiver<()>,
+    }
+
+    #[async_trait::async_trait]
+    impl ReadinessProbe for SteppedProbe {
+        async fn probe(&mut self) -> ReadinessReport {
+            if self.steps.recv().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+            ReadinessReport {
+                checked_at_ms: self.slot.fetch_add(1, Ordering::SeqCst) + 1,
+                ..readiness(true)
+            }
+        }
+    }
+
+    let temp = TempDir::new().unwrap();
+    let config = config(&temp, 2, reserved_port_base(2)).await;
+    let open = || async {
+        let fleet = Arc::new(
+            open_fleet(config.clone(), Arc::new(NoWallet))
+                .await
+                .unwrap(),
+        );
+        fleet.set_offered_price(Some(Msats(0))).await.unwrap();
+        fleet
+    };
+    let slot = Arc::new(AtomicU64::new(3_000_000));
+    let clock = {
+        let slot = slot.clone();
+        move || {
+            std::time::UNIX_EPOCH
+                + Duration::from_secs(slot.load(Ordering::SeqCst) * UPTIME_SLOT_SECS)
+        }
+    };
+    let readings = SeatReadings::default();
+    let start = |fleet: Arc<Fleet>| {
+        let (step, steps) = tokio::sync::mpsc::channel(1);
+        let (publish, policies) = tokio::sync::watch::channel(None);
+        let worker = tokio::spawn(run(
+            SteppedProbe {
+                slot: slot.clone(),
+                steps,
+            },
+            fleet,
+            policies,
+            clock.clone(),
+            None::<fn() -> anyhow::Result<PressureTotals>>,
+            Some(readings.clone()),
+        ));
+        ((step, publish), worker)
+    };
+    /// Let one run go and return its report once its verdict is stored.
+    async fn step(
+        fleet: &Fleet,
+        (step, publish): &(
+            tokio::sync::mpsc::Sender<()>,
+            tokio::sync::watch::Sender<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
+        ),
+        slot: &AtomicU64,
+    ) -> ReadinessReport {
+        let checked = slot.load(Ordering::SeqCst) + 1;
+        // A policy change ends the worker's wait for the next slot.
+        publish.send_replace(None);
+        step.send(()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(report) = fleet.seat_readiness()
+                    && report.checked_at_ms == checked
+                    && fleet.ready_for_new_seats().await == report.ready()
+                {
+                    break report;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the run's verdict is stored")
+    }
+
+    let fleet = open().await;
+    let (stepper, worker) = start(fleet.clone());
+    let mut day = fleet.uptime().await.unwrap().day;
+    let mut run_once = async |totals: &[(u8, f64, f64)]| {
+        readings.set(totals);
+        let report = step(&fleet, &stepper, &slot).await;
+        // Every run's slot is up, whatever the ordering latency check says.
+        assert!(report.prerequisites_passed());
+        let after = fleet.uptime().await.unwrap().day;
+        assert!(after > day, "{after} after {day}");
+        day = after;
+        assert_eq!(fleet.ready_for_new_seats().await, report.ready());
+        report
+    };
+
+    // No running seat: nothing to measure.
+    let idle = run_once(&[]).await;
+    assert_eq!(
+        (
+            idle.ordering_latency,
+            idle.ordering_latency_6h_ms,
+            idle.max_ordering_latency_6h_ms
+        ),
+        (NotApplicable, None, None)
+    );
+    assert!(idle.ready());
+
+    // Running seats with no history: their first readings are baselines,
+    // and seats whose federations order nothing never give an interval.
+    // Neither closes the MG.
+    for _ in 0..2 {
+        let unmeasured = run_once(&[(1, 0.0, 0.0), (2, 0.0, 0.0), (3, 0.0, 0.0)]).await;
+        assert_eq!(
+            (
+                unmeasured.ordering_latency,
+                unmeasured.ordering_latency_6h_ms,
+                unmeasured.max_ordering_latency_6h_ms
+            ),
+            (NotApplicable, None, Some(MAX_ORDERING_LATENCY_MS))
+        );
+        assert!(unmeasured.ready());
+    }
+
+    // Two seats at 1 s and one at 40 s: the median, 1 s, passes.
+    let healthy = run_once(&[(1, 10.0, 10.0), (2, 10.0, 10.0), (3, 400.0, 10.0)]).await;
+    assert_eq!(
+        (healthy.ordering_latency, healthy.ordering_latency_6h_ms),
+        (Pass, Some(1000))
+    );
+    assert!(healthy.ready());
+
+    // Every seat at 40 s for the next 10 minutes. The two equal intervals
+    // weigh 1 and 1 - g against each other, g = 1 - e^(-10 min / 6 h):
+    // 1 s + 39 s / (2 - g), about 20.8 s.
+    let slow = run_once(&[(1, 410.0, 20.0), (2, 410.0, 20.0), (3, 800.0, 20.0)]).await;
+    let gain = 1.0 - (-(UPTIME_SLOT_SECS as f64) / (6.0 * 3600.0)).exp();
+    let expected = ((1.0 + 39.0 / (2.0 - gain)) * 1000.0).round() as u32;
+    assert_eq!(
+        (slow.ordering_latency, slow.ordering_latency_6h_ms),
+        (OrderingLatencyHigh, Some(expected))
+    );
+    assert!(!slow.ready());
+    assert!(!fleet.ready_for_new_seats().await);
+    worker.abort();
+    fleet.shutdown().await;
+    drop(fleet);
+
+    // After a restart the seats' first readings are baselines again, and the
+    // stored average decides.
+    let fleet = open().await;
+    let (stepper, worker) = start(fleet.clone());
+    readings.set(&[(1, 0.0, 0.0), (2, 0.0, 0.0), (3, 0.0, 0.0)]);
+    let restarted = step(&fleet, &stepper, &slot).await;
+    assert_eq!(
+        (restarted.ordering_latency, restarted.ordering_latency_6h_ms),
+        (OrderingLatencyHigh, Some(expected))
+    );
+    assert!(restarted.prerequisites_passed());
+    assert!(!fleet.ready_for_new_seats().await);
+    worker.abort();
+    fleet.shutdown().await;
+}
+
 /// The pressure history is durable: a restart keeps the averages and the
 /// last reading, so the interval across a quick restart is measured; a
 /// cgroup recreated by the restart starts its counters again, which leaves
@@ -2071,12 +2620,12 @@ async fn the_pressure_history_survives_restart() {
             )
             .as_bytes(),
         )
-        .unwrap()
+        .unwrap().features().clone()
     };
     /// One run under `policy` at `now`, reading `reading`, then its report.
     async fn one_run(
         fleet: &Arc<Fleet>,
-        policy: AdmittedSetupPaymentFederations,
+        policy: fedi_decentralized_domain::AdmittedFeaturePolicy,
         now: std::time::SystemTime,
         reading: anyhow::Result<PressureTotals>,
     ) -> ReadinessReport {
@@ -2088,6 +2637,7 @@ async fn the_pressure_history_survives_restart() {
             policies,
             move || now,
             Some(move || reading.lock().unwrap().take().expect("one run reads once")),
+            None::<SeatReadings>,
         ));
         let report = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -2114,7 +2664,7 @@ async fn the_pressure_history_survives_restart() {
     }
 
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 2, 31_600).await;
+    let config = config(&temp, 2, reserved_port_base(2)).await;
     let start = std::time::SystemTime::now();
     let origin = start - Duration::from_secs(25 * 60 * 60);
     let minutes = |n: u64| Duration::from_secs(n * 60);
@@ -2296,7 +2846,7 @@ async fn seed_pressure(
 #[tokio::test]
 async fn a_fleet_refuses_a_different_environment_after_restart() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_640).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -2319,7 +2869,7 @@ async fn a_fleet_refuses_a_different_environment_after_restart() {
 #[tokio::test]
 async fn a_nonzero_price_is_refused_without_a_setup_payment_publisher() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 30_640).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.setup_payments_configured = false;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
 
@@ -2336,7 +2886,7 @@ async fn a_nonzero_price_is_refused_without_a_setup_payment_publisher() {
 #[tokio::test]
 async fn operator_settings_are_database_owned_and_persisted() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_600).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -2385,7 +2935,7 @@ async fn operator_settings_are_database_owned_and_persisted() {
 #[tokio::test]
 async fn unformed_idle_seat_keeps_a_parked_child() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_205).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     config.respawn.max_backoff = Duration::from_millis(20);
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
@@ -2415,9 +2965,12 @@ async fn guardian_code_name_is_stable_and_seat_distinct() {
     use fedimint_core::setup_code::PeerSetupCode;
 
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 2, 31_270).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 2, reserved_port_base(2)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let (first_fa, first_seat) = create_free_seat(&fleet, 138).await;
     let (second_fa, second_seat) = create_free_seat(&fleet, 139).await;
 
@@ -2449,7 +3002,7 @@ async fn guardian_code_name_is_stable_and_seat_distinct() {
 #[tokio::test]
 async fn ceremony_child_failure_respawns_a_parked_child() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_206).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     config.respawn.max_backoff = Duration::from_millis(20);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![
@@ -2476,9 +3029,9 @@ async fn ceremony_child_failure_respawns_a_parked_child() {
     fleet.shutdown().await;
 }
 
-async fn assert_terminal_start_cleans_session(step: FakeDkgStep, quote: u8, first_port: u16) {
+async fn assert_terminal_start_cleans_session(step: FakeDkgStep, quote: u8) {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, first_port).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![step], vec![]]]));
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
@@ -2525,7 +3078,6 @@ async fn every_terminal_start_outcome_leaves_a_clean_retry_slot() {
             reason: "invalid params".to_owned(),
         }),
         133,
-        31_209,
     )
     .await;
     assert_terminal_start_cleans_session(
@@ -2533,16 +3085,15 @@ async fn every_terminal_start_outcome_leaves_a_clean_retry_slot() {
             reason: "local DKG failure".to_owned(),
         }),
         134,
-        31_210,
     )
     .await;
-    assert_terminal_start_cleans_session(FakeDkgStep::Crash, 135, 31_211).await;
+    assert_terminal_start_cleans_session(FakeDkgStep::Crash, 135).await;
 }
 
 #[tokio::test]
 async fn acknowledged_dkg_failure_clears_the_session_before_replacement() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_212).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
         vec![
@@ -2581,7 +3132,7 @@ async fn acknowledged_dkg_failure_clears_the_session_before_replacement() {
 #[tokio::test]
 async fn daemon_reopen_replays_validated_codes_without_fa_and_preserves_identity() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_213).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
@@ -2656,7 +3207,7 @@ async fn daemon_reopen_replays_validated_codes_without_fa_and_preserves_identity
 #[tokio::test]
 async fn explicit_restart_replaces_retained_inputs_without_changing_seat() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_214).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
@@ -2701,7 +3252,7 @@ async fn explicit_restart_replaces_retained_inputs_without_changing_seat() {
 #[tokio::test]
 async fn committed_inputs_replay_even_if_daemon_dies_before_sending_them() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_217).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
@@ -2733,7 +3284,7 @@ async fn committed_inputs_replay_even_if_daemon_dies_before_sending_them() {
 #[tokio::test]
 async fn invalid_retained_inputs_reap_child_and_recover_after_repair() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_215).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(50);
     config.respawn.max_backoff = Duration::from_millis(50);
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
@@ -2788,7 +3339,7 @@ async fn invalid_retained_inputs_reap_child_and_recover_after_repair() {
 #[tokio::test]
 async fn explicit_restart_preserves_parameter_rejection_error() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_216).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
         vec![],
         vec![FakeDkgStep::Message(ChildMessage::ParamsRejected {
@@ -2810,7 +3361,7 @@ async fn explicit_restart_preserves_parameter_rejection_error() {
 #[tokio::test]
 async fn start_ack_timeout_reaps_and_replaces_the_child() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_208).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted(std::iter::once(vec![
         vec![FakeDkgStep::Hang],
@@ -2842,7 +3393,7 @@ async fn start_ack_timeout_reaps_and_replaces_the_child() {
 #[tokio::test]
 async fn failed_child_stop_permanently_refuses_replacement_but_records_decommission() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_207).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![
         FakeDkgStep::FailStop,
         FakeDkgStep::Message(ChildMessage::DkgStarted {}),
@@ -2903,7 +3454,7 @@ async fn failed_child_stop_permanently_refuses_replacement_but_records_decommiss
 #[tokio::test]
 async fn driven_dkg_persists_config_before_a_later_child_death() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_230).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let invite = InviteCode(fixture_invite_code(&fixture_client_config(), 0));
     config.respawn.initial_backoff = Duration::from_millis(10);
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
@@ -2963,7 +3514,7 @@ async fn driven_dkg_persists_config_before_a_later_child_death() {
 #[tokio::test]
 async fn configured_child_hello_repairs_missing_invite_without_status_request() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_240).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let invite = InviteCode(fixture_invite_code(&fixture_client_config(), 0));
     config.process_spawner =
         SeatProcessSpawner::Fake(Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![
@@ -3012,7 +3563,7 @@ async fn configured_child_hello_repairs_missing_invite_without_status_request() 
 #[tokio::test]
 async fn formed_seat_without_its_final_directory_reports_data_loss() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_245).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
@@ -3082,7 +3633,7 @@ async fn formed_seat_without_its_final_directory_reports_data_loss() {
 #[tokio::test]
 async fn decommission_retains_the_final_guardian_data_directory() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_249).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -3108,7 +3659,7 @@ async fn decommission_retains_the_final_guardian_data_directory() {
 #[tokio::test]
 async fn formed_watchdog_tracks_health_without_refetching_the_durable_invite() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_247).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -3180,7 +3731,7 @@ async fn formed_watchdog_tracks_health_without_refetching_the_durable_invite() {
 #[tokio::test]
 async fn status_is_prompt_while_the_seat_loop_is_waiting_on_health() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_248).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -3232,7 +3783,7 @@ async fn status_is_prompt_while_the_seat_loop_is_waiting_on_health() {
 #[tokio::test]
 async fn watchdog_restarts_a_child_unresponsive_for_the_whole_limit() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_252).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
     // Longer than the API client's reconnect after a restart, which the
     // replacement's first probe can wait out (see below).
@@ -3305,7 +3856,7 @@ async fn watchdog_restarts_a_child_unresponsive_for_the_whole_limit() {
 #[tokio::test]
 async fn watchdog_never_probes_unformed_data_loss_or_decommissioned_seats() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 3, 31_249).await;
+    let config = config(&temp, 3, reserved_port_base(3)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
 
     let (_, unformed_id) = create_free_seat(&fleet, 129).await;
@@ -3365,7 +3916,7 @@ async fn watchdog_never_probes_unformed_data_loss_or_decommissioned_seats() {
 #[tokio::test]
 async fn restart_losing_the_completion_race_reports_formed_without_starting_again() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_246).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let invite = InviteCode(fixture_invite_code(&fixture_client_config(), 0));
     let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
         vec![
@@ -3425,7 +3976,7 @@ async fn restart_losing_the_completion_race_reports_formed_without_starting_agai
 #[tokio::test]
 async fn restart_from_uninitialized_replaces_the_child_and_starts_dkg() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_250).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
@@ -3472,7 +4023,7 @@ async fn restart_from_uninitialized_replaces_the_child_and_starts_dkg() {
 #[tokio::test]
 async fn restart_replaces_an_acknowledged_ceremony_while_start_refuses_it() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 1, 31_251).await;
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
     let spawner = Arc::new(FakeSeatProcessSpawner::default());
     config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
@@ -3501,9 +4052,12 @@ async fn start_dkg_rejects_invalid_bare_codes_before_any_side_effect() {
     use fedimint_core::setup_code::PeerSetupCode;
 
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 1, 30_220).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 1, reserved_port_base(1)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let (fa_id, seat_id) = create_free_seat(&fleet, 53).await;
     let _seat = fleet.seat_by_id(&seat_id).unwrap();
     let fake = fleet
@@ -3529,7 +4083,7 @@ async fn start_dkg_rejects_invalid_bare_codes_before_any_side_effect() {
     invalid.push((
         "invalid upstream setup",
         replace_peer(GuardianCode("not-a-fedimint-setup-code".to_owned())),
-        "Invalid Prefix",
+        "Invalid prefix",
     ));
     let mut duplicate_setup = valid.clone();
     duplicate_setup[2] = duplicate_setup[1].clone();
@@ -3609,7 +4163,7 @@ fn fixture_directory_bound_to(
 #[tokio::test]
 async fn peer_attestation_binds_this_seats_own_config_hash_and_peer() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_930).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 61).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -3635,10 +4189,126 @@ async fn peer_attestation_binds_this_seats_own_config_hash_and_peer() {
     fleet.shutdown().await;
 }
 
+/// The fixture federation formed with Fedi's social-recovery module.
+fn fixture_client_config_with_fedi_social() -> fedimint_core::config::ClientConfig {
+    use fedimint_core::config::ClientModuleConfig;
+    use fedimint_core::encoding::DynRawFallback;
+    use fedimint_core::module::ModuleConsensusVersion;
+
+    let mut config = fixture_client_config();
+    config.modules.insert(
+        FAKE_FEDI_SOCIAL_INSTANCE_ID,
+        ClientModuleConfig {
+            kind: fedi_social_server::common::KIND,
+            version: ModuleConsensusVersion::new(0, 0),
+            config: DynRawFallback::Raw {
+                module_instance_id: FAKE_FEDI_SOCIAL_INSTANCE_ID,
+                raw: vec![0x03],
+            },
+        },
+    );
+    config
+}
+
+/// The linked device's social-recovery verbs ask each running seat's own
+/// fedimintd, with that seat's API password, and act only on the seat whose
+/// federation holds the recovery.
+#[tokio::test]
+async fn social_recovery_is_found_and_approved_only_on_the_seat_holding_it() {
+    use fedi_decentralized_service_manifold_guardian::GuardianLinkError;
+    use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
+
+    let temp = TempDir::new().unwrap();
+    let fleet = open_fleet(
+        config(&temp, 2, reserved_port_base(2)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
+    let recovery = |byte: u8| {
+        RecoveryId(
+            fedimint_core::secp256k1::SecretKey::from_slice(&[byte; 32])
+                .unwrap()
+                .public_key(fedimint_core::secp256k1::SECP256K1),
+        )
+    };
+    let id = recovery(7);
+    let id_json = serde_json::to_value(id).unwrap();
+    let video = b"a member reads the sentence".to_vec();
+    let held = std::collections::BTreeMap::from([(
+        id_json.as_str().unwrap().to_owned(),
+        serde_json::to_value(VerificationDocument::from_raw(&video)).unwrap(),
+    )]);
+    // A federation without the module is never asked, even if its child
+    // would answer: the module is what holds recoveries.
+    let (_, plain_seat) = create_free_seat(&fleet, 150).await;
+    let plain = fleet
+        .form_fake_child(
+            &plain_seat,
+            FakeApiState {
+                social_recoveries: held.clone(),
+                ..running_federation(0, None)
+            },
+        )
+        .await;
+    let (_, holder_seat) = create_free_seat(&fleet, 151).await;
+    let holder_config = fixture_client_config_with_fedi_social();
+    let holder = fleet
+        .form_fake_child(
+            &holder_seat,
+            FakeApiState {
+                client_config: Some(serde_json::to_value(&holder_config).unwrap()),
+                social_recoveries: held,
+                ..running_federation(1, None)
+            },
+        )
+        .await;
+    let holder_auth = Some(fleet.identity().derive_seat_keys(&holder_seat).api_auth);
+
+    assert_eq!(fleet.social_recovery_video(id).await.unwrap(), video);
+    assert_eq!(
+        fleet.social_recovery_video(recovery(8)).await.unwrap_err(),
+        GuardianLinkError::RecoveryNotFound
+    );
+    fleet.approve_social_recovery(id).await.unwrap();
+    assert_eq!(
+        fleet
+            .approve_social_recovery(recovery(8))
+            .await
+            .unwrap_err(),
+        GuardianLinkError::RecoveryNotFound
+    );
+
+    let plain_state = plain.state();
+    assert!(plain_state.social_verification_requests.is_empty());
+    assert!(plain_state.social_approvals.is_empty());
+    let holder_state = holder.state();
+    assert!(
+        holder_state
+            .social_verification_requests
+            .iter()
+            .all(|(_, auth)| *auth == holder_auth)
+    );
+    assert_eq!(holder_state.social_approvals, vec![(id_json, holder_auth)]);
+
+    // A seat that could hold it but does not answer makes not-found unknown.
+    holder.modify_state(|state| state.api_cut = true);
+    assert_eq!(
+        fleet.social_recovery_video(recovery(8)).await.unwrap_err(),
+        GuardianLinkError::RecoveryUnavailable
+    );
+    assert_eq!(
+        fleet.approve_social_recovery(id).await.unwrap_err(),
+        GuardianLinkError::RecoveryUnavailable
+    );
+    assert_eq!(holder.state().social_approvals.len(), 1);
+    fleet.shutdown().await;
+}
+
 #[tokio::test]
 async fn register_gateway_uses_the_discovered_lnv2_module_and_admin_auth() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_940).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 66).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -3675,7 +4345,7 @@ async fn register_gateway_uses_the_discovered_lnv2_module_and_admin_auth() {
 #[tokio::test]
 async fn federation_binding_is_refused_before_consensus() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_950).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 62).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -3696,7 +4366,7 @@ async fn federation_binding_is_refused_before_consensus() {
 #[tokio::test]
 async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 2, 30_960).await;
+    let config = config(&temp, 2, reserved_port_base(2)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -3737,10 +4407,14 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
     fleet.authorize_telemetry(&rotated).unwrap();
 
     // Created seats have unavailable children. Discovery reads only the
-    // shared cache, so it still lists both immediately with no invite.
-    let seats = fleet.telemetry_seats();
+    // shared cache, so it still lists both immediately as forming.
+    let seats = fleet.telemetry_seats().unwrap();
     assert_eq!(seats.len(), 2);
-    assert!(seats.iter().all(|seat| seat.invite_code.is_none()));
+    assert!(
+        seats
+            .iter()
+            .all(|seat| seat.state == GuardianTelemetrySeatState::Forming)
+    );
     assert_eq!(
         seats
             .iter()
@@ -3753,6 +4427,7 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
         }
     );
 
+    let first_listed = first.clone();
     let mut expected = vec![
         SafeEventJournal::Mg,
         SafeEventJournal::Seat { seat_id: first },
@@ -3765,13 +4440,21 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
         Some(config.process.data_root.join("safe-events/fman"))
     );
 
+    // A decommissioned seat stays listed, stating that it ended.
+    assert!(fleet.decommission_seat(&first_listed).await.unwrap());
+    assert_eq!(
+        telemetry_state(&fleet, &first_listed),
+        GuardianTelemetrySeatState::Decommissioned
+    );
+    assert_eq!(fleet.telemetry_seats().unwrap().len(), 2);
+
     fleet.shutdown().await;
 }
 
 #[tokio::test]
 async fn global_telemetry_rotation_survives_restart() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_970).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
         .unwrap();
@@ -3799,7 +4482,7 @@ async fn global_telemetry_rotation_survives_restart() {
 #[tokio::test]
 async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_960).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 63).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -3916,7 +4599,7 @@ async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
 #[tokio::test]
 async fn set_meta_refuses_formation_owned_directory_and_recipient_keys() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_965).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 68).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -3950,7 +4633,7 @@ async fn set_meta_refuses_formation_owned_directory_and_recipient_keys() {
 #[tokio::test]
 async fn meta_write_submits_the_directory_and_keeps_the_other_fields() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_970).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 64).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4039,7 +4722,7 @@ async fn meta_write_submits_the_directory_and_keeps_the_other_fields() {
 #[tokio::test]
 async fn app_setting_write_submits_the_exact_string_and_refuses_fedi_operated_keys() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_967).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 74).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4096,7 +4779,7 @@ async fn app_setting_write_submits_the_exact_string_and_refuses_fedi_operated_ke
 #[tokio::test]
 async fn generic_meta_write_preserves_formation_owned_fields_without_revalidating_them() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_972).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 70).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4158,7 +4841,7 @@ async fn generic_meta_write_preserves_formation_owned_fields_without_revalidatin
 #[tokio::test]
 async fn live_structural_policy_excluding_our_account_reports_no_matching_share() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_973).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 70).await;
     let verification = guardian_verification_fee_account();
@@ -4211,7 +4894,7 @@ async fn live_structural_policy_excluding_our_account_reports_no_matching_share(
 #[tokio::test]
 async fn malformed_live_fee_metadata_reports_a_policy_error() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_974).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 70).await;
     let malformed = serde_json::to_vec(&std::collections::BTreeMap::from([(
@@ -4236,7 +4919,7 @@ async fn malformed_live_fee_metadata_reports_a_policy_error() {
 #[tokio::test]
 async fn meta_write_refuses_a_stale_base_without_submitting() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_975).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 65).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4278,7 +4961,7 @@ async fn meta_write_enforces_the_complete_object_cap_before_parse_and_submit() {
     }
 
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_976).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 66).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4364,7 +5047,7 @@ async fn meta_write_enforces_the_complete_object_cap_before_parse_and_submit() {
 #[tokio::test]
 async fn same_base_admission_fences_a_handler_delayed_before_the_seat_queue() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_977).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 67).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4458,7 +5141,7 @@ async fn same_base_admission_fences_a_handler_delayed_before_the_seat_queue() {
 #[tokio::test]
 async fn same_base_admission_survives_an_ambiguous_submit_response() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_978).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 68).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4517,7 +5200,7 @@ async fn same_base_admission_survives_an_ambiguous_submit_response() {
 #[tokio::test]
 async fn recurring_content_under_a_fresh_revision_stales_a_delayed_handler() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_979).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 69).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4599,7 +5282,7 @@ async fn recurring_content_under_a_fresh_revision_stales_a_delayed_handler() {
 #[tokio::test]
 async fn superseded_pin_is_discarded_when_the_base_moves() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_983).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 72).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4665,7 +5348,7 @@ async fn superseded_pin_is_discarded_when_the_base_moves() {
 #[tokio::test]
 async fn revert_then_depart_in_a_new_direction_does_not_wedge() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_982).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 71).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4738,7 +5421,7 @@ async fn revert_then_depart_in_a_new_direction_does_not_wedge() {
 #[tokio::test]
 async fn formation_meta_requires_paired_endpoint_proof_identity_and_key() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_982).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 71).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4824,7 +5507,7 @@ async fn formation_meta_requires_paired_endpoint_proof_identity_and_key() {
 #[tokio::test]
 async fn formation_meta_rejects_rate_below_floor_before_child_access() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_983).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 72).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4854,7 +5537,7 @@ async fn formation_meta_rejects_rate_below_floor_before_child_access() {
 #[tokio::test]
 async fn formation_meta_distinguishes_an_already_published_directory() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_984).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 73).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4890,7 +5573,7 @@ async fn formation_meta_distinguishes_an_already_published_directory() {
 #[tokio::test]
 async fn fee_and_metadata_proposals_cross_block_on_a_shared_admitted_base() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_981).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 70).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4944,7 +5627,7 @@ async fn fee_and_metadata_proposals_cross_block_on_a_shared_admitted_base() {
 #[tokio::test]
 async fn set_meta_fee_rate_refuses_invalid_values_without_child_access() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_980).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 65).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -4979,7 +5662,7 @@ async fn set_meta_fee_rate_refuses_invalid_values_without_child_access() {
 #[tokio::test]
 async fn seat_status_guardian_fee_reads_the_seat_without_a_wallet_client() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_985).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 66).await;
     let _seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5024,7 +5707,7 @@ async fn seat_status_guardian_fee_reads_the_seat_without_a_wallet_client() {
 #[tokio::test]
 async fn guardian_fee_rate_update_preserves_partial_live_metadata() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 30_990).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 66).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5067,7 +5750,7 @@ async fn guardian_fee_rate_update_preserves_partial_live_metadata() {
 #[tokio::test]
 async fn guardian_fee_proposal_below_the_published_minimum_casts_no_vote() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_020).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 71).await;
     let seat = fleet.seat_by_id(&seat_id).unwrap();
@@ -5191,9 +5874,12 @@ async fn canonical_guardian_fee_submission(
 #[tokio::test]
 async fn guardian_fee_proposal_canonicalizes_meta_map_independent_of_input_order() {
     let temp = TempDir::new().unwrap();
-    let fleet = open_fleet(config(&temp, 1, 31_000).await, Arc::new(NoWallet))
-        .await
-        .unwrap();
+    let fleet = open_fleet(
+        config(&temp, 1, reserved_port_base(1)).await,
+        Arc::new(NoWallet),
+    )
+    .await
+    .unwrap();
     let (_, seat_id) = create_free_seat(&fleet, 67).await;
     let directory = guardian_fee_directory(
         &fixture_client_config(),
@@ -5313,7 +5999,7 @@ async fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
 #[tokio::test]
 async fn opening_the_fleet_migrates_formed_seats_to_the_plaintext_layout() {
     let temp = TempDir::new().unwrap();
-    let mut config = config(&temp, 2, 31_300).await;
+    let mut config = config(&temp, 2, reserved_port_base(2)).await;
     config.process_spawner = SeatProcessSpawner::Fake(Arc::new(FakeSeatProcessSpawner::default()));
     let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
         .await
@@ -5381,7 +6067,7 @@ async fn fleet_with_backup(config: FleetConfig, sink: Arc<FakeBackupSink>) -> Fl
 #[tokio::test]
 async fn a_wedged_relay_never_withholds_an_invite_code() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_100).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let sink = FakeBackupSink::new();
     let fleet = fleet_with_backup(config.clone(), sink.clone()).await;
     let (fa_id, seat_id) = create_free_seat(&fleet, 41).await;
@@ -5465,7 +6151,7 @@ async fn a_wedged_relay_never_withholds_an_invite_code() {
 #[tokio::test]
 async fn a_missing_guardian_archive_holds_the_publication_not_the_seat() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_104).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let sink = FakeBackupSink::new();
     let fleet = fleet_with_backup(config.clone(), sink.clone()).await;
     let (fa_id, seat_id) = create_free_seat(&fleet, 42).await;
@@ -5502,7 +6188,7 @@ async fn a_missing_guardian_archive_holds_the_publication_not_the_seat() {
 #[tokio::test]
 async fn a_formed_seats_document_carries_its_federation_guard_and_tombstone() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, 31_112).await;
+    let config = config(&temp, 1, reserved_port_base(1)).await;
     let sink = FakeBackupSink::new();
     let fleet = fleet_with_backup(config.clone(), sink.clone()).await;
     let (fa_id, seat_id) = create_free_seat(&fleet, 44).await;
@@ -5570,7 +6256,7 @@ async fn a_formed_seats_document_carries_its_federation_guard_and_tombstone() {
 #[tokio::test]
 async fn a_later_publication_never_drops_a_seats_payment() {
     let temp = TempDir::new().unwrap();
-    let config = config(&temp, 2, 31_116).await;
+    let config = config(&temp, 2, reserved_port_base(2)).await;
     let sink = FakeBackupSink::new();
     let wallet = Arc::new(GatedRefundWallet::settling(ClaimOutcome::Success));
     let fleet = Fleet::open_with_wallet(
@@ -5616,3 +6302,285 @@ async fn a_later_publication_never_drops_a_seats_payment() {
 }
 #[path = "fleet/callback.rs"]
 mod callback;
+
+/// A feature policy with this Aleph idle round delay.
+fn idle_round_policy(delay_ms: Option<u64>) -> fedi_decentralized_domain::AdmittedFeaturePolicy {
+    let mut content = serde_json::json!({
+        "version": 1,
+        "fman_version": "0.1.0",
+        "federations": [],
+        "telemetry_registration_url": "https://push.fedi.example/v1/telemetry/registrations",
+    });
+    if let Some(delay_ms) = delay_ms {
+        content["aleph_idle_round_delay_ms"] = delay_ms.into();
+    }
+    fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
+        content.to_string().as_bytes(),
+    )
+    .expect("test policy parses")
+    .features()
+    .clone()
+}
+
+/// The Aleph idle round delay of each features frame `fake` received, once
+/// there are `count`.
+async fn idle_round_frames_reach(fake: &FakeSeatChildHandle, count: usize) -> Vec<Option<u64>> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frames = fake.state().features;
+            if frames.len() >= count {
+                return frames
+                    .into_iter()
+                    .map(|features| features.aleph_idle_round_delay_ms)
+                    .collect();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the seat sends the switches")
+}
+
+#[tokio::test]
+async fn seats_follow_the_published_aleph_idle_round_delay_across_restarts() {
+    let temp = TempDir::new().unwrap();
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
+    config.respawn.initial_backoff = Duration::from_millis(10);
+    let invite = fixture_invite_code(&fixture_client_config(), 0);
+    let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
+        vec![],
+        vec![FakeDkgStep::Message(ChildMessage::Hello {
+            proto: PROTOCOL_VERSION,
+            code_version: "fake-fedimintd".to_owned(),
+            state: ChildState::AlreadyConfigured {
+                invite_code: invite,
+            },
+        })],
+    ]]));
+    config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
+    let (policy, policy_rx) = tokio::sync::watch::channel(None);
+    config.fedimintd_features_policy = policy_rx;
+    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    let (_, seat_id) = create_free_seat(&fleet, 133).await;
+    let fake = fleet
+        .form_fake_child(&seat_id, running_federation(0, None))
+        .await;
+
+    // Without a policy the child gets the normal pace once its consensus
+    // starts.
+    assert_eq!(idle_round_frames_reach(&fake, 1).await, vec![None]);
+
+    // A policy without a delay changes nothing, so nothing more is sent.
+    policy.send_replace(Some(idle_round_policy(None)));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fake.state().features.len(), 1);
+
+    // Each change, including one between two delays, reaches the running
+    // child.
+    policy.send_replace(Some(idle_round_policy(Some(700))));
+    assert_eq!(
+        idle_round_frames_reach(&fake, 2).await,
+        vec![None, Some(700)]
+    );
+    policy.send_replace(Some(idle_round_policy(Some(900))));
+    assert_eq!(
+        idle_round_frames_reach(&fake, 3).await,
+        vec![None, Some(700), Some(900)]
+    );
+    policy.send_replace(Some(idle_round_policy(None)));
+    assert_eq!(
+        idle_round_frames_reach(&fake, 4).await,
+        vec![None, Some(700), Some(900), None]
+    );
+
+    // A replacement child gets the current delay when its consensus starts.
+    policy.send_replace(Some(idle_round_policy(Some(900))));
+    assert_eq!(
+        idle_round_frames_reach(&fake, 5).await,
+        vec![None, Some(700), Some(900), None, Some(900)]
+    );
+    let spawns = spawner.spawn_count();
+    fake.exit(1);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while spawner.spawn_count() == spawns {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the exited child is replaced");
+    let replacement = fleet
+        .configure_fake_child(&seat_id, running_federation(0, None))
+        .await;
+    assert_eq!(
+        idle_round_frames_reach(&replacement, 1).await,
+        vec![Some(900)]
+    );
+    fleet.shutdown().await;
+}
+
+/// A feature policy with these extra content fields.
+fn feature_policy(fields: serde_json::Value) -> fedi_decentralized_domain::AdmittedFeaturePolicy {
+    let mut content = serde_json::json!({
+        "version": 1,
+        "fman_version": "0.1.0",
+        "federations": [],
+        "telemetry_registration_url": "https://push.fedi.example/v1/telemetry/registrations",
+    });
+    content
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(
+        content.to_string().as_bytes(),
+    )
+    .expect("test policy parses")
+    .features()
+    .clone()
+}
+
+/// A restarted MG must start its seats with the retained policy's switches,
+/// not the defaults, so a child builds its first iroh endpoint with the
+/// policy's timeouts.
+#[tokio::test]
+async fn reopened_fleet_starts_its_seats_with_the_policy_switches() {
+    let temp = TempDir::new().unwrap();
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
+    let invite = fixture_invite_code(&fixture_client_config(), 0);
+    let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![
+        vec![],
+        vec![FakeDkgStep::Message(ChildMessage::Hello {
+            proto: PROTOCOL_VERSION,
+            code_version: "fake-fedimintd".to_owned(),
+            state: ChildState::AlreadyConfigured {
+                invite_code: invite,
+            },
+        })],
+    ]]));
+    config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
+    let fleet = open_fleet(config.clone(), Arc::new(NoWallet))
+        .await
+        .unwrap();
+    let (_, seat_id) = create_free_seat(&fleet, 136).await;
+    fleet
+        .form_fake_child(&seat_id, running_federation(0, None))
+        .await;
+    assert_eq!(spawner.start_features(), vec![Features::default()]);
+    fleet.shutdown().await;
+    drop(fleet);
+
+    let (_policy, policy_rx) = tokio::sync::watch::channel(Some(feature_policy(
+        serde_json::json!({ "iroh_legacy_timeouts": true }),
+    )));
+    config.fedimintd_features_policy = policy_rx;
+    let reopened = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while spawner.spawn_count() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the reopened fleet respawns the seat");
+    assert_eq!(
+        spawner.start_features()[1],
+        Features {
+            iroh_legacy_timeouts: true,
+            ..Features::default()
+        }
+    );
+    reopened.shutdown().await;
+}
+
+/// A running child takes every policy change as a frame, without a restart;
+/// its replacement starts with the changed switches.
+#[tokio::test]
+async fn seats_take_switches_live_and_start_with_them_at_respawn() {
+    let temp = TempDir::new().unwrap();
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
+    config.respawn.initial_backoff = Duration::from_millis(10);
+    let invite = fixture_invite_code(&fixture_client_config(), 0);
+    let hello = vec![FakeDkgStep::Message(ChildMessage::Hello {
+        proto: PROTOCOL_VERSION,
+        code_version: "fake-fedimintd".to_owned(),
+        state: ChildState::AlreadyConfigured {
+            invite_code: invite,
+        },
+    })];
+    let spawner = Arc::new(FakeSeatProcessSpawner::scripted([vec![vec![], hello]]));
+    config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
+    let (policy, policy_rx) = tokio::sync::watch::channel(Some(feature_policy(
+        serde_json::json!({ "iroh_legacy_timeouts": true }),
+    )));
+    config.fedimintd_features_policy = policy_rx;
+    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    let (_, seat_id) = create_free_seat(&fleet, 135).await;
+    let fake = fleet
+        .form_fake_child(&seat_id, running_federation(0, None))
+        .await;
+    let legacy_iroh = Features {
+        iroh_legacy_timeouts: true,
+        ..Features::default()
+    };
+    assert_eq!(spawner.start_features().last(), Some(&legacy_iroh));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.state().features.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the seat sends the switches once consensus starts");
+    assert_eq!(fake.state().features, vec![legacy_iroh.clone()]);
+
+    // A change, here turning the iroh timeouts off and the vote delay on,
+    // reaches the running child as a frame and does not restart it.
+    let spawns = spawner.spawn_count();
+    let vote_delay = Features {
+        walletv2_legacy_vote_delay: true,
+        ..Features::default()
+    };
+    policy.send_replace(Some(feature_policy(
+        serde_json::json!({ "walletv2_legacy_vote_delay": true }),
+    )));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.state().features.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the change reaches the running child");
+    assert_eq!(fake.state().features[1], vote_delay);
+    assert_eq!(spawner.spawn_count(), spawns);
+
+    // So does the sequential p2p reads kill switch.
+    let sequential_reads = Features {
+        walletv2_legacy_vote_delay: true,
+        p2p_sequential_frame_reads: true,
+        ..Features::default()
+    };
+    policy.send_replace(Some(feature_policy(serde_json::json!({
+        "walletv2_legacy_vote_delay": true,
+        "p2p_sequential_frame_reads": true,
+    }))));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.state().features.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the kill switch reaches the running child");
+    assert_eq!(fake.state().features[2], sequential_reads);
+    assert_eq!(spawner.spawn_count(), spawns);
+
+    // The replacement child starts with the changed switches.
+    fake.exit(1);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while spawner.spawn_count() == spawns {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the exited child is replaced");
+    assert_eq!(spawner.start_features().last(), Some(&sequential_reads));
+    fleet.shutdown().await;
+}
+#[path = "fleet/payout.rs"]
+mod payout;

@@ -642,3 +642,270 @@ async fn recommended_seat_limits_migrate_to_automatic() {
         );
     }
 }
+
+/// Migration 0020 rebuilds `payout_jobs`: every existing job survives as a
+/// Lightning job with its destination, link, and cap, and the rebuilt table
+/// keeps refusing identity changes, operation replacement, and deletion.
+#[tokio::test]
+async fn ecash_payout_migration_keeps_existing_lightning_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("mg.sqlite"))
+        .create_if_missing(true);
+    let pool = SqlitePool::connect_with(options).await.unwrap();
+    for migration in [
+        include_str!("../migrations/0001_initial.sql"),
+        include_str!("../migrations/0002_wallet_origin.sql"),
+        include_str!("../migrations/0003_payout_destination_cap.sql"),
+        include_str!("../migrations/0004_dkg_inputs.sql"),
+        include_str!("../migrations/0005_single_holder_authorization.sql"),
+        include_str!("../migrations/0006_seat_readiness.sql"),
+        include_str!("../migrations/0007_support_chat.sql"),
+        include_str!("../migrations/0008_runtime_seat_limits.sql"),
+        include_str!("../migrations/0009_uptime.sql"),
+        include_str!("../migrations/0010_guardian_transfers.sql"),
+        include_str!("../migrations/0011_payable_price.sql"),
+        include_str!("../migrations/0012_guardian_link.sql"),
+        include_str!("../migrations/0013_host_pressure.sql"),
+        include_str!("../migrations/0014_monthly_data_budget.sql"),
+        include_str!("../migrations/0015_cpu_capacity.sql"),
+        include_str!("../migrations/0016_disk_seat_limit.sql"),
+        include_str!("../migrations/0017_feature_cache.sql"),
+        include_str!("../migrations/0018_active_wallet_samples.sql"),
+        include_str!("../migrations/0019_ordering_latency.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    let operation = "ab".repeat(32);
+    sqlx::query(
+        "INSERT INTO payout_jobs (request_id, scope_kind, federation_id, destination, created_at_ms) \
+         VALUES ('pending', 'payment_federation', 'fed', 'first@example.com', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO payout_jobs (request_id, scope_kind, federation_id, seat_id, invite_code, \
+         destination, operation_id, amount_msat, created_at_ms, committed_at_ms, \
+         cap_maximum_msat, cap_remaining_msat) \
+         VALUES ('linked', 'guardian_fee', 'fed', 'seat', 'invite', 'second@example.com', ?, 42, \
+         2, 3, 42, 58)",
+    )
+    .bind(&operation)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(include_str!("../migrations/0020_ecash_payouts.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    type Job = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let jobs: Vec<Job> = sqlx::query_as(
+        "SELECT request_id, method, destination, operation_id, amount_msat, \
+         cap_maximum_msat, cap_remaining_msat, confirmed_at_ms \
+         FROM payout_jobs ORDER BY request_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs,
+        vec![
+            (
+                "linked".into(),
+                "lightning".into(),
+                Some("second@example.com".into()),
+                Some(operation.clone()),
+                Some(42),
+                Some(42),
+                Some(58),
+                None,
+            ),
+            (
+                "pending".into(),
+                "lightning".into(),
+                Some("first@example.com".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+        ]
+    );
+    for refused in [
+        "UPDATE payout_jobs SET destination = 'other@example.com' WHERE request_id = 'pending'",
+        "UPDATE payout_jobs SET method = 'ecash', destination = NULL WHERE request_id = 'pending'",
+        "UPDATE payout_jobs SET operation_id = NULL, amount_msat = NULL, committed_at_ms = NULL \
+         WHERE request_id = 'linked'",
+        "UPDATE payout_jobs SET confirmed_at_ms = 4 WHERE request_id = 'linked'",
+        "DELETE FROM payout_jobs WHERE request_id = 'pending'",
+    ] {
+        assert!(
+            sqlx::query(refused).execute(&pool).await.is_err(),
+            "{refused}"
+        );
+    }
+}
+
+/// Revoking is decided at the writer: an unknown or used grant is refused,
+/// and repeating a revocation succeeds.
+#[tokio::test]
+async fn seat_grant_revocation_outcomes() {
+    use fedi_decentralized_service_manifold_guardian::{
+        FaId, FederationSize, Plan, QuoteId, SeatGrantNonce,
+    };
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let db = Db::open(temp.path()).await.unwrap();
+    let nonce = |byte| SeatGrantNonce::from_bytes([byte; 32]);
+    for byte in [1, 2, 3] {
+        db.insert_seat_grant(&nonce(byte), b"{}", &[0; 64])
+            .await
+            .unwrap();
+    }
+    let seat_id = SeatId::from(QuoteId([9; 32]));
+    crate::test_support::insert_test_seat(
+        &db,
+        NewSeat {
+            seat_id: seat_id.clone(),
+            fa_id: FaId(
+                secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, &[7; 32])
+                    .unwrap()
+                    .x_only_public_key()
+                    .0,
+            ),
+            plan: Plan::InfiniteBestEffort { price_msats: 0 },
+            federation_size: FederationSize(4),
+            payment: None,
+            seat_grant: Some(NewSeatGrant {
+                installation: db.seat_grant_installation().await.unwrap(),
+                redemption: crate::facts::SeatGrantRedemption {
+                    grant_nonce: nonce(3),
+                    label: None,
+                },
+            }),
+        },
+    )
+    .await;
+
+    assert_eq!(
+        db.revoke_seat_grant(&nonce(8)).await.unwrap(),
+        SeatGrantRevocation::Unknown
+    );
+    assert_eq!(
+        db.revoke_seat_grant(&nonce(3)).await.unwrap(),
+        SeatGrantRevocation::AlreadyUsed
+    );
+    assert_eq!(
+        db.revoke_seat_grant(&nonce(1)).await.unwrap(),
+        SeatGrantRevocation::Revoked
+    );
+    assert_eq!(
+        db.revoke_seat_grant(&nonce(1)).await.unwrap(),
+        SeatGrantRevocation::Revoked
+    );
+    assert!(db.is_seat_grant_refused(&nonce(1)).await.unwrap());
+    assert!(!db.is_seat_grant_refused(&nonce(2)).await.unwrap());
+    assert!(db.is_seat_grant_refused(&nonce(3)).await.unwrap());
+}
+
+const MIGRATIONS_BEFORE_SEAT_UNLOCK: [&str; 23] = [
+    include_str!("../migrations/0001_initial.sql"),
+    include_str!("../migrations/0002_wallet_origin.sql"),
+    include_str!("../migrations/0003_payout_destination_cap.sql"),
+    include_str!("../migrations/0004_dkg_inputs.sql"),
+    include_str!("../migrations/0005_single_holder_authorization.sql"),
+    include_str!("../migrations/0006_seat_readiness.sql"),
+    include_str!("../migrations/0007_support_chat.sql"),
+    include_str!("../migrations/0008_runtime_seat_limits.sql"),
+    include_str!("../migrations/0009_uptime.sql"),
+    include_str!("../migrations/0010_guardian_transfers.sql"),
+    include_str!("../migrations/0011_payable_price.sql"),
+    include_str!("../migrations/0012_guardian_link.sql"),
+    include_str!("../migrations/0013_host_pressure.sql"),
+    include_str!("../migrations/0014_monthly_data_budget.sql"),
+    include_str!("../migrations/0015_cpu_capacity.sql"),
+    include_str!("../migrations/0016_disk_seat_limit.sql"),
+    include_str!("../migrations/0017_feature_cache.sql"),
+    include_str!("../migrations/0018_active_wallet_samples.sql"),
+    include_str!("../migrations/0019_ordering_latency.sql"),
+    include_str!("../migrations/0020_ecash_payouts.sql"),
+    include_str!("../migrations/0021_payout_operation_ids.sql"),
+    include_str!("../migrations/0022_seat_grants.sql"),
+    include_str!("../migrations/0023_guardian_link_device.sql"),
+];
+
+/// The upgrade starts the unlock clock now with the active seats, and
+/// unlocks 3 on top of them, so an MG keeps every seat it runs, can still
+/// sell, and keeps open quotes valid.
+#[tokio::test]
+async fn seat_unlock_migration_starts_the_clock_with_the_active_seats() {
+    // Active seats, plus one decommissioned and one transferred out, which
+    // do not count.
+    for (active, unlocked) in [(0, 3), (2, 5), (5, 8)] {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("mg.sqlite"))
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(options).await.unwrap();
+        for migration in MIGRATIONS_BEFORE_SEAT_UNLOCK {
+            sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        }
+        for seat in 0..active + 2 {
+            sqlx::query(
+                "INSERT INTO seats (quote_id, seat_no, fi_id, plan, federation_size, created_at_ms) \
+                 VALUES (?, ?, 'fa', '{}', 7, 0)",
+            )
+            .bind(vec![seat; 32])
+            .bind(i64::from(seat))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO decommissioned_seats (quote_id, decommissioned_at_ms) VALUES (?, 0)",
+        )
+        .bind(vec![active; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO seat_transfer_out (quote_id, phase) VALUES (?, 'removed')")
+            .bind(vec![active + 1; 32])
+            .execute(&pool)
+            .await
+            .unwrap();
+        let epoch: Vec<u8> = sqlx::query_scalar("SELECT offer_epoch FROM offer_state")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let before_ms = now_ms() / 1000 * 1000;
+
+        sqlx::raw_sql(include_str!("../migrations/0024_seat_unlock.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (started_at_ms, base, limit, after): (i64, i64, i64, Vec<u8>) = sqlx::query_as(
+            "SELECT seat_unlock_started_at_ms, seat_unlock_base_seats, unlock_max_seats, \
+             offer_epoch FROM offer_state WHERE id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((base, limit), (i64::from(active), unlocked), "{active}");
+        assert!((before_ms..=now_ms()).contains(&started_at_ms), "{active}");
+        assert_eq!(after, epoch, "{active} epoch");
+    }
+}

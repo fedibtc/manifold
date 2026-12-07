@@ -8,8 +8,11 @@
 //!   fleet keeps in memory for ten minutes and shows as a QR code. The app
 //!   dials the [`GUARDIAN_LINK_ALPN`] service with that secret and its
 //!   push-gateway hook; [`GuardianLinkRpc`] consumes the secret and stores
-//!   the link. That is the phone's only call: the hook lives a year and is
-//!   not renewed, so when it expires the host links the phone again.
+//!   the link with the Iroh endpoint the phone dialed from, its device key.
+//! - **Social recovery.** Over a connection from that endpoint, the phone
+//!   fetches a member's recovery video and approves the recovery; the fleet
+//!   finds the seat holding it and calls its `fedimintd` with the seat's own
+//!   API password, which never leaves the MG.
 //! - **Attention.** [`Fleet::attention_reasons`] derives the coarse set of
 //!   reasons the operator should look from what the daemon already holds:
 //!   the latest readiness report (the Health page's checks), the
@@ -24,15 +27,20 @@
 //!   app when it creates the hook, and the dashboard shows why.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fedi_decentralized_domain::{AdmittedSetupPaymentFederations, ProtocolV1};
+use fedi_decentralized_domain::{AdmittedFeaturePolicy, ProtocolV1};
 use fedi_decentralized_service_manifold_guardian::{
-    DEVICE_LABEL_MAX_CHARS, DkgCompletionCallback, DkgCompletionCallbackInput, GuardianLinkError,
-    GuardianLinkInvite, GuardianLinkResult, GuardianLinkService, LinkDeviceRequest,
-    LinkDeviceResponse, LinkSecret,
+    ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, DEVICE_LABEL_MAX_CHARS,
+    DkgCompletionCallback, DkgCompletionCallbackInput, GetSocialRecoveryVideoRequest,
+    GetSocialRecoveryVideoResponse, GuardianLinkError, GuardianLinkInvite, GuardianLinkResult,
+    GuardianLinkService, GuardianLinkServiceServer, LinkDeviceRequest, LinkDeviceResponse,
+    LinkSecret, SocialRecoveryId,
 };
+use fedi_iroh_rpc::iroh::EndpointId;
+use fedi_iroh_rpc::{RpcConnectionContext, RpcError, RpcResult, RpcServiceHandler};
+use fedi_social_server::common::common::RecoveryId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -75,14 +83,12 @@ pub(crate) struct LinkOffer {
     expires_at_ms: i64,
 }
 
-/// Per-fleet guardian-link runtime state: the open offer, the setup-payment
-/// policy that switches the feature on, and the notifier's wake.
+/// Per-fleet guardian-link runtime state: the open offer and the notifier's
+/// wake. The policy that switches the feature on is the fleet's
+/// ([`Fleet::bind_feature_policy`]).
 #[derive(Default)]
 pub(crate) struct GuardianLinkState {
     offer: Mutex<Option<LinkOffer>>,
-    /// The admitted setup-payment policy, bound once by the daemon when its
-    /// Nostr boundary exists. Unbound reads as no policy admitted yet.
-    policy: OnceLock<watch::Receiver<Option<AdmittedSetupPaymentFederations>>>,
     /// Wakes the notifier after a link, a revoke, or a new readiness report.
     pub(crate) changed: tokio::sync::Notify,
 }
@@ -124,29 +130,17 @@ pub struct LinkOfferStatus {
 }
 
 impl Fleet {
-    /// Supply the admitted setup-payment policy whose `guardian_link` flag
-    /// switches the feature. Set once; a second call is ignored.
-    pub fn bind_guardian_link_policy(
-        &self,
-        policy: watch::Receiver<Option<AdmittedSetupPaymentFederations>>,
-    ) {
-        let _ = self.guardian_link.policy.set(policy);
-    }
-
     /// The `guardian_link` flag of the setup-payment policy this MG holds,
     /// or, without one, its Manifold environment's default
     /// ([`SPEC-guardian-link`](../../specs/SPEC-guardian-link.md)).
     fn guardian_link_enabled(&self) -> bool {
-        match self.guardian_link.policy.get() {
-            Some(policy) => self.guardian_link_enabled_by(policy.borrow().as_ref()),
-            None => self.guardian_link_enabled_by(None),
-        }
+        self.guardian_link_enabled_by(self.feature_policy().as_ref())
     }
 
-    fn guardian_link_enabled_by(&self, policy: Option<&AdmittedSetupPaymentFederations>) -> bool {
+    fn guardian_link_enabled_by(&self, policy: Option<&AdmittedFeaturePolicy>) -> bool {
         self.config()
             .manifold_environment
-            .guardian_link(policy.and_then(AdmittedSetupPaymentFederations::guardian_link))
+            .guardian_link(policy.and_then(|policy| policy.guardian_link()))
     }
 
     pub fn guardian_link_availability(&self) -> GuardianLinkAvailability {
@@ -268,7 +262,7 @@ impl Fleet {
     /// daemon already holds. Coarse by design: see [`AttentionReason`].
     pub async fn attention_reasons(
         &self,
-        policy: Option<&AdmittedSetupPaymentFederations>,
+        policy: Option<&AdmittedFeaturePolicy>,
     ) -> anyhow::Result<BTreeSet<AttentionReason>> {
         let mut reasons = BTreeSet::new();
         // Before the first readiness run nothing is known, so nothing fails.
@@ -288,7 +282,7 @@ impl Fleet {
             );
         }
         if policy
-            .and_then(AdmittedSetupPaymentFederations::recommended_min_mg_version)
+            .and_then(|policy| policy.recommended_min_mg_version())
             .is_some_and(|recommended| this_mg_version().is_older_than(recommended))
         {
             reasons.insert(AttentionReason::UpdateRecommended);
@@ -433,7 +427,7 @@ type Backoff = Option<(u32, tokio::time::Instant)>;
 /// thread write, and on its own only to retry a failed send.
 pub fn spawn_notifier(
     fleet: Arc<Fleet>,
-    mut policy: watch::Receiver<Option<AdmittedSetupPaymentFederations>>,
+    mut policy: watch::Receiver<Option<AdmittedFeaturePolicy>>,
 ) -> GuardianLinkNotifier {
     let (shutdown, mut shutdown_rx) = watch::channel(false);
     let mut support = fleet.db().subscribe_support();
@@ -489,7 +483,7 @@ fn next_backoff(fleet: &Fleet, backoff: Backoff, entropy: &[u8]) -> Backoff {
 /// One edge-detecting pass. Returns whether a notification was sent.
 async fn tick(
     fleet: &Fleet,
-    policy: Option<&AdmittedSetupPaymentFederations>,
+    policy: Option<&AdmittedFeaturePolicy>,
     backoff: &mut Backoff,
 ) -> anyhow::Result<bool> {
     // Off, nothing is told and nothing is recorded as told: when the policy
@@ -556,15 +550,71 @@ async fn tick(
     Ok(outcome == CallbackAttemptOutcome::Delivered)
 }
 
-/// The Iroh service the operator's app talks to.
+/// The Iroh service the operator's app talks to, for one call: it knows the
+/// endpoint the call came over, which Iroh authenticated.
 #[derive(Clone)]
 pub struct GuardianLinkRpc {
     fleet: Arc<Fleet>,
+    caller: EndpointId,
 }
 
 impl GuardianLinkRpc {
+    pub fn new(fleet: Arc<Fleet>, caller: EndpointId) -> Self {
+        Self { fleet, caller }
+    }
+
+    /// Admit a call from the linked device only: the endpoint it linked from,
+    /// while the guardian link is on.
+    async fn authorize_device(&self, verb: &'static str) -> GuardianLinkResult<()> {
+        if !self.fleet.guardian_link_enabled() {
+            return Err(GuardianLinkError::NotLinked);
+        }
+        let link = self
+            .fleet
+            .db()
+            .guardian_link()
+            .await
+            .map_err(|error| internal(verb, &error))?;
+        match link.and_then(|link| link.device_endpoint_id) {
+            Some(device) if device == self.caller => Ok(()),
+            _ => Err(GuardianLinkError::NotLinked),
+        }
+    }
+}
+
+/// The [`GUARDIAN_LINK_ALPN`] handler: serves each call as a
+/// [`GuardianLinkRpc`] for the endpoint of its connection.
+pub struct GuardianLinkHandler {
+    fleet: Arc<Fleet>,
+}
+
+impl GuardianLinkHandler {
     pub fn new(fleet: Arc<Fleet>) -> Self {
         Self { fleet }
+    }
+}
+
+#[async_trait::async_trait]
+impl RpcServiceHandler for GuardianLinkHandler {
+    async fn handle_rpc(&self, method: &str, body: &[u8]) -> RpcResult<Vec<u8>> {
+        self.handle_rpc_with_context(RpcConnectionContext::default(), method, body)
+            .await
+    }
+
+    async fn handle_rpc_with_context(
+        &self,
+        context: RpcConnectionContext,
+        method: &str,
+        body: &[u8],
+    ) -> RpcResult<Vec<u8>> {
+        let caller = context
+            .remote_node_id
+            .as_deref()
+            .and_then(|id| id.parse::<EndpointId>().ok())
+            .ok_or_else(|| RpcError::Iroh("the connection names no remote endpoint".to_owned()))?;
+        GuardianLinkServiceServer::new(GuardianLinkRpc::new(self.fleet.clone(), caller))
+            .handle_rpc(method, body)
+            .await
     }
 }
 
@@ -586,6 +636,14 @@ fn validate_device_label(label: &str) -> GuardianLinkResult<()> {
     Ok(())
 }
 
+/// The member's recovery id in the `fedi-social` module's own type.
+fn recovery_id(id: SocialRecoveryId) -> RecoveryId {
+    RecoveryId(
+        fedimint_core::secp256k1::PublicKey::from_slice(&id.0.serialize())
+            .expect("a valid compressed public key parses in every secp256k1 release"),
+    )
+}
+
 impl GuardianLinkService for GuardianLinkRpc {
     async fn link_device(
         &self,
@@ -602,12 +660,40 @@ impl GuardianLinkService for GuardianLinkRpc {
         }
         self.fleet
             .db()
-            .replace_guardian_link(request.device_label.trim(), &request.callback)
+            .replace_guardian_link(request.device_label.trim(), self.caller, &request.callback)
             .await
             .map_err(|error| internal("link_device", &error))?;
         self.fleet.guardian_link.changed.notify_one();
         tracing::info!("guardian link established");
         Ok(LinkDeviceResponse {
+            version: ProtocolV1,
+        })
+    }
+
+    async fn get_social_recovery_video(
+        &self,
+        request: GetSocialRecoveryVideoRequest,
+    ) -> GuardianLinkResult<GetSocialRecoveryVideoResponse> {
+        self.authorize_device("get_social_recovery_video").await?;
+        let video = self
+            .fleet
+            .social_recovery_video(recovery_id(request.recovery_id))
+            .await?;
+        Ok(GetSocialRecoveryVideoResponse {
+            version: ProtocolV1,
+            video,
+        })
+    }
+
+    async fn approve_social_recovery(
+        &self,
+        request: ApproveSocialRecoveryRequest,
+    ) -> GuardianLinkResult<ApproveSocialRecoveryResponse> {
+        self.authorize_device("approve_social_recovery").await?;
+        self.fleet
+            .approve_social_recovery(recovery_id(request.recovery_id))
+            .await?;
+        Ok(ApproveSocialRecoveryResponse {
             version: ProtocolV1,
         })
     }

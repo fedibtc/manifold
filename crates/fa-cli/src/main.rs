@@ -102,6 +102,9 @@ enum Command {
     Init,
     /// Validate intent and start formation when capabilities are connected.
     Create(Box<CreateArgs>),
+    /// Start a free formation from guardian codes (`manifold:seat-grant`
+    /// URIs), one seat per code, without discovery or payment.
+    CreateFromCodes(Box<CreateFromCodesArgs>),
     /// Resume the active durable formation.
     Resume {
         #[command(flatten)]
@@ -141,6 +144,8 @@ enum Command {
     /// Development and staging MGs alone accept the request, seats are
     /// forfeited rather than refunded, and local FA state is left untouched.
     Decommission,
+    /// Report the formed federation's FA Stats, combined from its guardians.
+    Stats,
 }
 
 #[derive(Debug, ClapArgs)]
@@ -181,6 +186,9 @@ enum TransferCommand {
     /// Replace a guardian that a replacement check finds eligible now: buy a
     /// seat on a fresh MG and start to move the guardian onto it.
     Replace(Box<TransferStartArgs>),
+    /// Replace a guardian of a code-based federation that a replacement
+    /// check finds eligible now with the guardian a code gives, free.
+    ReplaceFromCode(Box<TransferFromCodeArgs>),
     /// Drive the open guardian transfer, including an interrupted purchase,
     /// until it completes or closes, or the run timeout passes. Prints the
     /// transfer as it stands then.
@@ -205,6 +213,22 @@ struct TransferStartArgs {
     completion_callback_idempotency_key: Option<String>,
     #[command(flatten)]
     payment: ResumeArgs,
+}
+
+#[derive(Debug, ClapArgs)]
+struct TransferFromCodeArgs {
+    /// Seat index of the guardian to move.
+    #[arg(long)]
+    seat_index: u16,
+    /// Guardian code from the operator of the new MG.
+    #[arg(long = "guardian-code", value_name = "CODE")]
+    guardian_code: String,
+    /// Secure 0600 file containing the push-gateway hook URL bearer.
+    #[arg(long, requires = "completion_callback_idempotency_key")]
+    completion_callback_url_file: Option<PathBuf>,
+    /// Stable push-gateway deduplication key paired with the callback URL.
+    #[arg(long, requires = "completion_callback_url_file")]
+    completion_callback_idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -791,6 +815,31 @@ struct CreateArgs {
     funding_token_file: Option<PathBuf>,
 }
 
+#[derive(Debug, ClapArgs)]
+struct CreateFromCodesArgs {
+    /// JSON file containing the FA's SPv2 BtcDepositor account for the new federation.
+    #[arg(long, value_name = "PATH")]
+    fa_spv2_account_file: PathBuf,
+    /// Guardian code from an operator; repeat once per guardian (4..=20).
+    #[arg(long = "guardian-code", value_name = "CODE", required = true)]
+    guardian_codes: Vec<String>,
+    /// Federation display name.
+    #[arg(long)]
+    federation_name: Option<String>,
+    /// Inclusive lower three-number Fedimint release bound.
+    #[arg(long, requires = "fedimintd_version_maximum_exclusive")]
+    fedimintd_version_minimum: Option<String>,
+    /// Exclusive upper three-number Fedimint release bound.
+    #[arg(long, requires = "fedimintd_version_minimum")]
+    fedimintd_version_maximum_exclusive: Option<String>,
+    /// Driver probe interval, 1..=2,147,483 seconds.
+    #[arg(long, default_value_t = 2)]
+    poll_interval_secs: u64,
+    /// Per-invocation driver deadline, 1..=2,147,483 seconds.
+    #[arg(long, default_value_t = 600)]
+    poll_timeout_secs: u64,
+}
+
 struct CreatePreflight {
     intent: FormationIntent,
     options: FormationRunOptions,
@@ -851,6 +900,16 @@ impl CliSetupPayment {
         })
     }
 
+    // The explicit payment-only constructor intentionally has no feature pin.
+    // Never silently discard part of the profile when selecting it.
+    fn check_feature_pin(&self, feature_pin: Option<&NostrPublicKey>) -> anyhow::Result<()> {
+        ensure!(
+            self.publisher.is_none() || feature_pin.is_none(),
+            "--setup-payment-publisher cannot be combined with a feature publisher; configure both keys in the Development environment profile instead"
+        );
+        Ok(())
+    }
+
     fn registry(&self, live: Option<NostrFaClient>) -> CliRegistry {
         CliRegistry {
             live,
@@ -878,6 +937,17 @@ impl FaNostrClient for CliRegistry {
             })?
             .fetch_mg_advertisement(mg_pubkey, timeout)
             .await
+    }
+
+    async fn fetch_feature_config(
+        &self,
+        publisher: NostrPublicKey,
+        timeout: Duration,
+    ) -> NostrClientResult<Vec<NostrEvent>> {
+        match &self.live {
+            Some(live) => live.fetch_feature_config(publisher, timeout).await,
+            None => Ok(Vec::new()),
+        }
     }
 
     async fn fetch_setup_payment_federations(
@@ -1127,6 +1197,7 @@ async fn run_inner(
         .manifold_environment
         .profile()
         .context("resolve Manifold environment profile")?;
+    setup_payment.check_feature_pin(profile.feature_config_publisher())?;
     let peer_badge_verifier = command_requires_peer_badge_verifier(&args.command)
         .then(|| PeerBadgeVerifier::try_from_profile(&profile))
         .transpose()
@@ -1274,6 +1345,48 @@ async fn run_inner(
             endpoint.close().await;
             result?;
         }
+        Command::CreateFromCodes(create) => {
+            let fedimintd_versions = parse_fedimintd_range(
+                create.fedimintd_version_minimum.as_deref(),
+                create.fedimintd_version_maximum_exclusive.as_deref(),
+            )?;
+            let options = FormationRunOptions::new(fa_client::FormationRunOptionsConfig {
+                poll_interval: Duration::from_secs(create.poll_interval_secs),
+                run_timeout: Duration::from_secs(create.poll_timeout_secs),
+                ..Default::default()
+            })?;
+            let fa_fee_account_provider =
+                CliFaFeeAccountProvider::from_file(Some(&create.fa_spv2_account_file))?;
+            let identity = CliIdentity::load_or_create(&args.state_dir, false)?;
+            let endpoint = bind_iroh_endpoint().await?;
+            let registry = connect_environment_registry(args.manifold_environment).await?;
+            let client = open_client_with_fee_account_provider(
+                clients,
+                &args.state_dir,
+                identity,
+                CliPayments::unavailable(),
+                &setup_payment,
+                Some(registry),
+                CliMgConnector::new(endpoint.clone()),
+                peer_badge_verifier
+                    .clone()
+                    .expect("commands other than discover construct a PeerBadge verifier"),
+                profile.clone(),
+                fa_fee_account_provider,
+            )
+            .await?;
+            let result = client
+                .create_from_seat_grants(
+                    create.federation_name.map(FederationName),
+                    fedimintd_versions,
+                    &create.guardian_codes,
+                    options,
+                )
+                .await;
+            output.snapshot(&client.status(), format)?;
+            endpoint.close().await;
+            result?;
+        }
         Command::Resume { args: resume, .. } => {
             let (client, endpoint) = open_existing(&resume, wallet_secret, clients).await?;
             let result = client.resume_with_options(resume_options).await;
@@ -1408,6 +1521,12 @@ async fn run_inner(
                 CliFaFeeAccountProvider::unavailable(),
             )
             .await?;
+            // Each run opens the formed federation unsynced, and the check
+            // needs it reconciled. This command has no payments to drive an
+            // unfinished formation with, so it leaves one alone.
+            if matches!(client.status(), FaStatus::Formed(_)) {
+                client.resume().await?;
+            }
             if watch {
                 let mut checks = client.observe_replacement_candidates();
                 let run = client.run_replacement_checks();
@@ -1533,6 +1652,42 @@ async fn run_inner(
                     endpoint.close().await;
                     output.guardian_transfer(Some(&result?), format)?;
                 }
+                TransferCommand::ReplaceFromCode(start) => {
+                    let completion_callback = start
+                        .completion_callback_url_file
+                        .as_ref()
+                        .zip(start.completion_callback_idempotency_key.as_ref())
+                        .map(|(callback_url_file, idempotency_key)| {
+                            DkgCompletionCallback::new(DkgCompletionCallbackInput {
+                                callback_url: read_completion_callback_url(callback_url_file)?,
+                                idempotency_key: idempotency_key.clone(),
+                            })
+                            .map_err(anyhow::Error::from)
+                        })
+                        .transpose()?;
+                    let (client, endpoint) =
+                        open_existing(&ResumeArgs::none(), None, clients).await?;
+                    let result = async {
+                        client.resume().await?;
+                        let check = client.check_replacement_candidates().await?;
+                        let receipt = check
+                            .receipt(start.seat_index)
+                            .context("the guardian is not eligible for replacement")?
+                            .clone();
+                        anyhow::Ok(
+                            client
+                                .request_guardian_replacement_from_seat_grant(
+                                    &receipt,
+                                    &start.guardian_code,
+                                    completion_callback,
+                                )
+                                .await?,
+                        )
+                    }
+                    .await;
+                    endpoint.close().await;
+                    output.guardian_transfer(Some(&result?), format)?;
+                }
                 TransferCommand::Run(run) => {
                     let (client, endpoint) = open_existing(&run, wallet_secret, clients).await?;
                     let transfer = drive_guardian_transfer(&client, run_timeout).await;
@@ -1581,6 +1736,31 @@ async fn run_inner(
             let result = client.decommission_seats().await;
             endpoint.close().await;
             output.decommission(&result.context("decommission seats")?, format)?;
+        }
+        Command::Stats => {
+            let endpoint = bind_iroh_endpoint().await?;
+            let identity = CliIdentity::load_or_create(&args.state_dir, false)?;
+            let client = open_client(
+                clients,
+                &args.state_dir,
+                identity,
+                CliPayments::unavailable(),
+                &setup_payment,
+                None,
+                CliMgConnector::new(endpoint.clone()),
+                peer_badge_verifier
+                    .clone()
+                    .expect("stats constructs a PeerBadge verifier"),
+                profile.clone(),
+            )
+            .await?;
+            let result =
+                reconcile_then_run_post_formation(client.resume(), client.federation_stats()).await;
+            endpoint.close().await;
+            output.federation_stats(
+                &result.context("reconcile and read federation stats")?,
+                format,
+            )?;
         }
         Command::PaymentWallet(payment_wallet) => {
             let PaymentWalletPreflight {
@@ -2267,6 +2447,7 @@ impl WalletRootSecret {
                 ..
             }) => args.wallet_secret_file.as_ref(),
             Command::Init
+            | Command::CreateFromCodes(_)
             | Command::Status
             | Command::Discover(_)
             | Command::Preview(_)
@@ -2274,10 +2455,14 @@ impl WalletRootSecret {
             | Command::Maintenance(_)
             | Command::Liquidity(_)
             | Command::Transfer(TransferArgs {
-                command: TransferCommand::Preview | TransferCommand::Status,
+                command:
+                    TransferCommand::Preview
+                    | TransferCommand::ReplaceFromCode(_)
+                    | TransferCommand::Status,
                 ..
             })
-            | Command::Decommission => {
+            | Command::Decommission
+            | Command::Stats => {
                 return Ok(None);
             }
         };
@@ -3218,6 +3403,7 @@ mod tests {
                 plan: Plan::InfiniteBestEffort { price_msats },
                 payment_federation_id: Some(payment_federation),
                 refund_issuance: Some(refund_issuance),
+                seat_grant: None,
             },
             price_msats,
             payment: Some(payment),
@@ -4171,6 +4357,9 @@ guardian_fee_pmm = 100
             setup.publisher,
             Some(NostrPublicKey::parse(publisher).expect("test publisher parses"))
         );
+        let feature_key = nostr_sdk::Keys::generate().public_key();
+        assert!(setup.check_feature_pin(Some(&feature_key)).is_err());
+        assert!(setup.check_feature_pin(None).is_ok());
         assert!(setup.event.is_none());
     }
 
@@ -4666,6 +4855,42 @@ mod replacement_command_tests {
         assert_eq!((start.seat_index, start.max_msats), (2, 0));
         assert!(
             AppArgs::try_parse_from(["fa-cli", "transfer", "replace", "--max-msats", "0"]).is_err()
+        );
+    }
+
+    #[test]
+    fn transfer_replace_from_code_takes_a_code_and_no_wallet() {
+        let args = AppArgs::try_parse_from([
+            "fa-cli",
+            "transfer",
+            "replace-from-code",
+            "--seat-index",
+            "1",
+            "--guardian-code",
+            "manifold:seat-grant?v=1",
+        ])
+        .unwrap();
+        assert!(WalletRootSecret::read_for(&args).unwrap().is_none());
+        let Command::Transfer(TransferArgs {
+            command: TransferCommand::ReplaceFromCode(start),
+            ..
+        }) = args.command
+        else {
+            panic!("transfer replace-from-code parses as a replacement from a code");
+        };
+        assert_eq!(
+            (start.seat_index, start.guardian_code.as_str()),
+            (1, "manifold:seat-grant?v=1")
+        );
+        assert!(
+            AppArgs::try_parse_from([
+                "fa-cli",
+                "transfer",
+                "replace-from-code",
+                "--seat-index",
+                "1"
+            ])
+            .is_err()
         );
     }
 

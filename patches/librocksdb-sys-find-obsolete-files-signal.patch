@@ -1,0 +1,16 @@
+--- a/rocksdb/db/db_impl/db_impl_files.cc
++++ b/rocksdb/db/db_impl/db_impl_files.cc
+@@ -267,6 +267,13 @@
+     if (!job_context->HaveSomethingToDelete()) {
+       mutex_.AssertHeld();
+       --pending_purge_obsolete_files_;
++      // Manifold: backport of facebook/rocksdb#14069 (fixed in 10.9.1).
++      // Without this signal, `GetSortedWalFiles()` (and so a checkpoint)
++      // can wait forever on a purge that found nothing to delete, such as
++      // one run by a reader releasing the last reference to an old version.
++      if (pending_purge_obsolete_files_ == 0) {
++        bg_cv_.SignalAll();
++      }
+     }
+   });
+ 

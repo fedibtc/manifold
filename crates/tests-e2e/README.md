@@ -96,10 +96,15 @@ and proves one `resume` reaches the same formation rather than starting over.
 DKG begins only after every seat completes that loop. The gate reconciles the
 final payer balance as setup prices plus Fedimint fees plus returned spendable
 change, and waits for an accepted payment to settle into an MG wallet. The
-harness also runs an esplora indexer
-over the defe bitcoind (hence the esplora binary): the Fedi fedimint
-(`v0.11.2-fedi4`) wallet *client* can only watch the chain through esplora, so
-the FA wallet's peg-in would never confirm without one.
+v1 variant
+(`manifold_guardian_0_1_paid_formation_through_a_v1_payment_federation_under_defe`)
+forms the payment federation on Fedimint's v1 mint, Lightning, and wallet
+modules, through the harness-only `MG_E2E_LEGACY_MODULES` marker, and runs an
+esplora indexer over the defe bitcoind (hence the esplora binary): the v1
+wallet *client* watches the chain only through esplora, so the FA wallet's
+peg-in would never confirm without one. The defe gateway is LDK-backed and
+Fedimint's gateway announces itself to Lightning v1 modules only when
+LND-backed, so the v1 variant pays its former-member sweeps out as ecash.
 
 The Linux-only
 `fa_client_resumes_real_dkg_after_sigkill_under_defe` gate converts the
@@ -215,3 +220,24 @@ Nix runtime dependencies; it does not deploy or publish anything. The old
 formation uses the 0.11 guardian range. This expensive qualification is separate
 from routine SelfCI. A failed run is not upgrade approval; retain its test data
 and logs to diagnose the unsupported transition.
+
+## Code-based federations
+
+`manifold_guardian_0_1_forms_four_guardians_from_codes_under_defe` checks
+that a federation formed from guardian codes commits the Manifold modules and
+`fedi-social`. The ignored
+`previous_release_mgs_cannot_take_a_code_based_seat_under_defe` test takes
+the previous release's executable in `MG_UPGRADE_FROM_BIN`: that release
+issues no code, and refuses to start on the database of an MG that issued
+one. It stays outside routine SelfCI; run it through
+`scripts/test-e2e-local.sh` with `--run-ignored only`.
+
+`fa_replaces_a_guardian_of_a_code_based_federation_from_a_code_under_defe`
+(in `tests/manifold_guardian_0_1_formation/code_based_replacement.rs`) forms
+a four-guardian federation from codes, stops the MG of seat 0, and sets up a
+fifth MG without a Holder authorization. Once a replacement check flags the
+stopped guardian, `fa-cli transfer replace-from-code` buys a seat with the
+fifth MG's code, free. When the source comes back it hands the guardian to
+the badgeless destination without a badge check, `fa-cli transfer run`
+finishes the move, the federation stays code-based, and consensus names the
+new MG for the moved guardian.

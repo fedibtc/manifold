@@ -44,6 +44,28 @@ describe('SeatRecoveryNotices', () => {
     expect(screen.queryByText(/currently recovering/i)).toBeNull();
   });
 
+  it('should explain an incoming transfer, not call it recovering', () => {
+    render_({ state: 'active', health: 'unavailable', phase: 'AwaitingTransfer' });
+
+    expect(screen.getByText(/taking over a guardian from another host/i)).toBeTruthy();
+    expect(screen.queryByText(/currently recovering/i)).toBeNull();
+  });
+
+  it('should explain a transferred seat as moved and still holding its data', () => {
+    render_({ state: 'active', health: 'unavailable', phase: 'Transferred' });
+
+    expect(screen.getByText(/still holds its guardian data/i)).toBeTruthy();
+    expect(screen.queryByText(/currently recovering/i)).toBeNull();
+  });
+
+  it('should explain a removed seat as moved with its data deleted', () => {
+    render_({ state: 'active', health: 'unavailable', phase: 'Removed' });
+
+    expect(screen.getByText(/deleted the seat's guardian data and backup/i)).toBeTruthy();
+    expect(screen.queryByText(/still holds/i)).toBeNull();
+    expect(screen.queryByText(/currently recovering/i)).toBeNull();
+  });
+
   it('should render nothing for a healthy running seat', () => {
     render_({ state: 'active', health: 'healthy', phase: 'running', invite_code: 'fed1abc' });
 

@@ -9,7 +9,11 @@
 //! [`Fleet::open`].
 
 mod payout;
+mod seat_grant;
+mod social_recovery;
 mod transfer;
+
+pub use seat_grant::{IssuedSeatGrant, IssuedSeatGrantStatus};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,7 +23,7 @@ use std::sync::{
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, anyhow};
+use anyhow::anyhow;
 use fedi_decentralized_domain::Pubkey;
 use fedi_decentralized_service_manifold_guardian::{
     CreateSeatResponse, FaId, FederationId, GuardianTelemetrySeat, Plan, QuoteId, QuoteTerms,
@@ -38,12 +42,13 @@ use crate::wallet::{ClaimOutcome, EcashClaimWorker, EcashWallet, Msats, Verified
 use crate::backup::BackupSink;
 use crate::backup_worker::BackupWorker;
 use crate::db::{
-    Db, NewPayment, NewSeat, Offer, QuoteSettings, SeatAdmissionResult, SeatRecord,
+    Db, NewPayment, NewSeat, NewSeatGrant, Offer, QuoteSettings, SeatAdmissionResult, SeatRecord,
     SeatsConfigUpdate,
 };
 use crate::facts::{PortBase, SeatPorts};
 use crate::host_pressure::{PressureSample, PressureState};
 use crate::identity::RootMnemonic;
+use crate::ordering_latency::OrderingLatencyState;
 use crate::payout_wire::WalletDrainStatusWire;
 use crate::push_callback::{CompletionCallbackInvoker, CompletionHookWorker, PushGatewayOrigin};
 use crate::seat::{
@@ -92,6 +97,12 @@ pub struct FleetConfig {
     /// Fresh destination trust admission, independent of the FA's grant.
     pub replacement_guardian_verifier:
         Arc<dyn crate::replacement_guardian::ReplacementGuardianVerifier>,
+    /// The admitted feature policy the seats' fedimintd switches follow
+    /// ([`crate::fedimintd_features`]). The fleet reads it before its first
+    /// seat starts, so each child starts with the current switches before it
+    /// builds its first iroh endpoint.
+    pub fedimintd_features_policy:
+        tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
 }
 
 /// Payment has already been authenticated and verified offline. Fleet owns
@@ -104,6 +115,28 @@ pub struct VerifiedCreateSeat {
     /// correlation along with the payment itself, so the fleet never
     /// re-derives paid-ness from the price.
     pub payment: VerifiedPayment,
+    /// The grant the quote redeems, its signature verified by the boundary
+    /// from the quote's own terms. Admission decides whether its nonce is
+    /// still unused.
+    pub seat_grant: Option<fedi_decentralized_service_manifold_guardian::SeatGrant>,
+}
+
+/// Why [`Fleet::create_seat`] answered with an error rather than a signed
+/// acceptance or refusal.
+#[derive(Debug, thiserror::Error)]
+pub enum CreateSeatError {
+    /// The quote redeems a grant whose nonce another seat already used, or
+    /// that the operator revoked.
+    #[error("seat grant already used or revoked")]
+    SeatGrantUnusable,
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+impl From<crate::db::DbError> for CreateSeatError {
+    fn from(error: crate::db::DbError) -> Self {
+        Self::Internal(error.into())
+    }
 }
 
 /// The already-verified payment accompanying a creation: free, or an
@@ -239,6 +272,7 @@ impl FleetNostrHost {
                 .as_ref()
                 .map(|cpu| cpu.single_core_iterations_per_sec),
             disk_max_seats = snapshot.limits.disk_max_seats,
+            unlock_max_seats = snapshot.limits.unlock_max_seats,
             monthly_data_budget = %snapshot.limits.monthly_data_budget,
             available_seats = snapshot.available_seats,
             accepting_seats = snapshot.accepting_seats,
@@ -272,7 +306,7 @@ impl FleetNostrHost {
 /// membership — bumping the offer epoch when a member was removed — in one
 /// database transaction ([`Db::replace_setup_payment_policy`]).
 pub struct FleetSetupPaymentPolicyStore {
-    fleet: Arc<Fleet>,
+    db: Db,
 }
 
 /// Durable cache owned by the fleet and populated only by explicit
@@ -284,12 +318,6 @@ pub struct FleetHolderAuthorizationStore {
 impl FleetHolderAuthorizationStore {
     pub fn new(db: Db) -> Self {
         Self { db }
-    }
-
-    pub fn for_fleet(fleet: &Fleet) -> Self {
-        Self {
-            db: fleet.db.clone(),
-        }
     }
 
     pub async fn load(&self, max_issued_at: u64) -> anyhow::Result<Option<String>> {
@@ -313,13 +341,13 @@ impl FleetHolderAuthorizationStore {
 }
 
 impl FleetSetupPaymentPolicyStore {
-    pub fn new(fleet: Arc<Fleet>) -> Self {
-        Self { fleet }
+    pub fn new(db: Db) -> Self {
+        Self { db }
     }
 
     /// Load the durably retained complete event JSON, if any.
     pub async fn load(&self) -> anyhow::Result<Option<String>> {
-        Ok(self.fleet.db.setup_payment_event_json().await?)
+        Ok(self.db.setup_payment_event_json().await?)
     }
 
     /// Atomically retain a newly admitted event (already authenticated and
@@ -340,8 +368,7 @@ impl FleetSetupPaymentPolicyStore {
             .iter()
             .map(|(federation_id, _)| FederationId(federation_id.0.clone()))
             .collect();
-        self.fleet
-            .db
+        self.db
             .replace_setup_payment_policy(event_json, &member_ids)
             .await?;
         Ok(())
@@ -376,12 +403,17 @@ pub struct Fleet {
     /// The daemon's latest readiness report, for the operator. Admission
     /// reads the durable verdict instead.
     seat_readiness: Mutex<Option<ReadinessReport>>,
-    /// Edge trigger for the readiness loop to run now rather than at its next
-    /// slot, after the operator reset the uptime history.
-    readiness_rerun: Notify,
     /// The operator's linked phone: offer and evaluator memory
     /// ([`crate::guardian_link`]).
     pub(crate) guardian_link: crate::guardian_link::GuardianLinkState,
+    /// The runtime switches seats set on their fedimintd
+    /// ([`crate::fedimintd_features`]); every seat loop watches them.
+    pub(crate) fedimintd_features: tokio::sync::watch::Sender<crate::fedimintd_features::Features>,
+    /// The admitted feature policy, bound once by the daemon when its Nostr
+    /// boundary exists. Unbound reads as no policy admitted yet.
+    feature_policy: std::sync::OnceLock<
+        tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
+    >,
     /// This daemon's Iroh endpoint id, bound once the router exists; the link
     /// offer names it so the phone can dial back.
     iroh_endpoint_id: std::sync::OnceLock<String>,
@@ -525,9 +557,10 @@ impl Fleet {
         let fedimint_connectors =
             fedimint_connectors::ConnectorRegistry::build_from_server_defaults()
                 .bind()
-                .await
-                .context("bind native Fedimint API connectors")?;
+                .await;
         let transfer_wake = crate::transfer_worker::TransferWake::default();
+        let fedimintd_features =
+            crate::fedimintd_features::follow_policy(config.fedimintd_features_policy.clone());
         let mut map = HashMap::new();
         for seat in db.list_seats().await? {
             let SeatRecord {
@@ -560,6 +593,7 @@ impl Fleet {
                     completion_hooks: completion_hooks.wake_handle(),
                     transfer_wake: transfer_wake.clone(),
                     process_spawner: config.process_spawner.clone(),
+                    fedimintd_features: fedimintd_features.subscribe(),
                 },
             );
             map.insert(seat.facts().seat_id.clone(), seat);
@@ -592,11 +626,33 @@ impl Fleet {
             advertisement_changed,
             replacement_admissions: Semaphore::new(4),
             seat_readiness: Mutex::new(None),
-            readiness_rerun: Notify::new(),
             guardian_link: Default::default(),
+            fedimintd_features,
+            feature_policy: std::sync::OnceLock::new(),
             iroh_endpoint_id: std::sync::OnceLock::new(),
         };
         Ok(fleet)
+    }
+
+    /// Supply the admitted feature policy whose switches the fleet's
+    /// operator features read: the guardian link and ecash payouts. Set once;
+    /// a second call is ignored.
+    pub fn bind_feature_policy(
+        &self,
+        policy: tokio::sync::watch::Receiver<
+            Option<fedi_decentralized_domain::AdmittedFeaturePolicy>,
+        >,
+    ) {
+        let _ = self.feature_policy.set(policy);
+    }
+
+    /// The feature policy this MG holds now, or `None` before one is admitted.
+    pub(crate) fn feature_policy(
+        &self,
+    ) -> Option<fedi_decentralized_domain::AdmittedFeaturePolicy> {
+        self.feature_policy
+            .get()
+            .and_then(|policy| policy.borrow().clone())
     }
 
     pub fn identity(&self) -> &RootMnemonic {
@@ -638,9 +694,12 @@ impl Fleet {
         self.telemetry_registration_changed.notified().await;
     }
 
-    /// Snapshot all known seats and their invite when formation has produced
-    /// one. Seat identity is resource discovery, not an authorization scope.
-    pub fn telemetry_seats(&self) -> Vec<GuardianTelemetrySeat> {
+    /// Snapshot all known seats, decommissioned ones included, each with the
+    /// lifecycle state its status report derives. Seat identity is resource
+    /// discovery, not an authorization scope. A seat whose data directory
+    /// cannot be inspected makes the listing unavailable rather than misstate
+    /// that seat.
+    pub fn telemetry_seats(&self) -> Result<Vec<GuardianTelemetrySeat>, TelemetryAccessError> {
         let seats = self
             .seats
             .read()
@@ -650,13 +709,16 @@ impl Fleet {
             .collect::<Vec<_>>();
         let mut advertised = Vec::with_capacity(seats.len());
         for seat in seats {
+            let report = seat
+                .current_report()
+                .map_err(|_| TelemetryAccessError::Unavailable)?;
             advertised.push(GuardianTelemetrySeat {
                 seat_id: seat.facts().seat_id.clone(),
-                invite_code: seat.cached_invite_code(),
+                state: report.telemetry_state(),
             });
         }
         advertised.sort_by(|left, right| left.seat_id.cmp(&right.seat_id));
-        advertised
+        Ok(advertised)
     }
 
     /// Validate the common MG telemetry bearer without inspecting a seat or
@@ -684,20 +746,28 @@ impl Fleet {
         let seat = self
             .seat_by_id(seat_id)
             .ok_or(TelemetryAccessError::Unavailable)?;
-        let report = seat
-            .report()
+        running_metrics_port(&seat)
             .await
-            .map_err(|_| TelemetryAccessError::Unavailable)?;
-        if !matches!(
-            report,
-            SeatReport::Active {
-                phase: crate::seat::SeatPhase::Running { .. },
-                ..
+            .ok_or(TelemetryAccessError::Unavailable)
+    }
+
+    /// The loopback metrics port of every seat whose child is running, for
+    /// the readiness ordering latency check.
+    pub async fn running_seat_metrics_ports(&self) -> Vec<(SeatId, u16)> {
+        let seats = self
+            .seats
+            .read()
+            .expect("seat registry lock is never poisoned")
+            .iter()
+            .map(|(seat_id, seat)| (seat_id.clone(), seat.clone()))
+            .collect::<Vec<_>>();
+        let mut running = Vec::with_capacity(seats.len());
+        for (seat_id, seat) in seats {
+            if let Some(port) = running_metrics_port(&seat).await {
+                running.push((seat_id, port));
             }
-        ) {
-            return Err(TelemetryAccessError::Unavailable);
         }
-        Ok(seat.metrics_port())
+        running
     }
 
     pub fn safe_event_journals(&self) -> Vec<SafeEventJournal> {
@@ -936,24 +1006,6 @@ impl Fleet {
             .map_or(UptimeScores::START, |uptime| uptime.scores))
     }
 
-    /// Forget the uptime history, so it restarts at [`UptimeScores::START`]
-    /// at the next up slot as on a new MG, and wake the readiness loop so the
-    /// verdict follows now.
-    pub async fn reset_uptime(&self) -> anyhow::Result<()> {
-        self.db.reset_uptime().await?;
-        tracing::warn!(
-            safe_to_share = true,
-            "the operator reset the uptime history"
-        );
-        self.readiness_rerun.notify_one();
-        Ok(())
-    }
-
-    /// Wait until the readiness checks should run before their next slot.
-    pub async fn readiness_rerun_requested(&self) {
-        self.readiness_rerun.notified().await;
-    }
-
     /// Account for this run's pressure reading, `None` when the counters
     /// could not be read, and return the pressure history after it.
     pub async fn record_host_pressure(
@@ -961,6 +1013,17 @@ impl Fleet {
         reading: Option<PressureSample>,
     ) -> anyhow::Result<Option<PressureState>> {
         Ok(self.db.record_host_pressure(reading).await?)
+    }
+
+    /// Account for a run that read its running seats' ordering latency at
+    /// `at`, with the median of their interval means, `None` when no seat's
+    /// interval said anything, and return the history after it.
+    pub async fn record_ordering_latency(
+        &self,
+        at: SystemTime,
+        median_secs: Option<f64>,
+    ) -> anyhow::Result<OrderingLatencyState> {
+        Ok(self.db.record_ordering_latency(at, median_secs).await?)
     }
 
     /// The durable verdict that gates admission.
@@ -1016,7 +1079,7 @@ impl Fleet {
             RefusalReason,
             Option<&RefundTransaction>,
         ) -> anyhow::Result<SignedResponse<CreateSeatResponse>>,
-    ) -> anyhow::Result<SignedResponse<CreateSeatResponse>> {
+    ) -> Result<SignedResponse<CreateSeatResponse>, CreateSeatError> {
         let seat_id = SeatId::from(input.quote_id);
         // Signing can fail and must do so before the durable acceptance. SQLite
         // then decides replay, epoch validity, capacity, allocation, payment
@@ -1035,6 +1098,13 @@ impl Fleet {
                     plan,
                     federation_size,
                     payment,
+                    seat_grant: input.seat_grant.map(|grant| NewSeatGrant {
+                        installation: grant.installation,
+                        redemption: crate::facts::SeatGrantRedemption {
+                            grant_nonce: grant.grant_nonce,
+                            label: grant.label,
+                        },
+                    }),
                 },
                 input.quote_terms.offer_epoch,
                 self.config.first_port_base,
@@ -1044,7 +1114,10 @@ impl Fleet {
         let (durable, inserted) = match result {
             SeatAdmissionResult::OfferChanged => {
                 let refund = input.payment.into_refund().map(|(_, refund)| refund);
-                return sign_refusal(RefusalReason::OfferChanged, refund.as_ref());
+                return Ok(sign_refusal(RefusalReason::OfferChanged, refund.as_ref())?);
+            }
+            SeatAdmissionResult::SeatGrantUnusable => {
+                return Err(CreateSeatError::SeatGrantUnusable);
             }
             SeatAdmissionResult::Inserted(facts) => (
                 SeatDurableState {
@@ -1149,6 +1222,7 @@ impl Fleet {
                 completion_hooks: self.completion_hooks.wake_handle(),
                 transfer_wake: self.transfers.wake_handle(),
                 process_spawner: self.config.process_spawner.clone(),
+                fedimintd_features: self.fedimintd_features.subscribe(),
             },
         );
         seats.insert(seat.facts().seat_id.clone(), seat.clone());
@@ -1484,6 +1558,19 @@ impl Fleet {
 /// service Nostr identity [`crate::service`] signs `GetPeerAttestation`
 /// responses under. A seat-binding directory this fleet's guardians vote for
 /// must bind each of their seats to exactly this key.
+/// `seat`'s loopback metrics port while its child is running.
+async fn running_metrics_port(seat: &Seat) -> Option<u16> {
+    let report = seat.report().await.ok()?;
+    matches!(
+        report,
+        SeatReport::Active {
+            phase: crate::seat::SeatPhase::Running { .. },
+            ..
+        }
+    )
+    .then(|| seat.metrics_port())
+}
+
 fn attestation_pubkey(identity: &RootMnemonic) -> Pubkey {
     Pubkey(
         identity

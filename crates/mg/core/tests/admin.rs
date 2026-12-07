@@ -57,6 +57,38 @@ fn malformed_seat_id_is_an_unparsable_request() {
     );
 }
 
+/// A sweep request from before ecash payouts carries no `method`, and stays a
+/// Lightning sweep; an unknown method is refused rather than guessed.
+#[test]
+fn a_sweep_without_a_method_is_lightning() {
+    let method = |request: serde_json::Value| match serde_json::from_value(request) {
+        Ok(AdminRequest::SweepGuardianFees { method, .. }) => Ok(method),
+        Ok(_) => panic!("expected a guardian-fee sweep"),
+        Err(error) => Err(error),
+    };
+    let seat_id = "07".repeat(32);
+    assert_eq!(
+        method(serde_json::json!({
+            "SweepGuardianFees": { "seat_id": seat_id, "request_id": "r" }
+        }))
+        .unwrap(),
+        crate::wallet::PayoutRail::Lightning
+    );
+    assert_eq!(
+        method(serde_json::json!({
+            "SweepGuardianFees": { "seat_id": seat_id, "request_id": "r", "method": "ecash" }
+        }))
+        .unwrap(),
+        crate::wallet::PayoutRail::Ecash
+    );
+    assert!(
+        method(serde_json::json!({
+            "SweepGuardianFees": { "seat_id": seat_id, "request_id": "r", "method": "cash" }
+        }))
+        .is_err()
+    );
+}
+
 #[test]
 fn guardian_fee_collection_json_preserves_complete_shape_and_structures_incomplete_progress() {
     assert_eq!(
@@ -187,6 +219,7 @@ fn callback_admin_projection_is_closed_and_sanitized() {
             decommissioned: false,
             completion_callback: status,
             backup: None,
+            seat_grant: None,
         });
         assert_eq!(value["completion_callback"], expected);
         let encoded = value.to_string();
@@ -215,6 +248,7 @@ async fn admin_socket_round_trips_operator_verbs() {
         Fleet::open(
             db,
             FleetConfig {
+                fedimintd_features_policy: tokio::sync::watch::channel(None).1,
                 transfer_source: Arc::new(crate::transfer_source::UnavailableTransferSource),
                 replacement_guardian_verifier: Arc::new(
                     crate::replacement_guardian::UnverifiedReplacementGuardian,
@@ -337,6 +371,81 @@ async fn admin_socket_round_trips_operator_verbs() {
     .unwrap_err();
     assert!(unknown.message.contains("unknown seat"), "{unknown:?}");
 
+    // Guardian codes: issue, list, revoke. A label over 32 characters is
+    // refused before anything is issued.
+    let too_long = ask(AdminRequest::CreateSeatGrant {
+        label: Some("x".repeat(33)),
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(too_long.kind, AdminErrorKind::Other, "{too_long:?}");
+    let issued = ask(AdminRequest::CreateSeatGrant {
+        label: Some("Book club".into()),
+    })
+    .await
+    .unwrap();
+    assert_eq!(issued["label"], "Book club");
+    assert_eq!(issued["status"]["state"], "unused");
+    let uri = issued["status"]["uri"].as_str().unwrap().to_owned();
+    let code = fedi_decentralized_service_manifold_guardian::SeatGrantCode::parse(
+        &uri,
+        fedi_decentralized_manifold_environment::ManifoldEnvironment::Development,
+    )
+    .unwrap();
+    assert_eq!(
+        code.locator().service_pubkey,
+        fleet.identity().derive_service_pubkey()
+    );
+    assert_eq!(
+        issued["grant_nonce"],
+        serde_json::to_value(code.grant().grant_nonce).unwrap()
+    );
+    let unlabeled = ask(AdminRequest::CreateSeatGrant { label: None })
+        .await
+        .unwrap();
+    assert_eq!(unlabeled["label"], serde_json::Value::Null);
+    let listed = ask(AdminRequest::ListSeatGrants).await.unwrap();
+    assert_eq!(
+        listed["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|grant| grant["grant_nonce"].clone())
+            .collect::<Vec<_>>(),
+        vec![
+            issued["grant_nonce"].clone(),
+            unlabeled["grant_nonce"].clone()
+        ],
+        "oldest first, even within one second"
+    );
+    assert_eq!(
+        listed["grants"][0], issued,
+        "the listed code is the one issued"
+    );
+    let grant_nonce = code.grant().grant_nonce;
+    let revoked = ask(AdminRequest::RevokeSeatGrant { grant_nonce })
+        .await
+        .unwrap();
+    assert_eq!(revoked["status"], serde_json::json!({ "state": "revoked" }));
+    assert_eq!(
+        ask(AdminRequest::RevokeSeatGrant { grant_nonce })
+            .await
+            .unwrap(),
+        revoked
+    );
+    let unknown_grant = ask(AdminRequest::RevokeSeatGrant {
+        grant_nonce: fedi_decentralized_service_manifold_guardian::SeatGrantNonce::from_bytes(
+            [7; 32],
+        ),
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(
+        unknown_grant.kind,
+        AdminErrorKind::Other,
+        "{unknown_grant:?}"
+    );
+
     assert_eq!(
         ask(AdminRequest::PayoutDestination).await.unwrap()["destination"],
         serde_json::Value::Null
@@ -350,6 +459,7 @@ async fn admin_socket_round_trips_operator_verbs() {
     let sweep = ask(AdminRequest::SweepPaymentFees {
         federation_id: FederationId("nothere".to_owned()),
         request_id: "admin-test-payment".parse().unwrap(),
+        method: crate::wallet::PayoutRail::Lightning,
     })
     .await
     .unwrap_err();
@@ -415,16 +525,18 @@ async fn admin_socket_round_trips_operator_verbs() {
         ask(AdminRequest::ReenrollTelemetry).await.unwrap(),
         serde_json::json!({ "telemetry_reenrollment": "scheduled" })
     );
-    assert_eq!(
-        ask(AdminRequest::ResetUptime).await.unwrap(),
-        serde_json::json!({ "uptime_reset": "rechecking" })
-    );
 
     // Onboarding is behind this fleet, and happens once: the verbs that
     // choose an identity are refused by a daemon that already has one. The
     // refusal is asserted by its discriminant, not by its prose — that is the
     // whole point of carrying one.
     let already = ask(AdminRequest::OnboardAsNew { if_needed: false })
+        .await
+        .unwrap_err();
+    assert_eq!(already.kind, super::AdminErrorKind::AlreadyOnboarded);
+    // Skipping Holder authorization is an onboarding answer too; a fleet
+    // without a badge enrolls one by refreshing, not by reopening setup.
+    let already = ask(AdminRequest::SkipHolderAuthorization)
         .await
         .unwrap_err();
     assert_eq!(already.kind, super::AdminErrorKind::AlreadyOnboarded);
