@@ -655,6 +655,16 @@ impl Fleet {
             .and_then(|policy| policy.borrow().clone())
     }
 
+    /// The admitted feature policy as it changes, or `None` before the daemon
+    /// binds it.
+    pub(crate) fn feature_policy_changes(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
+    > {
+        self.feature_policy.get().cloned()
+    }
+
     pub fn identity(&self) -> &RootMnemonic {
         &self.identity
     }

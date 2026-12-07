@@ -6,18 +6,19 @@ The link is a contract between three code bases: the MG daemon
 (`mg-core::guardian_link`, wire types in
 `crates/service-manifold-guardian/src/guardian_link.rs`), the Fedi push gateway
 ([SPEC-hook-invocation](../../push-gateway/specs/SPEC-hook-invocation.md)),
-and the Fedi app (repository `fedibtc/fedi`), which creates the hook and
-parses the link URI. No local artifact can own what the app and the daemon
+the Fedi app (repository `fedibtc/fedi`), which creates the hook, parses the
+link URI, and shows web UIs on the host, and the platform packages, which set
+the forward targets. No local artifact can own what the app and the daemon
 must agree on.
 
 ## Contract
 
 An MG operator links one Fedi app installation to their MG so the daemon
 can push a notification when the fleet needs the operator's attention, and so
-the operator can approve members' social recoveries from the phone. The
-daemon never calls the phone: it invokes a push-gateway hook the app created,
-exactly as it invokes an FI's DKG completion hook, and answers the phone's
-calls.
+the operator can approve members' social recoveries and open web UIs on the
+host from the phone. The daemon never calls the phone: it invokes a
+push-gateway hook the app created, exactly as it invokes an FI's DKG
+completion hook, and answers the phone's calls.
 
 - **Link offer.** The dashboard (`CreateGuardianLinkOffer`) mints a 32-byte
   secret the daemon keeps in memory for ten minutes and shows as the URI
@@ -34,9 +35,11 @@ calls.
   own dashboard and a wrong name can only mislabel the link, which then
   carries only the fixed alert.
 - **Device key.** Iroh authenticates the phone's endpoint too: `link_device`
-  stores the endpoint id the call came over as the link's device key, and
-  every later call is admitted only over a connection from that endpoint, else
-  `NotLinked`. The app dials from an endpoint whose secret key it generates
+  stores the endpoint id the call came over as the link's device key. Every
+  later call is admitted only over a connection from that endpoint, else
+  `NotLinked`, and only that endpoint may open
+  [web UIs on the host](#web-uis-on-the-host). The app dials from an endpoint
+  whose secret key it generates
   at random for that link and keeps with it, so linking another MG discards
   the old key. The request itself names no key, so an app that predates device
   keys links unchanged but cannot use the later calls, and a link stored
@@ -132,6 +135,65 @@ calls.
   invocation of the revoked hook, which parks the link as `terminal`; until
   then it still lists the old endpoint, which no phone holds a key for.
 
+## Web UIs on the host
+
+The linked device may open web UIs on the host the MG runs on, from anywhere,
+over the same Iroh endpoint: the host's own dashboard (the umbrelOS or StartOS
+web UI), to update the MG app or anything else the host offers there, and the
+MG's own dashboard through the host's app proxy.
+
+- **Targets.** The daemon holds a map from target to address, given by the
+  platform package (`--forward-target NAME=ADDRESS`, repeated, or
+  `FLEET_MANAGER_FORWARD_TARGETS` with commas) as seen from the MG's
+  container. The caller names a target and never an address or a port.
+  Without any target there is nothing to forward. The targets, in the order
+  they are announced:
+
+  | Target | What it is | umbrelOS | StartOS |
+  | --- | --- | --- | --- |
+  | `host-ui` | The host's dashboard | `10.21.0.1:80`, the app network's gateway | `10.0.3.1:80`, the container bridge |
+  | `host-app-login` | The page where the host signs a browser in to one app | `10.21.0.1:2000` (umbrelOS 2.x) | none |
+  | `mg-dashboard` | The MG's dashboard through the host's app proxy, behind the host's login | `10.21.0.1:<port>`, the MG app's `port` in its `umbrel-app.yml`: `8483` for `manifold-fedimint-guardian` | none |
+
+  The MG dashboard is reached only through the host's app proxy, never on the
+  MG's own listener, so the host's login guards it. umbrelOS sends a browser
+  without a session for the app to `host-app-login`, which takes the umbrelOS
+  password and hands the session back to the app's port; the app follows
+  that round trip by the ports the MG announces. StartOS has no equivalent: it
+  publishes a package's UI without a login of its own, and the MG guards that
+  listener with its own generated password. A StartOS package therefore sets
+  only `host-ui`. Adding a target is a new name here and in
+  `ForwardTarget`.
+- **Wire.** ALPN `fedi/fman/guardian-link-forward/1`. Once a connection passes
+  the gate, the MG opens one unidirectional stream with its targets as JSON,
+  `{"targets":[{"name":"host-ui","port":80},...]}`, at most 4 KiB, and
+  finishes it. `port` is the target's port on the host, so the app can tell
+  which target a page's link to another port of the host means; a caller
+  skips names it does not know. Each bidirectional stream the caller opens
+  starts with a header: the target name's length as one byte (1 to 32), then
+  the name. After it the stream is one new TCP connection to that target, and
+  bytes pass through unchanged both ways until each side finishes. The MG
+  parses nothing past the header: the app speaks HTTP/1.1 on the stream, and a
+  WebSocket upgrade continues on it. The host's own logins are the only
+  authentication of what is said there; the MG adds and strips nothing.
+- **Gate.** The MG serves a connection only from the endpoint id recorded at
+  the current link, and only while the guardian link is
+  [on](#enabling-mobile-notifications). It closes any other connection with an
+  application code before serving a stream: `1` not linked (also when nothing
+  is linked, or the link predates recorded endpoints, so a stranger learns
+  nothing else), `2` the guardian link is off, `3` no target. A connection
+  already open is closed the same way when a relink, a revoke, a hook the
+  gateway rejects for good (which ends the device key), or the policy makes it
+  fail the gate.
+- **Bounds.** At most 32 streams are open at once across all connections,
+  which covers a browser's connections to a few origins plus its WebSockets;
+  a stream beyond that is reset with code `2`. A stream whose header is
+  malformed, names a target the MG does not serve, or does not arrive within
+  five seconds is reset with code `3`. A stream whose TCP connection fails, or
+  is not accepted within five seconds, is reset with code `1`. The MG does not
+  bound bytes per stream: it does not parse requests, the only caller is the
+  operator's own linked device, and the host's UIs are the operator's anyway.
+
 ## Enabling mobile notifications
 
 The feature policy
@@ -149,14 +211,16 @@ dashboard shows neither the Mobile notifications page nor its navigation item, s
 host does not learn the feature exists. `CreateGuardianLinkOffer` and
 `TestGuardianLinkNotification` fail, `link_device` answers `InvalidInvite`
 even for an offer made while it was on, the social-recovery calls answer
-`NotLinked`, and the notifier sends nothing and records nothing as told. A link stored while it was on is kept; when the flag
+`NotLinked`, the forward refuses the linked device, and the notifier sends
+nothing and records nothing as told. A link stored while it was on is kept; when the flag
 turns it on again, the next notifier pass tells the reasons current then.
 `RevokeGuardianLink` works either way. When on, `availability` is
 `no_push_gateway` in an environment without a push-gateway origin
 (development, unless a local gateway is named), else
 `ready`.
 
-The link is one row (`guardian_link`) in the daemon's database; the open offer
+The link is one row (`guardian_link`) in the daemon's database, with the
+linked device's endpoint id; the open offer
 is memory only and does not survive a restart. The admin verbs `GuardianLink`,
 `CreateGuardianLinkOffer`, `RevokeGuardianLink`, and
 `TestGuardianLinkNotification` are the dashboard's whole surface
