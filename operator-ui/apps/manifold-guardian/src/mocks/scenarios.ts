@@ -342,7 +342,7 @@ const lightningPayout = (
   request_id: string,
   scope: PayoutScope,
   balanceMsat: number,
-  state: 'succeeded' | 'failed_or_refunded',
+  state: 'succeeded' | 'failed_or_refunded' | 'unknown',
   agoMs: number
 ): LightningPayoutStatus => {
   const sent = walletStatus(balanceMsat).economically_sweepable_recipient_msat ?? 0;
@@ -1123,6 +1123,18 @@ const builders = {
       ]
     };
   },
+  'lightning-payout-stopped': () => ({
+    ...earningsWorld(),
+    payouts: [
+      lightningPayout(
+        'mock-lightning-payout-stopped',
+        paymentScope(FEDERATION_A),
+        150_000_000,
+        'unknown',
+        HOUR_MS
+      )
+    ]
+  }),
   'ecash-payouts-disabled': () => ({
     ...earningsWorld(),
     ecashPayouts: 'disabled',
@@ -1347,6 +1359,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   },
   'ecash-payout-open': {
     desc: 'The earnings world plus one ecash token waiting to be redeemed, and a History of closed payouts: one sent and one failed over Lightning, one ecash redeemed and one returned to its balance.',
+    affects: ['payouts']
+  },
+  'lightning-payout-stopped': {
+    desc: 'The earnings world plus one Lightning payout the client stopped without a readable result (unknown, no state machine left): it shows as needing attention, and its receipt asks the operator to check the destination before withdrawing again.',
     affects: ['payouts']
   },
   'ecash-payouts-disabled': {

@@ -84,9 +84,16 @@ export const PayoutsPage = () => {
   const inProgress = listed.filter((payout) => payoutStage(payout).open);
   const history = listed.filter((payout) => !payoutStage(payout).open);
 
-  const close = () => setDialog(null);
-  const withdraw = (source: PayoutSource) => setDialog({ kind: 'withdraw', source });
-  const open = (requestId: string) => setDialog({ kind: 'payout', requestId });
+  const handleClose = () => setDialog(null);
+  const handleWithdraw = (source: PayoutSource) => setDialog({ kind: 'withdraw', source });
+  const handleOpen = (requestId: string) => setDialog({ kind: 'payout', requestId });
+  const handleChangeAddress = () =>
+    setDialog({ kind: 'address', returnTo: dialog?.kind === 'withdraw' ? dialog : null });
+  const handleAddressDone = () => setDialog(dialog?.kind === 'address' ? dialog.returnTo : null);
+  const handleWithdrawPaymentFees = (federationId: string) =>
+    handleWithdraw({ kind: 'payment_federation', federationId });
+  const handleWithdrawGuardianFees = (seatId: string) =>
+    handleWithdraw({ kind: 'guardian_fee', seatId });
 
   return (
     <div className={styles.root}>
@@ -99,27 +106,18 @@ export const PayoutsPage = () => {
         </p>
       </div>
 
-      {inProgress.length > 0 && <InProgressCard payouts={inProgress} onOpen={open} />}
+      {inProgress.length > 0 && <InProgressCard payouts={inProgress} onOpen={handleOpen} />}
 
       <QuerySurface disposition={disposition} onRetry={retry}>
-        <PayoutAddressLine
-          destination={storedDestination}
-          onChange={() => setDialog({ kind: 'address', returnTo: null })}
-        />
+        <PayoutAddressLine destination={storedDestination} onChange={handleChangeAddress} />
 
-        <PaymentSweepTable
-          federations={federations}
-          onWithdraw={(federationId) => withdraw({ kind: 'payment_federation', federationId })}
-        />
+        <PaymentSweepTable federations={federations} onWithdraw={handleWithdrawPaymentFees} />
 
-        <GuardianFeeTable
-          rows={guardianFeeRows}
-          onWithdraw={(seatId) => withdraw({ kind: 'guardian_fee', seatId })}
-        />
+        <GuardianFeeTable rows={guardianFeeRows} onWithdraw={handleWithdrawGuardianFees} />
       </QuerySurface>
 
       <QuerySurface disposition={payoutsRead.disposition} onRetry={payoutsRead.retry}>
-        <PayoutHistoryTable payouts={history} onOpen={open} />
+        <PayoutHistoryTable payouts={history} onOpen={handleOpen} />
       </QuerySurface>
 
       {dialog?.kind === 'withdraw' && (
@@ -130,21 +128,25 @@ export const PayoutsPage = () => {
           // Unread or unreadable: offer ecash, which the daemon refuses itself
           // when it is off.
           ecashPayouts={payouts.data?.ecash_payouts ?? 'enabled'}
-          onClose={close}
-          onChangeAddress={() => setDialog({ kind: 'address', returnTo: dialog })}
-          onStarted={open}
+          onClose={handleClose}
+          onChangeAddress={handleChangeAddress}
+          onStarted={handleOpen}
         />
       )}
 
       {dialog?.kind === 'payout' && (
-        <PayoutView requestId={dialog.requestId} onClose={close} onWithdrawAgain={withdraw} />
+        <PayoutView
+          requestId={dialog.requestId}
+          onClose={handleClose}
+          onWithdrawAgain={handleWithdraw}
+        />
       )}
 
       {dialog?.kind === 'address' && (
         <PayoutAddressDialog
           destination={storedDestination}
-          onClose={() => setDialog(dialog.returnTo)}
-          onDone={() => setDialog(dialog.returnTo)}
+          onClose={handleAddressDone}
+          onDone={handleAddressDone}
         />
       )}
     </div>

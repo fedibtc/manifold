@@ -71,8 +71,17 @@ pub enum EcashPayoutState {
 }
 
 impl EcashPayoutState {
-    /// The wire state, carrying an issued payout's token only `with_token`.
-    pub(crate) fn to_wire(&self, with_token: bool) -> mg_core::payout_wire::EcashPayoutStateWire {
+    /// The wire state for an answer about this one payout, with its token.
+    pub(crate) fn to_wire_with_token(&self) -> mg_core::payout_wire::EcashPayoutStateWire {
+        self.wire(true)
+    }
+
+    /// The wire state for a list, which the dashboard polls: never the token.
+    pub(crate) fn to_listed_wire(&self) -> mg_core::payout_wire::EcashPayoutStateWire {
+        self.wire(false)
+    }
+
+    fn wire(&self, with_token: bool) -> mg_core::payout_wire::EcashPayoutStateWire {
         use mg_core::payout_wire::{EcashPayoutStateWire, EcashTokenWire};
         match self {
             Self::Issued { token } => EcashPayoutStateWire::Issued {

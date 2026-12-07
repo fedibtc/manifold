@@ -34,6 +34,7 @@ type View =
       capped: { maximum_msat: number; remaining_msat: number } | null;
     }
   | { kind: 'failed' }
+  | { kind: 'stopped'; destination: string }
   | { kind: 'not_started' }
   | { kind: 'code'; token: string }
   | { kind: 'confirm_cancel' }
@@ -85,8 +86,13 @@ const viewOf = (
         return { kind: 'sent', destination, capped: operation?.capped ?? null };
       case 'failed_or_refunded':
         return { kind: 'failed' };
-      default:
-        return { kind: 'paying', destination, unknown: state === 'unknown' };
+      case 'unknown':
+        if (payout.payout && !payout.payout.has_active_state_machines) {
+          return { kind: 'stopped', destination };
+        }
+        return { kind: 'paying', destination, unknown: true };
+      case 'pending':
+        return { kind: 'paying', destination, unknown: false };
     }
   }
   if (cancelling) return { kind: 'returning', committing: true };
@@ -110,7 +116,11 @@ const viewOf = (
   }
 };
 
-const OperationId = ({ id }: { id: string | null }) =>
+interface OperationIdProps {
+  id: string | null;
+}
+
+const OperationId = ({ id }: OperationIdProps) =>
   id && (
     <span className={styles.idRow}>
       <span>Operation</span>
@@ -193,6 +203,15 @@ const STEPS: {
       ctx,
       'The payment did not go through',
       'Nothing left this host. The sats return to this balance when the federation finishes the refund.',
+      'warning'
+    )
+  }),
+  stopped: ({ destination }, ctx) => ({
+    footer: closeButton(ctx),
+    body: receipt(
+      ctx,
+      "Can't tell whether this payment went through",
+      `The payment stopped without a result this host can read. Check whether ${destination} received ${ctx.amount} before you withdraw this balance again, and contact support with the operation ID.`,
       'warning'
     )
   }),
@@ -342,6 +361,8 @@ export const PayoutView = ({ requestId, onClose, onWithdrawAgain }: PayoutViewPr
   const [askingCancel, setAskingCancel] = useState(false);
   const payout = status.data;
 
+  const handleRetryRead = () => void status.refetch();
+
   if (!payout) {
     return (
       <PayoutDialog
@@ -350,7 +371,7 @@ export const PayoutView = ({ requestId, onClose, onWithdrawAgain }: PayoutViewPr
         footer={
           <>
             {status.isError && (
-              <Button variant="secondary" onClick={() => void status.refetch()}>
+              <Button variant="secondary" onClick={handleRetryRead}>
                 Try again
               </Button>
             )}
