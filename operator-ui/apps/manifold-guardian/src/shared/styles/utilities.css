@@ -83,4 +83,18 @@
   .uConfirmCard {
     @apply uModalCard uStack4 bg-surface;
   }
+  /* A card of rows, each a name with a caption, a value, and a link to act
+     on it, as on the Overview's seat availability and not-paid-out cards. */
+  .uActionRowList {
+    @apply flex flex-col divide-y divide-muted;
+  }
+  .uActionRow {
+    @apply grid items-baseline gap-x-6 gap-y-1 py-3 first:pt-0 last:pb-0 md:grid-cols-[minmax(0,1fr)_auto_auto];
+  }
+  .uActionRowName {
+    @apply text-base font-medium text-ink;
+  }
+  .uActionRowValue {
+    @apply text-sm font-medium text-ink;
+  }
 }
