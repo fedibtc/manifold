@@ -12,9 +12,11 @@ use std::collections::BTreeMap;
 use fedi_decentralized_domain::ProtocolV1;
 use fedi_decentralized_service_manifold_guardian::{
     ApproveSocialRecoveryRequest, DkgCompletionCallback, DkgCompletionCallbackInput,
-    GUARDIAN_LINK_ALPN, GetSocialRecoveryVideoRequest, GuardianLinkError, GuardianLinkInvite,
-    GuardianLinkService as _, GuardianLinkServiceClient, LinkDeviceRequest, SocialRecoveryId,
+    GUARDIAN_LINK_ALPN, GUARDIAN_LINK_MAX_RESPONSE_BYTES, GetSocialRecoveryVideoRequest,
+    GuardianLinkError, GuardianLinkInvite, GuardianLinkService as _, GuardianLinkServiceClient,
+    LinkDeviceRequest, SocialRecoveryId,
 };
+use fedi_iroh_rpc::RpcClient;
 use fedi_social_server::common::KIND as FEDI_SOCIAL_KIND;
 use fedi_social_server::common::common::{
     BackupId, BackupRequest, DoubleEncryptedData, EncryptedRecoveryShare, RecoveryId,
@@ -349,7 +351,10 @@ async fn dial_guardian_link(
         .connect(locator.endpoint_addr, GUARDIAN_LINK_ALPN)
         .await
         .context("dial the guardian link")?;
-    Ok(GuardianLinkServiceClient::new(connection))
+    // The app's limits: a small request, and a response that fits a video.
+    Ok(GuardianLinkServiceClient::from_rpc_client(
+        RpcClient::with_limits(connection, 64 * 1024, GUARDIAN_LINK_MAX_RESPONSE_BYTES),
+    ))
 }
 
 /// Link `phone` to MG `index` the way the operator does: open an offer on the
