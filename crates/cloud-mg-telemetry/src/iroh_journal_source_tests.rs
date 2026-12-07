@@ -62,6 +62,13 @@ impl GuardianTelemetryApi for TestService {
         })
     }
 
+    async fn list_safe_event_journals_v2(
+        &self,
+        request: ListSafeEventJournalsRequest,
+    ) -> TelemetryResult<ListSafeEventJournalsResponse> {
+        self.list_safe_event_journals(request).await
+    }
+
     async fn fetch_safe_event_journal(
         &self,
         request: FetchSafeEventJournalRequest,

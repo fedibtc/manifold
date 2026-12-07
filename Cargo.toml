@@ -32,6 +32,7 @@ members = [
   "crates/mg/fedimint",
   "crates/mg/meta-fields",
   "crates/mg/nostr",
+  "crates/mg/seats-host",
   "crates/mg/telemetry",
   "crates/nostr",
   "crates/nostr-clients",
@@ -289,6 +290,7 @@ fedimint-rocksdb = { path = ".nix-deps/fedimint/fedimint-rocksdb" }
 fedimint-server = { path = ".nix-deps/fedimint/fedimint-server" }
 fedimint-server-bitcoin-rpc = { path = ".nix-deps/fedimint/fedimint-server-bitcoin-rpc" }
 fedimint-server-core = { path = ".nix-deps/fedimint/fedimint-server-core" }
+fedimint-server-ui = { path = ".nix-deps/fedimint/fedimint-server-ui" }
 fedimint-tbs = { path = ".nix-deps/fedimint/crypto/tbs" }
 fedimint-tpe = { path = ".nix-deps/fedimint/crypto/tpe" }
 fedimint-util-error = { path = ".nix-deps/fedimint/fedimint-util-error" }

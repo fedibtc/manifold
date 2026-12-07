@@ -202,6 +202,22 @@ pub enum SafeEventJournal {
     Seat {
         seat_id: SeatId,
     },
+    /// The process that runs an MG's seats when they share one process. Its
+    /// own events land here; collectors released before it cannot decode it,
+    /// so only `list_safe_event_journals_v2` lists it.
+    SeatsHost,
+}
+
+impl SafeEventJournal {
+    /// Whether `list_safe_event_journals`, which deployed collectors call,
+    /// may list this journal.
+    #[must_use]
+    pub fn listed_in_v1(&self) -> bool {
+        match self {
+            Self::Mg | Self::Seat { .. } => true,
+            Self::SeatsHost => false,
+        }
+    }
 }
 
 impl core::fmt::Debug for SafeEventJournal {
@@ -559,6 +575,14 @@ pub trait GuardianTelemetryApi {
     ) -> TelemetryResult<GuardianMetricsResponse>;
 
     async fn list_safe_event_journals(
+        &self,
+        request: ListSafeEventJournalsRequest,
+    ) -> TelemetryResult<ListSafeEventJournalsResponse>;
+
+    /// Every journal, including the kinds `list_safe_event_journals` leaves
+    /// out for deployed collectors. An MG released before this method
+    /// answers it as an unknown method.
+    async fn list_safe_event_journals_v2(
         &self,
         request: ListSafeEventJournalsRequest,
     ) -> TelemetryResult<ListSafeEventJournalsResponse>;

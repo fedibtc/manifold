@@ -69,6 +69,7 @@ where
         our_peer_id: PeerId,
         module_api: fedimint_api_client::api::DynModuleApi,
         server_bitcoin_rpc_monitor: ServerBitcoinRpcMonitor,
+        metrics: fedimint_server::MetricsScope,
     ) -> anyhow::Result<DynServerModule> {
         IServerModuleInit::init(
             &self.0,
@@ -79,6 +80,7 @@ where
             our_peer_id,
             module_api,
             server_bitcoin_rpc_monitor,
+            metrics,
         )
         .await
     }
