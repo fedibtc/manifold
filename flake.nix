@@ -189,7 +189,8 @@
         # patch adjacent to the pinned input and make every Cargo consumer use
         # the same patched source. Mint recovery retries slice and hash
         # fetches forever without logging, so a stalled recovery is silent;
-        # its patch warns on each failed slice download and while a slice
+        # its patch warns, at most once a minute per slice and with only a
+        # fixed failure category, when slice downloads fail, and while a slice
         # hash stays pending. The other patches change only Fedimint's
         # test environment: an E2E DKG pause point, and a 5s instead of 60s
         # wait after a scheduled shutdown's last session.

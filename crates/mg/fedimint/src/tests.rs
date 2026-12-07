@@ -1431,14 +1431,15 @@ async fn recovery_stall_warnings_fire_only_while_no_module_advances() {
     .await;
 
     assert_eq!(result, ());
-    // Ticks at 5, 10, 15 and 20 minutes. The first follows progress, so it
-    // does not warn; the later ones count the stall from that tick.
+    // The last change is at 240 s; the repeat at 640 s does not reset it.
+    // Warnings come 5, 10 and 15 minutes after that change, each with the
+    // time since it, until the wait ends at 21 minutes.
     assert_eq!(
         stalls,
         vec![
-            (600, 300, Some(7)),
-            (900, 600, Some(7)),
-            (1200, 900, Some(7))
+            (540, 300, Some(7)),
+            (840, 600, Some(7)),
+            (1140, 900, Some(7))
         ]
     );
 }

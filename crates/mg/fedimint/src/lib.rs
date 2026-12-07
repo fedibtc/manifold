@@ -223,7 +223,8 @@ impl ClientScope {
 const RECOVERY_STALL_WARN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// Await `wait` while watching module recovery `progress`, calling
-/// `on_stall` once per `interval` in which no module advanced.
+/// `on_stall` each time `interval` passes after the last update that moved a
+/// module, with how long no module has moved.
 ///
 /// Fedimint's recovery retries its requests forever without logging, so a
 /// scan that stops is otherwise silent; this makes it visible without
@@ -237,11 +238,11 @@ async fn wait_warning_on_stall<T>(
     futures::pin_mut!(wait);
     futures::pin_mut!(progress);
     let mut latest = BTreeMap::new();
-    let mut advanced = false;
-    let mut stalled_for = std::time::Duration::ZERO;
-    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    let mut last_change = tokio::time::Instant::now();
+    let mut warnings: u32 = 0;
     let mut progress_open = true;
     loop {
+        let next_warning = last_change + interval * (warnings + 1);
         tokio::select! {
             result = &mut wait => return result,
             update = progress.next(), if progress_open => match update {
@@ -250,18 +251,15 @@ async fn wait_warning_on_stall<T>(
                     if before.is_none_or(|before: RecoveryProgress| {
                         (before.complete, before.total) != (now.complete, now.total)
                     }) {
-                        advanced = true;
+                        last_change = tokio::time::Instant::now();
+                        warnings = 0;
                     }
                 }
                 None => progress_open = false,
             },
-            _ = ticks.tick() => {
-                if std::mem::take(&mut advanced) {
-                    stalled_for = std::time::Duration::ZERO;
-                } else {
-                    stalled_for += interval;
-                    on_stall(stalled_for, &latest);
-                }
+            () = tokio::time::sleep_until(next_warning) => {
+                warnings += 1;
+                on_stall(interval * warnings, &latest);
             }
         }
     }
