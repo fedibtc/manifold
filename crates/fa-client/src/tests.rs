@@ -5061,6 +5061,25 @@ async fn open_client_with_store_and_registry(
     config: MgConfig,
     registry: TestRegistry,
 ) -> TestClient {
+    open_client_with_store_registry_and_fee_account(
+        store,
+        payments,
+        state,
+        config,
+        registry,
+        TestFaFeeAccountProvider::default(),
+    )
+    .await
+}
+
+async fn open_client_with_store_registry_and_fee_account(
+    store: db::FaStore,
+    payments: TestPayments,
+    state: Arc<MgState>,
+    config: MgConfig,
+    registry: TestRegistry,
+    fa_fee_account_provider: TestFaFeeAccountProvider,
+) -> TestClient {
     let status = store.load_status(TestIdentity::fa_id()).await.unwrap();
     store.load_guardian_transfer_watch().await;
     let (progress, _) = tokio::sync::watch::channel(status);
@@ -5076,7 +5095,7 @@ async fn open_client_with_store_and_registry(
                     config,
                 }),
                 consensus_reader: TestConsensusReader::new(state),
-                fa_fee_account_provider: Arc::new(TestFaFeeAccountProvider::default()),
+                fa_fee_account_provider: Arc::new(fa_fee_account_provider),
             },
             progress,
             run_guard: Arc::new(tokio::sync::Mutex::new(())),
@@ -8315,6 +8334,42 @@ async fn formation_waits_for_the_consumer_to_join_the_formed_federation() {
             "every vote pays the account the consumer resolved once joined"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_join_of_the_formed_federation_keeps_the_driver_lease() {
+    // With the default request timeout the lease must be renewed every 90
+    // seconds; the join here takes about 150.
+    let started = tokio::time::Instant::now();
+    let clock = Arc::new(move || 10_000 + started.elapsed().as_secs());
+    let store = db::FaStore::new_with_lease_clock(MemDatabase::new().into_database(), clock);
+    let (payments, _) = TestPayments::new();
+    let mg_state = Arc::new(MgState::default());
+    let provider = TestFaFeeAccountProvider::joined_after(Some(guardian_fee_account(30)), 150);
+    let client = open_client_with_store_registry_and_fee_account(
+        store,
+        payments,
+        mg_state.clone(),
+        MgConfig::given_away(),
+        TestRegistry::default(),
+        provider.clone(),
+    )
+    .await;
+    let options = FormationRunOptions::new(crate::FormationRunOptionsConfig {
+        poll_interval: Duration::from_secs(1),
+        run_timeout: Duration::from_secs(600),
+        ..Default::default()
+    })
+    .unwrap();
+
+    client
+        .create_at(intent(), locators(), options)
+        .await
+        .unwrap();
+
+    assert!(matches!(client.status(), FaStatus::Formed(_)));
+    assert_eq!(provider.requested_federations().len(), 151);
+    assert!(started.elapsed() > options.lease_renewal_duration());
 }
 
 #[tokio::test]
