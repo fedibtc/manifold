@@ -45,14 +45,32 @@ const requested = (call: ReturnType<typeof renderAt>) =>
 
 afterEach(() => vi.restoreAllMocks());
 
-it('should send the host to the Overview and read no codes where codes are off', async () => {
+const badged = { stage: 'complete', nostr: { state: 'authorization_observed' } };
+
+it('should send a badged host to the Overview and read no codes where codes are off', async () => {
   const call = renderAt((request) =>
-    request === 'Onboarding' ? { badgeless_mg: false } : { grants: [] }
+    request === 'Onboarding' ? { ...badged, badgeless_mg: false } : { grants: [] }
   );
 
   await screen.findByText('Overview page');
   expect(requested(call)).not.toContain('ListSeatGrants');
   expect(requested(call)).not.toContain('ShowCapacity');
+});
+
+// A host already running without a badge keeps its codes when the flag turns
+// off: they are how it takes seats.
+it('should keep the codes of a host without a badge where codes are off', async () => {
+  renderAt((request) => {
+    if (request === 'Onboarding') {
+      return { stage: 'complete', nostr: { state: 'checking' }, badgeless_mg: false };
+    }
+    if (request === 'ListSeatGrants') return { grants: [unused] };
+    if (request === 'ShowCapacity') return { available_slots: 2 };
+    return {};
+  });
+
+  expect(await screen.findByRole('button', { name: 'Show code' })).toBeTruthy();
+  expect(screen.queryByText('Overview page')).toBeNull();
 });
 
 it('should show nothing and read no codes until onboarding answers', async () => {

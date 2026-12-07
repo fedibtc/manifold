@@ -6,8 +6,9 @@ Formation from SeatGrants
 ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md))
 and replacing a guardian of a code-based federation with the guardian a code
 gives are implemented (see *Formation from SeatGrants* and *Guardian
-transfer* below). A code that becomes unusable after its formation is saved
-cannot be swapped for a new one.
+transfer* below). The Fedi app drives both behind its
+`wallet_service_guardian_codes` remote flag. A code that becomes unusable
+after its formation is saved cannot be swapped for a new one.
 
 `fa-client` is the consumer-neutral state engine for the FA role: it discovers,
 verifies, selects, pays, and coordinates Manifold Guardians to form a Fedimint

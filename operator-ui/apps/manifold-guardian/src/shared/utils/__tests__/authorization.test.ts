@@ -1,7 +1,12 @@
 import type { OnboardingResponse } from '@operator-ui/types';
 import { describe, expect, it } from 'vitest';
 import { MOCK_HOLDER_PUBKEY, MOCK_SERVICE_NOSTR_PUBKEY } from '@/mocks/world/keys';
-import { buildAuthorizationRequest, isAuthorized, isBadgeless } from '@/shared/utils/authorization';
+import {
+  buildAuthorizationRequest,
+  guardianCodesAvailable,
+  isAuthorized,
+  isBadgeless
+} from '@/shared/utils/authorization';
 
 const waiting: OnboardingResponse = {
   stage: 'holder_authorization',
@@ -61,20 +66,47 @@ describe('isAuthorized', () => {
 });
 
 describe('isBadgeless', () => {
-  it('should be true for a host with no authorization where badgeless setup exists', () => {
-    expect(isBadgeless(waiting)).toBe(true);
+  const running = { ...waiting, stage: 'complete' as const };
+
+  // Past the badge step only the skip leaves a host without an authorization,
+  // whatever the flag says now.
+  it('should be true for a set-up host with no authorization, flag on or off', () => {
+    expect(isBadgeless(running)).toBe(true);
+    expect(isBadgeless({ ...running, badgeless_mg: false })).toBe(true);
+    expect(isBadgeless({ ...running, stage: 'initial_offer' })).toBe(true);
   });
 
-  // In production a missing authorization is a problem to fix, not a mode.
-  it('should be false where the network offers no badgeless setup', () => {
-    expect(isBadgeless({ ...waiting, badgeless_mg: false })).toBe(false);
+  // At the badge step nothing is decided yet.
+  it('should be false at the badge step', () => {
+    expect(isBadgeless(waiting)).toBe(false);
   });
 
   it('should be false once a badge is connected', () => {
-    expect(isBadgeless(observed)).toBe(false);
+    expect(isBadgeless({ ...observed, stage: 'complete' })).toBe(false);
   });
 
   it('should be false with no response at all', () => {
     expect(isBadgeless(undefined)).toBe(false);
+  });
+});
+
+describe('guardianCodesAvailable', () => {
+  const badged = { ...observed, stage: 'complete' as const };
+
+  it('should follow the flag for a badged host', () => {
+    expect(guardianCodesAvailable({ ...badged, badgeless_mg: true })).toBe(true);
+    expect(guardianCodesAvailable({ ...badged, badgeless_mg: false })).toBe(false);
+  });
+
+  // Turning the flag off must not strand a host that takes seats only
+  // through its codes.
+  it('should stay on for a host without a badge when the flag is off', () => {
+    expect(guardianCodesAvailable({ ...waiting, stage: 'complete', badgeless_mg: false })).toBe(
+      true
+    );
+  });
+
+  it('should be false with no response at all', () => {
+    expect(guardianCodesAvailable(undefined)).toBe(false);
   });
 });

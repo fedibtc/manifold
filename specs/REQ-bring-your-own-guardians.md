@@ -11,10 +11,12 @@ Partly implemented. `fa-client` forms a federation from SeatGrants
 and replaces its guardians from SeatGrants
 ([ARCH-fa-client](../crates/fa-client/specs/ARCH-fa-client.md#replacement-from-a-guardian-code)),
 which `fa-cli create-from-codes` and `transfer replace-from-code` drive in
-tests; the Fedi app does not use either yet. An MG in development or staging can be set up without a Holder
+tests. The Fedi app forms from guardian codes and replaces a guardian of a
+code-based federation from one, behind its `wallet_service_guardian_codes`
+remote flag. An MG in development or staging can be set up without a Holder
 authorization and then publishes no advertisement; it takes seats through
-SeatGrants, which the operator issues from the MG dashboard. Production
-refuses badgeless setup until the rest of this path ships
+SeatGrants, which the operator issues from the MG dashboard. Production offers it once Fedi publishes the `badgeless_mg` feature-policy
+flag, without a release
 ([SPEC-manifold-environment](../crates/manifold-environment/specs/SPEC-manifold-environment.md)). The records
 linked below carry their own `## Status` for the parts that do not apply yet.
 An MG operator cannot approve a member's social recovery yet. Approval is

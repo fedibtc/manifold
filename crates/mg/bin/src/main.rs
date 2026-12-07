@@ -448,6 +448,12 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         )),
         manifold_environment.setup_payment_publisher().is_some(),
         manifold_environment.environment(),
+        // Before a fleet exists, the skip follows one read of the public
+        // feature policy, whose publishers the profile pins.
+        Arc::new(mg_nostr::NostrFeaturePolicyReader::new(
+            manifold_environment.clone(),
+            db.clone(),
+        )),
     );
     let phase = admin::OperatorPhase::onboarding(onboarding.clone());
     let admin_task = admin::serve(&phase, &admin::socket_path(&args.data_dir))?;

@@ -2,6 +2,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::seat_process::BitcoindConfig;
+use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 
 fn process(temp: &TempDir) -> SeatProcessConfig {
     SeatProcessConfig {
@@ -53,8 +54,46 @@ impl crate::backup::BackupArchive for NoArchive {
     }
 }
 
+/// A feature policy that sets `badgeless_mg` as given, or one that cannot be
+/// read.
+struct PublishedFeatures(Result<Option<bool>, ()>);
+
+#[async_trait::async_trait]
+impl FeaturePolicyReader for PublishedFeatures {
+    async fn read(&self) -> anyhow::Result<Option<AdmittedFeaturePolicy>> {
+        let flag = self.0.map_err(|()| anyhow::anyhow!("no relay answered"))?;
+        let field = flag.map_or_else(String::new, |flag| format!(r#","badgeless_mg":{flag}"#));
+        let raw = format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+        );
+        Ok(Some(
+            fedi_decentralized_domain::AdmittedSetupPaymentFederations::parse(raw.as_bytes())?
+                .features()
+                .clone(),
+        ))
+    }
+}
+
 async fn onboarding(
     temp: &TempDir,
+) -> (
+    crate::admin::OperatorPhase,
+    Arc<Onboarding>,
+    Db,
+    std::path::PathBuf,
+) {
+    onboarding_in(
+        temp,
+        ManifoldEnvironment::Development,
+        PublishedFeatures(Ok(None)),
+    )
+    .await
+}
+
+async fn onboarding_in(
+    temp: &TempDir,
+    environment: ManifoldEnvironment,
+    features: PublishedFeatures,
 ) -> (
     crate::admin::OperatorPhase,
     Arc<Onboarding>,
@@ -68,7 +107,8 @@ async fn onboarding(
         Arc::new(NoArchive),
         Arc::new(NoHolderAuthorizations),
         true,
-        fedi_decentralized_manifold_environment::ManifoldEnvironment::Development,
+        environment,
+        Arc::new(features),
     );
     (
         crate::admin::OperatorPhase::onboarding(onboarding.clone()),
@@ -217,37 +257,49 @@ async fn skipping_holder_authorization_completes_setup_without_a_badge() {
     server.abort();
 }
 
-/// Production cannot run badgeless MGs before they can take seats: the skip
-/// is refused there, the stage does not move, and the status says the path is
-/// unavailable so the dashboard does not offer it.
+/// The skip follows the published `badgeless_mg` flag, and without one (or
+/// without a readable policy) the environment's default: on in development
+/// and staging, off in production. Where it is off the skip is refused, the
+/// stage does not move, and the status says so, so the dashboard does not
+/// offer it.
 #[tokio::test]
-async fn production_refuses_the_skip_and_says_so() {
-    let temp = TempDir::new().unwrap();
-    let db = Db::open(temp.path()).await.unwrap();
-    let onboarding = Onboarding::new(
-        db.clone(),
-        process(&temp),
-        Arc::new(NoArchive),
-        Arc::new(NoHolderAuthorizations),
-        true,
-        fedi_decentralized_manifold_environment::ManifoldEnvironment::Production,
-    );
-    onboarding
-        .answer(AdminRequest::OnboardAsNew { if_needed: false })
-        .await
-        .unwrap();
-    let status = onboarding.answer(AdminRequest::Onboarding).await.unwrap();
-    assert_eq!(status["badgeless_mg"], false);
+async fn the_skip_follows_the_published_flag_over_the_environment_default() {
+    for environment in [
+        ManifoldEnvironment::Development,
+        ManifoldEnvironment::Staging,
+        ManifoldEnvironment::Production,
+    ] {
+        for published in [Ok(None), Ok(Some(true)), Ok(Some(false)), Err(())] {
+            let offered = match published {
+                Ok(Some(flag)) => flag,
+                Ok(None) | Err(()) => environment != ManifoldEnvironment::Production,
+            };
+            let case = format!("{environment} with {published:?}");
+            let temp = TempDir::new().unwrap();
+            let (_phase, onboarding, db, _socket) =
+                onboarding_in(&temp, environment, PublishedFeatures(published)).await;
+            onboarding
+                .answer(AdminRequest::OnboardAsNew { if_needed: false })
+                .await
+                .unwrap();
+            let status = onboarding.answer(AdminRequest::Onboarding).await.unwrap();
+            assert_eq!(status["badgeless_mg"], offered, "{case}");
 
-    let refused = onboarding
-        .answer(AdminRequest::SkipHolderAuthorization)
-        .await
-        .unwrap_err();
-    assert!(refused.is::<BadgelessUnavailable>(), "{refused:#}");
-    assert_eq!(
-        db.onboarding_stage().await.unwrap(),
-        OnboardingStage::HolderAuthorization
-    );
+            let skipped = onboarding
+                .answer(AdminRequest::SkipHolderAuthorization)
+                .await;
+            if offered {
+                assert_eq!(skipped.unwrap()["stage"], "initial_offer", "{case}");
+            } else {
+                assert!(skipped.unwrap_err().is::<BadgelessUnavailable>(), "{case}");
+                assert_eq!(
+                    db.onboarding_stage().await.unwrap(),
+                    OnboardingStage::HolderAuthorization,
+                    "{case}"
+                );
+            }
+        }
+    }
 }
 
 /// A restore reaches the same Holder-authorization stage as a new MG, and an

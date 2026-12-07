@@ -12,9 +12,17 @@ vi.mock('@/features/support/api/hooks/use-support-chat/useSupportChat');
 vi.mock('@/features/phone-link/api/hooks/use-guardian-link/useGuardianLink');
 vi.mock('@/shared/api/hooks/use-onboarding/useOnboarding');
 
-const guardianCodesOffered = (badgelessMg: boolean | undefined) =>
+// A running host with a badge unless told otherwise; `badgelessMg` is the
+// network's flag.
+const guardianCodesOffered = (
+  badgelessMg: boolean | undefined,
+  nostr: { state: string } = { state: 'authorization_observed' }
+) =>
   vi.mocked(useOnboarding).mockReturnValue({
-    data: badgelessMg === undefined ? undefined : { badgeless_mg: badgelessMg }
+    data:
+      badgelessMg === undefined
+        ? undefined
+        : { stage: 'complete', badgeless_mg: badgelessMg, nostr }
   } as ReturnType<typeof useOnboarding>);
 
 const phoneStatus = (data: unknown) =>
@@ -128,10 +136,10 @@ it('should show Guardian codes where the network offers badgeless setup', () => 
   );
 });
 
-// Production keeps guardian codes off until the whole path ships, like the
-// Overview's Seat availability card does.
+// Where the flag is off a badged host has no guardian codes, like the
+// Overview's Seat availability card.
 it.each([
-  ['the network does not offer them', false],
+  ['the network does not offer them to a badged host', false],
   ['onboarding has not loaded', undefined]
 ])('should hide Guardian codes when %s', (_name, badgelessMg) => {
   guardianCodesOffered(badgelessMg);
@@ -139,4 +147,13 @@ it.each([
 
   expect(screen.queryByRole('link', { name: 'Guardian codes' })).toBeNull();
   expect(screen.getByRole('link', { name: 'Seats' })).toBeInTheDocument();
+});
+
+// Turning the flag off must not strand a host that already runs without a
+// badge: its codes are how it takes seats.
+it('should keep Guardian codes for a host without a badge when the flag is off', () => {
+  guardianCodesOffered(false, { state: 'checking' });
+  renderItems();
+
+  expect(screen.getByRole('link', { name: 'Guardian codes' })).toBeInTheDocument();
 });

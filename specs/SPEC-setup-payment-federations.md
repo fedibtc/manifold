@@ -304,6 +304,17 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   Optional: absent means the Manifold environment's default, on in
   development and staging and off in production. Older MGs and FAs that
   admit unknown fields ignore it;
+- `badgeless_mg`, a boolean that turns on bring-your-own guardians on MGs:
+  setup without a badge, and guardian codes on a badged MG
+  ([SPEC-admin-socket](../crates/mg/specs/SPEC-admin-socket.md#onboarding-is-the-first-thing-this-socket-serves),
+  [REQ-bring-your-own-guardians](./REQ-bring-your-own-guardians.md)).
+  Optional: absent means the Manifold environment's default, on in
+  development and staging and off in production. An MG already running
+  without a badge keeps its guardian codes when it turns off. MG releases
+  that predate the flag ignore it and keep badgeless setup off in production,
+  as do FAs. The publisher
+  refuses content fields it does not know, so publishing it needs a
+  publisher from the release that adds it;
 - `aleph_idle_round_delay_ms`, the delay in milliseconds between the
   consensus units of an MG seat's fedimintd while it has nothing to order,
   from 1 to 900: a federation formed by MGs orders 3600 rounds per session,

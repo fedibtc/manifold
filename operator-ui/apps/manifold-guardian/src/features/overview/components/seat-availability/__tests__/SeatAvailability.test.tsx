@@ -45,8 +45,8 @@ describe('SeatAvailability', () => {
     expect(screen.getByText('Free setup')).toBeTruthy();
   });
 
-  // Production, badge connected: the network offers no guardian codes, so the
-  // card must not claim them just because the host has a badge.
+  // Badge connected where the flag is off: the host offers no guardian codes,
+  // so the card must not claim them just because the host has a badge.
   it('should not mention guardian codes where the network does not offer them', () => {
     renderCard({
       priceMsat: 50_000_000,
@@ -61,7 +61,7 @@ describe('SeatAvailability', () => {
     expect(screen.queryByText('Free setup')).toBeNull();
   });
 
-  // Production, no badge yet: still the priced path, never the badgeless one.
+  // Without codes the priced path stays, whatever the authorization says.
   it('should keep the priced path for an unapproved host where codes are unavailable', () => {
     renderCard({
       priceMsat: 50_000_000,

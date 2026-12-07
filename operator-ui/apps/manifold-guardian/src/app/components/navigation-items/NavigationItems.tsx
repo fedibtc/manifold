@@ -16,8 +16,8 @@ export const NavigationItems = () => {
   const phoneLinkShown = phone !== undefined && phone.availability !== 'disabled';
   // Marked new for as long as the Overview announces it.
   const phoneLinkNew = useMobileNotificationsNews() !== null;
-  // Guardian codes ship with badgeless setup: where the network does not offer
-  // it, the Overview does not offer codes either.
+  // Guardian codes follow the bring-your-own-guardians flag, as on the Overview,
+  // except on a host that already runs without a badge.
   const guardianCodesShown = guardianCodesAvailable(useOnboarding().data);
   const shown = (item: NavItem) => {
     if (item.key === 'mobile-notifications') return phoneLinkShown;

@@ -25,9 +25,9 @@ type View =
   | { kind: 'create' }
   | { kind: 'share'; grant: ShareableGrant; isNew: boolean };
 
-// Where the network offers no guardian codes the page does not exist, as the
-// nav item does not: nothing mounts and nothing is queried until onboarding
-// says which.
+// Where this host offers no guardian codes the page does not exist, as the nav
+// item does not: nothing mounts and nothing is queried until onboarding says
+// which.
 export const GuardianCodesPage = () => {
   const onboarding = useOnboarding();
   if (onboarding.data === undefined) return null;

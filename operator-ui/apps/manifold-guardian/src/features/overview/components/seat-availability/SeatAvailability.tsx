@@ -5,7 +5,7 @@ import styles from './SeatAvailability.module.css';
 
 interface SeatAvailabilityProps {
   priceMsat: number | null;
-  /** Whether the network offers guardian codes at all (`badgeless_mg`). */
+  /** Whether this host offers guardian codes at all (`guardianCodesAvailable`). */
   guardianCodes: boolean;
   authorized: boolean;
   /** Absent while the guardian code list has not answered. */
@@ -19,8 +19,8 @@ const describeCodes = (unusedCodes: number | undefined) =>
 
 // The ways a seat reaches this host. A badge adds Fedi-verified selection
 // beside guardian codes; without one, guardian codes are the whole offer and
-// there is no price to set (REQ-bring-your-own-guardians). Where the network
-// offers no guardian codes, Fedi-verified selection is the only way, badge or not.
+// there is no price to set (REQ-bring-your-own-guardians). Where this host offers
+// no guardian codes, Fedi-verified selection is the only way.
 export const SeatAvailability = ({
   priceMsat,
   guardianCodes,

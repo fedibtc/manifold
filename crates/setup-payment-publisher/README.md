@@ -68,6 +68,12 @@ To turn on the MG's mobile notifications (guardian link), set `"guardian_link": 
 file; set `false` to hide it again. If you omit the flag, each environment's
 default applies: on in development and staging, off in production.
 
+To turn on bring-your-own guardians on MGs (setup without a badge, and guardian
+codes on a badged MG), set `"badgeless_mg": true` in the policy file; set
+`false` to stop offering them. If you omit the flag, each environment's
+default applies: on in development and staging, off in production. An MG that
+already runs without a badge keeps its guardian codes either way.
+
 The bundled fedimintd's switches are optional and off when omitted
 ([SPEC-setup-payment-federations](../../specs/SPEC-setup-payment-federations.md)):
 `"aleph_idle_round_delay_ms"` (1 to 900) slows idle consensus rounds,

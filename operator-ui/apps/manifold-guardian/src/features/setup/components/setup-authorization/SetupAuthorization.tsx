@@ -21,7 +21,7 @@ export const SetupAuthorization = ({ onSettled }: SetupAuthorizationProps) => {
   const refresh = useRefreshAuthorization();
   const skip = useSkipHolderAuthorization();
   const authorized = isAuthorized(onboarding.data);
-  // Off in production until bring-your-own guardians ships.
+  // The published bring-your-own-guardians flag, or the environment default.
   const badgeless = onboarding.data?.badgeless_mg === true;
   // One guard for the timer and the manual continue button landing together.
   const hasSettled = useRef(false);

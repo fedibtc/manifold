@@ -154,7 +154,10 @@ it('should explain the missing balance while a wallet recovers', async () => {
   expect(screen.queryByText('Payment federation not accepting payments')).toBeNull();
 });
 
-it('should signpost an unapproved fleet to the Authorization screen', async () => {
+// No stored approval once set up is how a host set up without a badge runs: it
+// takes seats through guardian codes and is not asked to get approved, even
+// where the flag has since turned off.
+it('should report a host with no stored approval as taking seats through guardian codes', async () => {
   vi.spyOn(adminCallModule, 'adminCall').mockImplementation((request) => {
     if (request === 'ListSeats') return Promise.resolve({ seats: [] });
     if (request === 'ListPaymentFederations') {
@@ -170,17 +173,23 @@ it('should signpost an unapproved fleet to the Authorization screen', async () =
       });
     }
     if (request === 'ShowPlans') return Promise.resolve({ plans: [] });
+    if (request === 'ListSeatGrants') return Promise.resolve({ grants: [] });
     return Promise.resolve({
       fman_name: 'blissful-chiffchaff',
       service_pubkey: 'abc',
       service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
-      nostr: WAITING_NOSTR
+      nostr: WAITING_NOSTR,
+      badgeless_mg: false
     });
   });
   renderPage();
 
-  await waitFor(() => screen.getByText('This host is not approved yet'));
-  expect(screen.getByRole('link', { name: 'Review' }).getAttribute('href')).toBe('/authorization');
+  await screen.findByText('Healthy · taking seats through guardian codes');
+  expect(screen.queryByText('This host is not approved yet')).toBeNull();
+  expect(screen.getByText('Guardian codes')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Add a badge' }).getAttribute('href')).toBe(
+    '/authorization'
+  );
 });
 
 const mockBadgedFleet = (badgelessMg: boolean) =>
@@ -188,6 +197,7 @@ const mockBadgedFleet = (badgelessMg: boolean) =>
     if (request === 'ListSeats') return Promise.resolve({ seats: [] });
     if (request === 'ListPaymentFederations') return Promise.resolve({ federations: [] });
     if (request === 'ShowPlans') return Promise.resolve({ plans: [] });
+    if (request === 'ListSeatGrants') return Promise.resolve({ grants: [] });
     return Promise.resolve({
       fman_name: 'blissful-chiffchaff',
       service_pubkey: 'abc',
@@ -197,9 +207,9 @@ const mockBadgedFleet = (badgelessMg: boolean) =>
     });
   });
 
-// Guardian codes are a network feature, not a consequence of having a badge: a
-// badged host in production must not be told it takes seats through them.
-it('should not list guardian codes for a badged host where they are unavailable', async () => {
+// Where the flag is off, a badged host is not told it takes seats through
+// guardian codes.
+it('should not list guardian codes for a badged host where they are off', async () => {
   mockBadgedFleet(false);
   renderPage();
 
@@ -208,12 +218,13 @@ it('should not list guardian codes for a badged host where they are unavailable'
   expect(screen.queryByText('Free setup')).toBeNull();
 });
 
-it('should list guardian codes beside selection for a badged host where they are offered', async () => {
+it('should list guardian codes beside selection for a badged host where they are on', async () => {
   mockBadgedFleet(true);
   renderPage();
 
   await screen.findByText('Fedi-verified selection');
   expect(await screen.findByText('Guardian codes')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Change price and seats' })).toBeTruthy();
 });
 
 it('should show a loading state instead of zero totals while queries are in flight', () => {

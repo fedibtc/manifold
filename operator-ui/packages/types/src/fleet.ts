@@ -281,9 +281,11 @@ export interface OnboardingResponse {
   service_pubkey: string;
   service_nostr_pubkey: string;
   nostr: OnboardingNostrStatus;
-  // Whether this network lets the host run without a badge. Off in production
-  // until bring-your-own guardians ships; the dashboard offers the badgeless
-  // path only when it is on.
+  // Whether this network offers bring-your-own guardians: the published
+  // feature-policy flag, or the environment default (on in development and
+  // staging, off in production). It decides whether setup offers the skip and
+  // whether a badged host gets guardian codes; a host already running without
+  // a badge keeps them either way.
   badgeless_mg: boolean;
   fman_version: MgVersionReport;
 }

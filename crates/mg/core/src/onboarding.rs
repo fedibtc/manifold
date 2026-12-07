@@ -16,7 +16,7 @@ use crate::identity::RootMnemonic;
 use crate::restore::RestoreError;
 use crate::seat_process::SeatProcessConfig;
 use crate::wallet::Msats;
-use fedi_decentralized_domain::HolderAuthorizationEnvelope;
+use fedi_decentralized_domain::{AdmittedFeaturePolicy, HolderAuthorizationEnvelope};
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 
 pub struct FetchedHolderAuthorization {
@@ -38,13 +38,20 @@ pub trait HolderAuthorizationFetcher: Send + Sync {
     ) -> anyhow::Result<(Option<FetchedHolderAuthorization>, u64)>;
 }
 
+/// One read of the published feature policy, for a host that has no fleet
+/// yet.
+#[async_trait::async_trait]
+pub trait FeaturePolicyReader: Send + Sync {
+    async fn read(&self) -> anyhow::Result<Option<AdmittedFeaturePolicy>>;
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("this Manifold Fedimint Guardian has not completed setup")]
 pub struct NotOnboarded;
 
-/// This environment does not let an MG run without a badge
-/// (`ManifoldEnvironment::badgeless_mg`), so Holder authorization cannot be
-/// skipped.
+/// The network does not offer setup without a badge
+/// (`ManifoldEnvironment::badgeless_mg` with the published flag), so Holder
+/// authorization cannot be skipped.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "this network does not support setting up a Manifold Fedimint Guardian without a badge yet"
@@ -75,9 +82,15 @@ pub struct Onboarding {
     holder_status: tokio::sync::Mutex<OnboardingStatus>,
     setup_payments_configured: bool,
     manifold_environment: ManifoldEnvironment,
+    feature_policy: Arc<dyn FeaturePolicyReader>,
+    /// Whether this network offers setup without a badge, settled by one
+    /// feature-policy read per daemon start.
+    badgeless_mg: tokio::sync::OnceCell<bool>,
 }
 
 impl Onboarding {
+    /// Starts the one feature-policy read at once, so it has usually settled
+    /// by the time the operator reaches the Holder authorization stage.
     pub fn new(
         db: Db,
         process: SeatProcessConfig,
@@ -85,8 +98,9 @@ impl Onboarding {
         holder_authorizations: Arc<dyn HolderAuthorizationFetcher>,
         setup_payments_configured: bool,
         manifold_environment: ManifoldEnvironment,
+        feature_policy: Arc<dyn FeaturePolicyReader>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let onboarding = Arc::new(Self {
             operation: tokio::sync::Mutex::new(()),
             completed: tokio::sync::watch::Sender::new(false),
             db,
@@ -96,7 +110,37 @@ impl Onboarding {
             holder_status: tokio::sync::Mutex::new(OnboardingStatus::Checking),
             setup_payments_configured,
             manifold_environment,
-        })
+            feature_policy,
+            badgeless_mg: tokio::sync::OnceCell::new(),
+        });
+        tokio::spawn({
+            let onboarding = onboarding.clone();
+            async move {
+                onboarding.badgeless_mg().await;
+            }
+        });
+        onboarding
+    }
+
+    /// The published `badgeless_mg` flag, or this environment's default when
+    /// the policy omits it or cannot be read.
+    async fn badgeless_mg(&self) -> bool {
+        *self
+            .badgeless_mg
+            .get_or_init(|| async {
+                let published = match self.feature_policy.read().await {
+                    Ok(policy) => policy.and_then(|policy| policy.badgeless_mg()),
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %format!("{error:#}"),
+                            "could not read the feature policy; setup without a badge follows the environment default"
+                        );
+                        None
+                    }
+                };
+                self.manifold_environment.badgeless_mg(published)
+            })
+            .await
     }
 
     /// Resolve once every onboarding stage is durable and the fleet may open.
@@ -194,7 +238,7 @@ impl Onboarding {
                 self.status_json().await
             }
             AdminRequest::SkipHolderAuthorization => {
-                if !self.manifold_environment.badgeless_mg() {
+                if !self.badgeless_mg().await {
                     return Err(BadgelessUnavailable.into());
                 }
                 self.db.skip_holder_authorization().await?;
@@ -281,7 +325,7 @@ impl Onboarding {
             &identity.derive_service_pubkey().to_string(),
             &directory,
             &current_version,
-            self.manifold_environment.badgeless_mg(),
+            self.badgeless_mg().await,
         );
         let object = value
             .as_object_mut()
