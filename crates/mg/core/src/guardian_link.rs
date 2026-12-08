@@ -248,7 +248,8 @@ impl Fleet {
     }
 
     /// Whether `caller` may use the forward now: it is the endpoint the
-    /// linked device linked from, and the feature is on. The device is
+    /// linked device linked from, and both the guardian link and its forward
+    /// are on. The device is
     /// checked first, so anyone else gets [`ForwardRefusal::NotLinked`]
     /// whatever the policy says.
     pub(crate) async fn forward_refusal(
@@ -265,10 +266,22 @@ impl Fleet {
         if linked.as_ref() != Some(caller) {
             return Some(ForwardRefusal::NotLinked);
         }
-        if !self.guardian_link_enabled() {
+        if !self.guardian_link_enabled() || !self.guardian_link_forward_enabled() {
             return Some(ForwardRefusal::Disabled);
         }
         None
+    }
+
+    /// The `guardian_link_forward` flag of the setup-payment policy this MG
+    /// holds, or, without one, its Manifold environment's default: the
+    /// forward's own switch, on top of [`Self::guardian_link_enabled`].
+    fn guardian_link_forward_enabled(&self) -> bool {
+        let policy = self.feature_policy();
+        self.config().manifold_environment.guardian_link_forward(
+            policy
+                .as_ref()
+                .and_then(|policy| policy.guardian_link_forward()),
+        )
     }
 
     /// Changes that can revoke an open forward connection: a link or revoke,

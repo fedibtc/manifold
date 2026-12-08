@@ -54,6 +54,12 @@ Each value resolves to a `ManifoldEnvironmentProfile` containing:
   (`ManifoldEnvironment::guardian_link`): on in development and staging, off
   in production. A published `guardian_link` flag always wins
   ([SPEC-guardian-link](../../mg/specs/SPEC-guardian-link.md#enabling-mobile-notifications)); and
+- whether MGs serve the guardian link's forward to web UIs on the host when
+  the effective feature policy omits the `guardian_link_forward` flag
+  (`ManifoldEnvironment::guardian_link_forward`): on in development and
+  staging, off in production. A published flag always wins, and the forward
+  also needs the guardian link on
+  ([SPEC-guardian-link](../../mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)); and
 - whether an MG may be set up without a badge
   (`ManifoldEnvironment::badgeless_mg`): on in development and staging, off
   in production until bring-your-own guardians can take seats there. No

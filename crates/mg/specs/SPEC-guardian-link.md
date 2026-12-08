@@ -177,11 +177,16 @@ MG's own dashboard through the host's app proxy.
   WebSocket upgrade continues on it. The host's own logins are the only
   authentication of what is said there; the MG adds and strips nothing.
 - **Gate.** The MG serves a connection only from the endpoint id recorded at
-  the current link, and only while the guardian link is
-  [on](#enabling-mobile-notifications). It closes any other connection with an
-  application code before serving a stream: `1` not linked (also when nothing
-  is linked, or the link predates recorded endpoints, so a stranger learns
-  nothing else), `2` the guardian link is off, `3` no target. A connection
+  the current link, and only while both the guardian link is
+  [on](#enabling-mobile-notifications) and the policy's
+  `guardian_link_forward` flag is on. That flag is the forward's own switch:
+  absent, it follows the Manifold environment's default, on in development and
+  staging and off in production; off, it closes the forward and leaves
+  notifications and recovery approval working. It closes any other connection
+  with an application code before serving a stream: `1` not linked (also when
+  nothing is linked, or the link predates recorded endpoints, so a stranger
+  learns nothing else, whatever either flag says), `2` the guardian link or
+  its forward is off, `3` no target. A connection
   already open is closed the same way when a relink, a revoke, a hook the
   gateway rejects for good (which ends the device key), or the policy makes it
   fail the gate.
