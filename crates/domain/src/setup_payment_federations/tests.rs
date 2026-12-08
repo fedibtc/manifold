@@ -71,9 +71,11 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             iroh_legacy_timeouts: None,
             walletv2_legacy_vote_delay: None,
             p2p_sequential_frame_reads: None,
+            seat_runtime: None,
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
+            rollout: None,
         },
     })
     .expect("test content serializes")
@@ -276,9 +278,11 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 iroh_legacy_timeouts: None,
                 walletv2_legacy_vote_delay: None,
                 p2p_sequential_frame_reads: None,
+                seat_runtime: None,
                 ecash_payouts_disabled: None,
                 min_mg_version: None,
                 recommended_min_mg_version: None,
+                rollout: None,
             },
         })
         .unwrap();
@@ -889,6 +893,40 @@ fn unset_seat_limits_stay_off_the_wire() {
     assert!(!encoded.contains("guardian_transfer_v2"));
     assert!(!encoded.contains("min_mg_version"));
     assert!(!encoded.contains("recommended_min_mg_version"));
+    assert!(!encoded.contains("rollout"));
+}
+
+/// Schedules reach the admitted policy; an invalid one rejects the whole
+/// event, as any other malformed field does.
+#[test]
+fn rollout_is_optional_and_an_invalid_schedule_rejects_the_event() {
+    let feature = crate::RolloutFeature::new("seat_runtime").unwrap();
+    assert_eq!(
+        parse_with_fields("")
+            .unwrap()
+            .features()
+            .rollout()
+            .iter()
+            .len(),
+        0
+    );
+    let admitted =
+        parse_with_fields(r#","rollout":{"seat_runtime":[[1000,0],[2000,50]]}"#).unwrap();
+    let schedule = admitted.features().rollout().get(&feature).unwrap();
+    assert!((schedule.percent_at(1_500) - 25.0).abs() < 1e-9);
+    for invalid in [
+        r#","rollout":{"seat_runtime":[[2000,0],[1000,50]]}"#,
+        r#","rollout":{"seat_runtime":[[1000,0]],"seat_runtime":[[1000,9]]}"#,
+        r#","rollout":{"Seat":[[1000,0]]}"#,
+        r#","rollout":{"seat_runtime":[[1000,101]]}"#,
+        r#","rollout":[]"#,
+    ] {
+        assert_eq!(
+            parse_with_fields(invalid),
+            Err(SetupPaymentFederationsContentError::MalformedContent),
+            "{invalid}"
+        );
+    }
 }
 
 /// A minimum is optional (absent or null), compares by SemVer precedence, may not exceed the latest
@@ -1090,6 +1128,46 @@ fn fedimintd_kill_switches_are_off_unless_the_policy_turns_each_on() {
     );
     assert_eq!(
         switches(r#","p2p_sequential_frame_reads":"yes""#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
+#[test]
+fn seats_run_per_process_unless_the_policy_names_a_known_runtime() {
+    let runtime = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+            )
+            .as_bytes(),
+        )
+        .map(|set| set.features().seat_runtime())
+    };
+    assert_eq!(runtime(""), Ok(SeatRuntime::PerProcess));
+    assert_eq!(
+        runtime(r#","seat_runtime":"per_process""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process""#),
+        Ok(SeatRuntime::SingleProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process_shared_db""#),
+        Ok(SeatRuntime::SingleProcessSharedDb)
+    );
+    // A runtime a later release adds must not make this one refuse the
+    // policy, nor run anything but separate processes.
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process_shared_db_v2""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":"SingleProcess""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":true"#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
     );
 }

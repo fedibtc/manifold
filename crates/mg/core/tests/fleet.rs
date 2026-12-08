@@ -4440,6 +4440,20 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
         Some(config.process.data_root.join("safe-events/fman"))
     );
 
+    // The seats host's journal is listed, last, once a seats host wrote it.
+    assert_eq!(
+        fleet.safe_event_journal_dir(&SafeEventJournal::SeatsHost),
+        None
+    );
+    let seats_host_journal = config.process.data_root.join("safe-events/seats-host");
+    std::fs::create_dir_all(&seats_host_journal).unwrap();
+    expected.push(SafeEventJournal::SeatsHost);
+    assert_eq!(fleet.safe_event_journals(), expected);
+    assert_eq!(
+        fleet.safe_event_journal_dir(&SafeEventJournal::SeatsHost),
+        Some(seats_host_journal)
+    );
+
     // A decommissioned seat stays listed, stating that it ended.
     assert!(fleet.decommission_seat(&first_listed).await.unwrap());
     assert_eq!(
@@ -6584,3 +6598,106 @@ async fn seats_take_switches_live_and_start_with_them_at_respawn() {
 }
 #[path = "fleet/payout.rs"]
 mod payout;
+
+async fn wait_for_spawns(spawner: &FakeSeatProcessSpawner, count: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while spawner.spawn_count() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} of {count} spawns", spawner.spawn_count()));
+}
+
+/// A seat runtime switch stops every seat's child and starts it again under
+/// the new runtime, in the running daemon; switching to the runtime in
+/// force does nothing, and no switch runs after shutdown.
+#[tokio::test]
+async fn a_seat_runtime_switch_restarts_every_child_in_the_running_daemon() {
+    use fedi_decentralized_domain::SeatRuntime;
+
+    use crate::seat_runtime::Switched;
+    let temp = TempDir::new().unwrap();
+    let mut config = config(&temp, 2, reserved_port_base(2)).await;
+    let spawner = Arc::new(FakeSeatProcessSpawner::default());
+    config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
+    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    create_free_seat(&fleet, 150).await;
+    create_free_seat(&fleet, 151).await;
+    wait_for_spawns(&spawner, 2).await;
+
+    assert_eq!(
+        fleet
+            .switch_seat_runtime(SeatRuntime::SingleProcess)
+            .await
+            .unwrap(),
+        Switched::Done
+    );
+    wait_for_spawns(&spawner, 4).await;
+    assert_eq!(
+        fleet
+            .switch_seat_runtime(SeatRuntime::SingleProcess)
+            .await
+            .unwrap(),
+        Switched::Already
+    );
+    assert_eq!(
+        fleet
+            .switch_seat_runtime(SeatRuntime::PerProcess)
+            .await
+            .unwrap(),
+        Switched::Done
+    );
+    wait_for_spawns(&spawner, 6).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        spawner.spawn_count(),
+        6,
+        "each switch starts each child once"
+    );
+
+    fleet.shutdown().await;
+    assert_eq!(
+        fleet
+            .switch_seat_runtime(SeatRuntime::SingleProcess)
+            .await
+            .unwrap(),
+        Switched::Closed
+    );
+}
+
+/// A seat whose DKG runs refuses a seat runtime switch: its ceremony keeps
+/// its child, and the runtime stays as it was.
+#[tokio::test]
+async fn a_seat_in_dkg_refuses_a_seat_runtime_switch() {
+    use fedi_decentralized_domain::SeatRuntime;
+
+    use crate::seat_runtime::Switched;
+    let temp = TempDir::new().unwrap();
+    let mut config = config(&temp, 1, reserved_port_base(1)).await;
+    let spawner = Arc::new(FakeSeatProcessSpawner::default());
+    config.process_spawner = SeatProcessSpawner::Fake(spawner.clone());
+    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    let (fa_id, seat_id) = create_free_seat(&fleet, 152).await;
+    let codes = scripted_dkg_codes(&fleet, &fa_id, &seat_id).await;
+    start_dkg(&fleet, &fa_id, &seat_id, &codes).await.unwrap();
+    let spawns = spawner.spawn_count();
+
+    assert_eq!(
+        fleet
+            .switch_seat_runtime(SeatRuntime::SingleProcess)
+            .await
+            .unwrap(),
+        Switched::Refused
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(spawner.spawn_count(), spawns);
+    assert!(matches!(
+        start_dkg(&fleet, &fa_id, &seat_id, &codes).await,
+        Err(SeatVerbError::WrongState {
+            status: ServiceStatus::DkgInProcess
+        })
+    ));
+    assert_eq!(fleet.placed.lock().await.runtime, SeatRuntime::PerProcess);
+    fleet.shutdown().await;
+}

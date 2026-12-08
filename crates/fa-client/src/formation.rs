@@ -4272,12 +4272,40 @@ where
             .assemble_seat_bindings(sessions, recovery, fa_id, run)
             .await?;
         let federation_id = invite_federation_id(invite)?;
-        let fa_account = self
-            .inner
-            .ports
-            .fa_fee_account_provider
-            .formed_federation_fee_account(&federation_id)
-            .map_err(|_| FaError::CapabilityUnavailable(crate::Capability::FeeArrangement))?;
+        // The consumer joins the formed federation in parallel with this run,
+        // so its account can appear only after the first lookups.
+        let provider = &self.inner.ports.fa_fee_account_provider;
+        let formation_id = &recovery.snapshot.formation_id;
+        // The wait can outlast a lease renewal period, so it renews the lease
+        // under the run's own deadline.
+        let fa_account = run
+            .call_with_timeout(
+                "waiting for the formed federation's FA fee account",
+                run.deadline().saturating_duration_since(Instant::now()),
+                || {
+                    Ok(async {
+                        loop {
+                            match provider.formed_federation_fee_account(&federation_id) {
+                                Ok(account) => return Ok(account),
+                                Err(error) if error.is_not_joined_yet() => {
+                                    tracing::debug!(
+                                        formation_id = %formation_id.0,
+                                        %error,
+                                        "waiting for the formed federation's FA fee account"
+                                    );
+                                    sleep_for_retry(run.deadline(), run.poll_interval()).await?;
+                                }
+                                Err(_) => {
+                                    return Err(FaError::CapabilityUnavailable(
+                                        crate::Capability::FeeArrangement,
+                                    ));
+                                }
+                            }
+                        }
+                    })
+                },
+            )
+            .await??;
         let guardian_verification_fee_account =
             self.inner.guardian_verification_fee_account.clone().ok_or(
                 FaError::CapabilityUnavailable(crate::Capability::FeeArrangement),

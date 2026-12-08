@@ -24,7 +24,9 @@ Admission sells up to the lowest of seven limits on total seats:
   automatic: no operator cap, so the other limits decide. Setup leaves
   it automatic;
 - a memory limit: available RAM plus the anonymous resident memory of the
-  MG's seat processes, divided by the budget. Running seats count toward
+  MG's seat processes (the seats host's, when seats run in one,
+  [ARCH-manifold-guardian-seat-processes](ARCH-manifold-guardian-seat-processes.md)),
+  divided by the budget. Running seats count toward
   their own budget, so they do not lower the limit as they grow. Until the
   first sample it is 4;
 - a policy limit, the effective feature policy's `max_seats_per_mg_v2`
@@ -189,9 +191,15 @@ figure, `seat_disk_gb_btrfs`, by default twice the general one: 160 GB, 12
 seats on the 2 TB drive of a StartOS server. btrfs copies its metadata tree
 on every sync, about 90 KB however little the seat stores, against about
 5 KB on ext4 and 6 KB on ZFS in a lab measurement of the seats' sync
-pattern, so the same drive wears out many times sooner. StartOS formats or
-converts every data volume to btrfs, so its hosts cannot choose another
-filesystem. Every other kind, including one the MG cannot name, takes the
+pattern, so the same drive wears out many times sooner. On a btrfs on one
+device, the MG turns off copy-on-write for the seats' new files
+(`mg_core::nocow`); turning it off for the whole data directory halved what
+the seats wrote in the lab. On several devices (RAID1 or RAID10) it keeps
+copy-on-write, and turns it back on for new files if the filesystem gained
+a device, since btrfs repairs only copy-on-write data from a mirror, and a
+seat database's log replay stops silently at a bad record. The figure
+stays until Fedi's fleet measurements move it. StartOS formats or converts
+every data volume to btrfs, so its hosts cannot choose another filesystem. Every other kind, including one the MG cannot name, takes the
 general figure. The MG names the kind by its `statfs` magic, read at daemon
 start with the size.
 
