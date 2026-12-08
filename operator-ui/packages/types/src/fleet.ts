@@ -287,6 +287,10 @@ export interface OnboardingResponse {
   // whether a badged host gets guardian codes; a host already running without
   // a badge keeps them either way.
   badgeless_mg: boolean;
+  // At the holder_authorization stage only: whether the daemon accepts the
+  // skip, because `badgeless_mg` is on or a restored seat came from a guardian
+  // code. The setup wizard offers the skip exactly when this is true.
+  holder_authorization_skippable?: boolean;
   fman_version: MgVersionReport;
 }
 

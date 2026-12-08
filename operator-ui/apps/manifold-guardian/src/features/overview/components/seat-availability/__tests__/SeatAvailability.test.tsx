@@ -23,7 +23,8 @@ describe('SeatAvailability', () => {
     renderCard({
       priceMsat: 50_000_000,
       guardianCodes: true,
-      authorized: true,
+      canCreate: true,
+      badgeless: false,
       unusedCodes: undefined
     });
 
@@ -34,7 +35,13 @@ describe('SeatAvailability', () => {
 
   // Without a badge there is no price: codes lead, and selection is off.
   it('should lead with guardian codes and show no price without a badge', () => {
-    renderCard({ priceMsat: null, guardianCodes: true, authorized: false, unusedCodes: undefined });
+    renderCard({
+      priceMsat: null,
+      guardianCodes: true,
+      canCreate: true,
+      badgeless: true,
+      unusedCodes: undefined
+    });
 
     expect(rowNames()).toEqual(['Guardian codes', 'Fedi-verified selection']);
     expect(screen.getByText('Off')).toBeTruthy();
@@ -51,7 +58,8 @@ describe('SeatAvailability', () => {
     renderCard({
       priceMsat: 50_000_000,
       guardianCodes: false,
-      authorized: true,
+      canCreate: false,
+      badgeless: false,
       unusedCodes: undefined
     });
 
@@ -66,7 +74,8 @@ describe('SeatAvailability', () => {
     renderCard({
       priceMsat: 50_000_000,
       guardianCodes: false,
-      authorized: false,
+      canCreate: false,
+      badgeless: false,
       unusedCodes: undefined
     });
 
@@ -79,7 +88,8 @@ describe('SeatAvailability', () => {
     const { unmount } = renderCard({
       priceMsat: null,
       guardianCodes: true,
-      authorized: false,
+      canCreate: true,
+      badgeless: true,
       unusedCodes: 1
     });
     expect(screen.getByText('Free setup · 1 unused code')).toBeTruthy();
@@ -88,10 +98,31 @@ describe('SeatAvailability', () => {
     );
     unmount();
 
-    renderCard({ priceMsat: 50_000_000, guardianCodes: true, authorized: true, unusedCodes: 0 });
+    renderCard({
+      priceMsat: 50_000_000,
+      guardianCodes: true,
+      canCreate: true,
+      badgeless: false,
+      unusedCodes: 0
+    });
     expect(screen.getByText('Free setup · 0 unused codes')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Create a guardian code' }).getAttribute('href')).toBe(
       '/guardian-codes'
     );
+  });
+
+  // Flag off with codes left: the row stays so they can be managed, but it
+  // never invites a new one.
+  it('should offer management, not creation, where new codes are not offered', () => {
+    renderCard({
+      priceMsat: 50_000_000,
+      guardianCodes: true,
+      canCreate: false,
+      badgeless: false,
+      unusedCodes: 1
+    });
+    expect(screen.getByText('Guardian codes')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Manage guardian codes' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Create a guardian code' })).toBeNull();
   });
 });

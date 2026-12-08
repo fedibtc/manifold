@@ -54,7 +54,7 @@ Each value resolves to a `ManifoldEnvironmentProfile` containing:
   in production. A published `guardian_link` flag always wins
   ([SPEC-guardian-link](../../mg/specs/SPEC-guardian-link.md#enabling-mobile-notifications)); and
 - whether MGs offer bring-your-own guardians (setup without a badge, and
-  guardian codes on a badged MG) when the effective feature policy omits the
+  creating guardian codes) when the effective feature policy omits the
   flag (`ManifoldEnvironment::badgeless_mg`): on in development and staging,
   off in production. A published `badgeless_mg` flag always wins, so
   production turns it on without a release

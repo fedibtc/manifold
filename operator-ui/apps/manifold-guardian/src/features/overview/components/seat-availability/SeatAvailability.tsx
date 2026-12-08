@@ -5,9 +5,12 @@ import styles from './SeatAvailability.module.css';
 
 interface SeatAvailabilityProps {
   priceMsat: number | null;
-  /** Whether this host offers guardian codes at all (`guardianCodesAvailable`). */
+  /** Whether the guardian codes row shows (`guardianCodesShown`). */
   guardianCodes: boolean;
-  authorized: boolean;
+  /** Whether new codes are offered (`guardianCodesOffered`). */
+  canCreate: boolean;
+  /** The host runs without a badge (`isBadgeless`). */
+  badgeless: boolean;
   /** Absent while the guardian code list has not answered. */
   unusedCodes: number | undefined;
 }
@@ -24,10 +27,10 @@ const describeCodes = (unusedCodes: number | undefined) =>
 export const SeatAvailability = ({
   priceMsat,
   guardianCodes,
-  authorized,
+  canCreate,
+  badgeless,
   unusedCodes
 }: SeatAvailabilityProps) => {
-  const badgeless = guardianCodes && !authorized;
   const codes = guardianCodes ? (
     <div className={styles.row}>
       <div className={styles.text}>
@@ -41,7 +44,7 @@ export const SeatAvailability = ({
       <span className={styles.value}>{describeCodes(unusedCodes)}</span>
 
       <Link to="/guardian-codes" className={styles.link}>
-        {unusedCodes === 0 ? 'Create a guardian code' : 'Manage guardian codes'}
+        {canCreate && unusedCodes === 0 ? 'Create a guardian code' : 'Manage guardian codes'}
       </Link>
     </div>
   ) : null;

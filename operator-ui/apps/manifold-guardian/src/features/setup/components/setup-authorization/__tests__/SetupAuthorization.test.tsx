@@ -11,6 +11,7 @@ const waiting = {
   service_pubkey: '02abc',
   service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
   badgeless_mg: true,
+  holder_authorization_skippable: true,
   nostr: { state: 'not_observed', checked_at: 1_760_000_000 }
 };
 
@@ -154,12 +155,30 @@ describe('SetupAuthorization', () => {
     expect(client.getQueryData(ONBOARDING_KEY)).toEqual(skipped);
   });
 
-  it('should offer no badgeless path where the network does not support one', async () => {
-    renderAuthorization(vi.fn(), { ...waiting, badgeless_mg: false });
+  // The daemon decides; the flag alone does not, either way.
+  it.each([
+    ['the daemon refuses the skip', { badgeless_mg: false, holder_authorization_skippable: false }],
+    ['the daemon does not say', { badgeless_mg: true, holder_authorization_skippable: undefined }]
+  ])('should offer no badgeless path where %s', async (_name, fields) => {
+    renderAuthorization(vi.fn(), { ...waiting, ...fields });
 
     await screen.findByText(MOCK_SERVICE_NOSTR_PUBKEY);
     expect(screen.queryByRole('button', { name: 'Set up without a badge' })).toBeNull();
     expect(screen.queryByText(/No Trusted badge\?/)).toBeNull();
+  });
+
+  // Flag off, but restored seats came from guardian codes: the skip gets the
+  // host through setup, without promising new codes.
+  it('should offer the skip for restored code seats without promising new codes', async () => {
+    renderAuthorization(vi.fn(), {
+      ...waiting,
+      badgeless_mg: false,
+      holder_authorization_skippable: true
+    });
+
+    expect(await screen.findByRole('button', { name: 'Set up without a badge' })).toBeTruthy();
+    expect(screen.getByText(/restored with seats that came from guardian codes/)).toBeTruthy();
+    expect(screen.queryByText(/you give a guardian code to/)).toBeNull();
   });
 
   it('should stay on the step and say why when the skip is refused', async () => {

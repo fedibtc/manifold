@@ -4,8 +4,10 @@
 
 The MG issues and redeems SeatGrants
 ([SPEC-seat-grant](./SPEC-seat-grant.md)), so an MG run without a badge opens
-its fleet unadvertised and takes seats through them. Badgeless setup stays off
-in production until Fedi publishes the `badgeless_mg` feature-policy flag.
+its fleet unadvertised and takes seats through them. Badgeless setup and new guardian
+codes stay off in production until Fedi publishes the `badgeless_mg`
+feature-policy flag; an MG restored with seats from codes may still finish
+setup without a badge.
 
 The MG daemon is one process that hosts up to its durable operator-configured
 guardian-seat capacity,

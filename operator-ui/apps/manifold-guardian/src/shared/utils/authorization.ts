@@ -1,4 +1,4 @@
-import type { OnboardingResponse } from '@operator-ui/types';
+import type { ListSeatGrantsResponse, OnboardingResponse } from '@operator-ui/types';
 
 /**
  * The one place the QR's content is decided.
@@ -29,11 +29,23 @@ export const isBadgeless = (onboarding: OnboardingResponse | undefined): boolean
   !isAuthorized(onboarding);
 
 /**
- * Whether this host offers guardian codes: where the network offers bring-your-own
- * guardians (`badgeless_mg`, the published feature flag or the environment
- * default), and always on a host already running without a badge, so turning
- * the flag off never strands one. A badged host where the flag is off has a
- * badge and no guardian codes.
+ * Whether this network offers bring-your-own guardians (`badgeless_mg`, the
+ * published feature flag or the environment default). New guardian codes are
+ * offered only where it does, to a badged host and a host without a badge
+ * alike.
  */
-export const guardianCodesAvailable = (onboarding: OnboardingResponse | undefined): boolean =>
-  onboarding?.badgeless_mg === true || isBadgeless(onboarding);
+export const guardianCodesOffered = (onboarding: OnboardingResponse | undefined): boolean =>
+  onboarding?.badgeless_mg === true;
+
+export const hasUnusedGuardianCodes = (grants: ListSeatGrantsResponse | undefined): boolean =>
+  grants?.grants.some((grant) => grant.status.state === 'unused') ?? false;
+
+/**
+ * Whether the Guardian codes page and nav exist: where new codes are offered,
+ * or while this host still holds unused codes, so turning the flag off never
+ * leaves a live code that the operator cannot see or revoke.
+ */
+export const guardianCodesShown = (
+  onboarding: OnboardingResponse | undefined,
+  grants: ListSeatGrantsResponse | undefined
+): boolean => guardianCodesOffered(onboarding) || hasUnusedGuardianCodes(grants);

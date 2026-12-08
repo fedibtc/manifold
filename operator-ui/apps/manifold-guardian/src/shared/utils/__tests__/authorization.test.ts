@@ -1,9 +1,14 @@
-import type { OnboardingResponse } from '@operator-ui/types';
+import type {
+  ListSeatGrantsResponse,
+  OnboardingResponse,
+  SeatGrantStatus
+} from '@operator-ui/types';
 import { describe, expect, it } from 'vitest';
 import { MOCK_HOLDER_PUBKEY, MOCK_SERVICE_NOSTR_PUBKEY } from '@/mocks/world/keys';
 import {
   buildAuthorizationRequest,
-  guardianCodesAvailable,
+  guardianCodesOffered,
+  guardianCodesShown,
   isAuthorized,
   isBadgeless
 } from '@/shared/utils/authorization';
@@ -90,23 +95,48 @@ describe('isBadgeless', () => {
   });
 });
 
-describe('guardianCodesAvailable', () => {
+describe('guardianCodesOffered', () => {
   const badged = { ...observed, stage: 'complete' as const };
+  const badgeless = { ...waiting, stage: 'complete' as const };
 
-  it('should follow the flag for a badged host', () => {
-    expect(guardianCodesAvailable({ ...badged, badgeless_mg: true })).toBe(true);
-    expect(guardianCodesAvailable({ ...badged, badgeless_mg: false })).toBe(false);
-  });
-
-  // Turning the flag off must not strand a host that takes seats only
-  // through its codes.
-  it('should stay on for a host without a badge when the flag is off', () => {
-    expect(guardianCodesAvailable({ ...waiting, stage: 'complete', badgeless_mg: false })).toBe(
-      true
-    );
+  it('should follow the flag for a badged host and a host without a badge alike', () => {
+    expect(guardianCodesOffered({ ...badged, badgeless_mg: true })).toBe(true);
+    expect(guardianCodesOffered({ ...badged, badgeless_mg: false })).toBe(false);
+    expect(guardianCodesOffered({ ...badgeless, badgeless_mg: true })).toBe(true);
+    // No exception for a host without a badge: the flag off stops new codes.
+    expect(guardianCodesOffered({ ...badgeless, badgeless_mg: false })).toBe(false);
   });
 
   it('should be false with no response at all', () => {
-    expect(guardianCodesAvailable(undefined)).toBe(false);
+    expect(guardianCodesOffered(undefined)).toBe(false);
+  });
+});
+
+describe('guardianCodesShown', () => {
+  const off = { ...waiting, stage: 'complete' as const, badgeless_mg: false };
+  const grants = (...states: SeatGrantStatus[]): ListSeatGrantsResponse => ({
+    grants: states.map((status, index) => ({
+      grant_nonce: `nonce-${index}`,
+      label: null,
+      issued_at: 0,
+      status
+    }))
+  });
+  const unused: SeatGrantStatus = { state: 'unused', uri: 'manifold:seat-grant?x' };
+
+  it('should show where the flag is on, before any code exists', () => {
+    expect(guardianCodesShown({ ...off, badgeless_mg: true }, grants())).toBe(true);
+    expect(guardianCodesShown({ ...off, badgeless_mg: true }, undefined)).toBe(true);
+  });
+
+  // Flag off: an unused code is still live, so it must stay visible to
+  // revoke; used and revoked codes alone do not keep the page.
+  it('should show with the flag off only while an unused code remains', () => {
+    expect(guardianCodesShown(off, grants({ state: 'revoked' }, unused))).toBe(true);
+    expect(
+      guardianCodesShown(off, grants({ state: 'revoked' }, { state: 'used', seat_id: 'seat-1' }))
+    ).toBe(false);
+    expect(guardianCodesShown(off, grants())).toBe(false);
+    expect(guardianCodesShown(off, undefined)).toBe(false);
   });
 });

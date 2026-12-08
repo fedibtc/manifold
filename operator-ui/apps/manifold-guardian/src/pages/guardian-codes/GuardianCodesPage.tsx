@@ -16,7 +16,7 @@ import { useCapacity } from '@/shared/api/hooks/use-capacity/useCapacity';
 import { useOnboarding } from '@/shared/api/hooks/use-onboarding/useOnboarding';
 import { QuerySurface } from '@/shared/components/query-surface/QuerySurface';
 import { useQueryDisposition } from '@/shared/query/use-query-disposition/useQueryDisposition';
-import { guardianCodesAvailable } from '@/shared/utils/authorization';
+import { guardianCodesOffered, hasUnusedGuardianCodes } from '@/shared/utils/authorization';
 import { describeActionError } from '@/shared/utils/describeActionError';
 import styles from './GuardianCodesPage.module.css';
 
@@ -25,17 +25,29 @@ type View =
   | { kind: 'create' }
   | { kind: 'share'; grant: ShareableGrant; isNew: boolean };
 
-// Where this host offers no guardian codes the page does not exist, as the nav
-// item does not: nothing mounts and nothing is queried until onboarding says
-// which.
+// The page exists where the bring-your-own-guardians flag is on, and where it
+// is off while unused codes remain, as the nav item does: then the operator can
+// still see and revoke them, but not create new ones. Nothing mounts until
+// onboarding, and with the flag off the code list, says which.
 export const GuardianCodesPage = () => {
   const onboarding = useOnboarding();
+  const canCreate = guardianCodesOffered(onboarding.data);
+  const grants = useSeatGrants(onboarding.data !== undefined && !canCreate);
   if (onboarding.data === undefined) return null;
-  if (!guardianCodesAvailable(onboarding.data)) return <Navigate to="/" replace />;
-  return <GuardianCodes />;
+  if (!canCreate) {
+    // Not isPending: a refetch after a failure is pending again, and would
+    // unmount the page that started it.
+    if (!grants.isFetched) return null;
+    // A failed read has no data: the page itself shows the failure.
+    if (grants.data !== undefined && !hasUnusedGuardianCodes(grants.data)) {
+      return <Navigate to="/" replace />;
+    }
+  }
+  return <GuardianCodes canCreate={canCreate} />;
 };
 
-const GuardianCodes = () => {
+// `canCreate` hides the create action only: a form already open may finish.
+const GuardianCodes = ({ canCreate }: { canCreate: boolean }) => {
   const grants = useSeatGrants();
   const capacity = useCapacity();
   const revoke = useRevokeSeatGrant();
@@ -105,7 +117,7 @@ const GuardianCodes = () => {
         />
       ) : null}
 
-      {shown === 'list' ? (
+      {shown === 'list' && canCreate ? (
         <div className={styles.actions}>
           <Button onClick={() => setView({ kind: 'create' })}>Create a guardian code</Button>
         </div>
@@ -117,8 +129,9 @@ const GuardianCodes = () => {
             <GuardianCodeList grants={list} onShow={handleShow} onRevoke={handleRevoke} />
           ) : (
             <p className={styles.empty}>
-              No guardian codes yet. Create one when a Federation Ambassador you know asks for this
-              guardian.
+              {canCreate
+                ? 'No guardian codes yet. Create one when a Federation Ambassador you know asks for this guardian.'
+                : 'No guardian codes.'}
             </p>
           )}
         </SectionCard>

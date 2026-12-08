@@ -653,6 +653,16 @@ const builders = {
     onboarding: authorized,
     seatGrants: issuedGrants()
   }),
+  // The same codes after the bring-your-own-guardians flag turned off: the
+  // unused ones stay to view and revoke, and no new one can be created.
+  'guardian-codes-list-production': () => ({
+    ...base(),
+    seats: [grantSeat()],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: { ...authorized, badgeless_mg: false },
+    seatGrants: issuedGrants()
+  }),
   // Every seat this host can take is taken: a code still issues, but no FA can
   // use one until a seat frees up or the limit rises.
   'guardian-codes-no-free-seats': () => ({
@@ -1253,6 +1263,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   'guardian-codes-list': {
     desc: 'Badged host with one sold seat and four guardian codes: two unused, one used for a running seat, one revoked.',
     affects: ['guardian-codes', 'seats']
+  },
+  'guardian-codes-list-production': {
+    desc: 'The guardian-codes-list codes after the bring-your-own-guardians flag turned off. Unused codes stay to view and revoke; Create is hidden.',
+    affects: ['guardian-codes', 'overview']
   },
   'guardian-codes-no-free-seats': {
     desc: 'The guardian code list on a host whose seat limit is reached; a new code cannot be used until a seat frees up.',

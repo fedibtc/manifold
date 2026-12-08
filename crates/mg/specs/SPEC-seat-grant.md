@@ -7,9 +7,11 @@ grants over its admin socket
 ([SPEC-admin-socket](./SPEC-admin-socket.md#operations)) and redeems them at
 `GetQuote` and `CreateSeat`, also for a transfer destination. As a transfer
 source it admits the destination of a seat from a grant without a badge. The
-MG dashboard's Guardian codes page drives those verbs where the network offers
-bring-your-own guardians (`badgeless_mg`) or the MG already runs without a
-badge, so not on a badged production MG until Fedi publishes that flag.
+MG dashboard creates codes only where the network offers bring-your-own
+guardians (`badgeless_mg`), so not in production until Fedi publishes that
+flag; with the flag off its Guardian codes page stays while unused codes
+remain, to list and revoke them. The issuing verbs themselves do not consult
+the flag.
 `fa-client` previews
 grants, forms a federation from them
 ([ARCH-fa-client](../../fa-client/specs/ARCH-fa-client.md#formation-from-seatgrants))

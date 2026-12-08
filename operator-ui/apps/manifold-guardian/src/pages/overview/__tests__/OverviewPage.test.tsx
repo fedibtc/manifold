@@ -179,7 +179,7 @@ it('should report a host with no stored approval as taking seats through guardia
       service_pubkey: 'abc',
       service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
       nostr: WAITING_NOSTR,
-      badgeless_mg: false
+      badgeless_mg: true
     });
   });
   renderPage();
@@ -192,12 +192,12 @@ it('should report a host with no stored approval as taking seats through guardia
   );
 });
 
-const mockBadgedFleet = (badgelessMg: boolean) =>
+const mockBadgedFleet = (badgelessMg: boolean, grants: unknown[] = []) =>
   vi.spyOn(adminCallModule, 'adminCall').mockImplementation((request) => {
     if (request === 'ListSeats') return Promise.resolve({ seats: [] });
     if (request === 'ListPaymentFederations') return Promise.resolve({ federations: [] });
     if (request === 'ShowPlans') return Promise.resolve({ plans: [] });
-    if (request === 'ListSeatGrants') return Promise.resolve({ grants: [] });
+    if (request === 'ListSeatGrants') return Promise.resolve({ grants });
     return Promise.resolve({
       fman_name: 'blissful-chiffchaff',
       service_pubkey: 'abc',
@@ -216,6 +216,19 @@ it('should not list guardian codes for a badged host where they are off', async 
   await screen.findByText('Fedi-verified selection');
   expect(screen.queryByText('Guardian codes')).toBeNull();
   expect(screen.queryByText('Free setup')).toBeNull();
+});
+
+// Flag off with an unused code left: the row stays so it can be revoked, and
+// invites no new one.
+it('should keep unused guardian codes manageable where they are off', async () => {
+  mockBadgedFleet(false, [
+    { grant_nonce: 'n', label: null, issued_at: 0, status: { state: 'unused', uri: 'u' } }
+  ]);
+  renderPage();
+
+  expect(await screen.findByText('Guardian codes')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Manage guardian codes' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: 'Create a guardian code' })).toBeNull();
 });
 
 it('should list guardian codes beside selection for a badged host where they are on', async () => {

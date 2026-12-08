@@ -432,8 +432,14 @@ const onboarding: Verb<'Onboarding'> = () => {
       state.onboarding = { ...state.onboarding, runtime: 'ready' };
     }
   }
-  return state.onboarding;
+  return state.onboarding.stage === 'holder_authorization'
+    ? { ...state.onboarding, holder_authorization_skippable: holderAuthorizationSkippable() }
+    : state.onboarding;
 };
+
+/** The daemon also allows the skip for a restored seat from a guardian code;
+ *  the mock restores none, so the flag alone decides. */
+const holderAuthorizationSkippable = (): boolean => getState().onboarding.badgeless_mg;
 
 // A fixed instant for the "last read" line the refresh stamps, for the same
 // reason the scenarios pin theirs: a moving clock makes screen assertions flaky.
@@ -766,7 +772,7 @@ const onboardFromBackup: Verb<'OnboardFromBackup'> = ({
  *  as the daemon's does. */
 const skipHolderAuthorization: Verb<'SkipHolderAuthorization'> = () => {
   const state = getState();
-  if (!state.onboarding.badgeless_mg) {
+  if (!holderAuthorizationSkippable()) {
     throw new Error(
       'this network does not support setting up a Manifold Fedimint Guardian without a badge yet'
     );

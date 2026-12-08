@@ -284,6 +284,7 @@ async fn the_skip_follows_the_published_flag_over_the_environment_default() {
                 .unwrap();
             let status = onboarding.answer(AdminRequest::Onboarding).await.unwrap();
             assert_eq!(status["badgeless_mg"], offered, "{case}");
+            assert_eq!(status["holder_authorization_skippable"], offered, "{case}");
 
             let skipped = onboarding
                 .answer(AdminRequest::SkipHolderAuthorization)
@@ -326,6 +327,74 @@ async fn a_restored_host_can_skip_holder_authorization() {
         .await
         .unwrap();
     assert_eq!(skipped["stage"], "initial_offer");
+}
+
+/// A host that ran code-based seats must restore even where the flag is off:
+/// a restored seat redeemed from a guardian code makes the skip available,
+/// and the status says so. A restore with only sold seats does not.
+#[tokio::test]
+async fn a_restored_code_seat_allows_the_skip_where_the_flag_is_off() {
+    use fedi_decentralized_service_manifold_guardian::SeatGrantNonce;
+
+    for granted in [true, false] {
+        let temp = TempDir::new().unwrap();
+        let (_phase, onboarding, db, _socket) = onboarding_in(
+            &temp,
+            ManifoldEnvironment::Production,
+            PublishedFeatures(Ok(None)),
+        )
+        .await;
+        let facts = crate::facts::SeatFacts {
+            seat_id: fedi_decentralized_service_manifold_guardian::SeatId::from(
+                fedi_decentralized_service_manifold_guardian::QuoteId([1; 32]),
+            ),
+            seat_no: crate::facts::SeatNo(0),
+            fa_id: fedi_decentralized_service_manifold_guardian::FaId(
+                secp256k1::Keypair::from_seckey_slice(secp256k1::SECP256K1, &[7; 32])
+                    .unwrap()
+                    .x_only_public_key()
+                    .0,
+            ),
+            plan: fedi_decentralized_service_manifold_guardian::Plan::InfiniteBestEffort {
+                price_msats: 0,
+            },
+            federation_size: fedi_decentralized_service_manifold_guardian::FederationSize(4),
+            created_at_ms: 1_700_000_000_000,
+            seat_grant: granted.then(|| crate::facts::SeatGrantRedemption {
+                grant_nonce: SeatGrantNonce::from_bytes([0x3c; 32]),
+                label: None,
+            }),
+        };
+        let recovered = crate::backup::RecoveredFleet {
+            seats: vec![crate::backup::SeatBackupDocument::new(
+                &facts, None, None, None,
+            )],
+            archives: std::collections::HashMap::new(),
+        };
+        crate::restore::install(
+            &db,
+            &process(&temp),
+            &crate::identity::RootMnemonic::generate().unwrap(),
+            &recovered,
+        )
+        .await
+        .unwrap();
+
+        let status = onboarding.answer(AdminRequest::Onboarding).await.unwrap();
+        assert_eq!(status["badgeless_mg"], false);
+        assert_eq!(status["holder_authorization_skippable"], granted);
+        let skipped = onboarding
+            .answer(AdminRequest::SkipHolderAuthorization)
+            .await;
+        if granted {
+            assert_eq!(skipped.unwrap()["stage"], "initial_offer");
+            // Past the badge step the decision is spent.
+            let status = onboarding.answer(AdminRequest::Onboarding).await.unwrap();
+            assert!(status.get("holder_authorization_skippable").is_none());
+        } else {
+            assert!(skipped.unwrap_err().is::<BadgelessUnavailable>());
+        }
+    }
 }
 
 /// A badge that arrives after setup is enrolled like a renewal: the retained
