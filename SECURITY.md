@@ -1079,6 +1079,25 @@ holds its key any more. Only the one-time dashboard
 secret, which the dashboard's authentication protects, links a phone. A link
 made before this authority existed has no device key and grants nothing.
 
+The same endpoint can also reach web UIs on the MG's host
+([SPEC-guardian-link: Web UIs on the host](crates/mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)),
+on a separate ALPN, `fedi/fman/guardian-link-forward/1`. The MG serves it only
+while the `guardian_link` policy flag is on and only when the platform package
+names forward targets (`FLEET_MANAGER_FORWARD_TARGETS`); with none it closes
+every connection. The caller names one of the fixed targets and never an
+address: the host's dashboard (`host-ui`), on umbrelOS the page that signs a
+browser in to an app (`host-app-login`), and the MG dashboard through the
+umbrelOS app proxy (`mg-dashboard`), never the MG's own listener. Each
+stream becomes one TCP connection to that target, and bytes pass through
+unchanged. The MG adds no authentication, rate limit or byte cap of its own
+beyond 32 open streams: the host's own login is the only guard on the other
+side, and behind it the host's admin tools (on umbrelOS, its terminal and file
+manager). So whoever copies the device key can, until the link ends, reach
+the host's login pages from anywhere through the relay and try the host
+password there; with it, they hold the host. The forward checks the link on
+every new connection and closes open ones when the phone is relinked or
+revoked, its hook is rejected for good, or the flag turns off.
+
 ## Reporting
 
 Do not open a public issue for a security-sensitive problem. Use GitHub's
