@@ -55,6 +55,35 @@ impl GuardianTelemetryRpc {
         })
     }
 
+    /// The journals `listed` admits, each with its current incarnation.
+    async fn list_journals(
+        &self,
+        request: ListSafeEventJournalsRequest,
+        listed: impl Fn(&SafeEventJournal) -> bool,
+    ) -> TelemetryResult<ListSafeEventJournalsResponse> {
+        authorize_telemetry(&self.fleet, &request.capability)?;
+        let directories = self
+            .fleet
+            .safe_event_journals()
+            .into_iter()
+            .filter(|journal| listed(journal))
+            .filter_map(|journal| {
+                self.fleet
+                    .safe_event_journal_dir(&journal)
+                    .map(|directory| (journal, directory))
+            })
+            .collect::<Vec<_>>();
+        let journals = tokio::task::spawn_blocking(move || open_journal_infos(directories))
+            .await
+            .map_err(|_| {
+                ServiceError::with_code(
+                    ServiceErrorCode::Internal,
+                    "safe-event journal internal error",
+                )
+            })?;
+        Ok(ListSafeEventJournalsResponse { journals })
+    }
+
     async fn proxy(
         &self,
         request: ScrapeGuardianMetricsRequest,
@@ -203,26 +232,15 @@ impl GuardianTelemetryApi for GuardianTelemetryRpc {
         &self,
         request: ListSafeEventJournalsRequest,
     ) -> TelemetryResult<ListSafeEventJournalsResponse> {
-        authorize_telemetry(&self.fleet, &request.capability)?;
-        let directories = self
-            .fleet
-            .safe_event_journals()
-            .into_iter()
-            .filter_map(|journal| {
-                self.fleet
-                    .safe_event_journal_dir(&journal)
-                    .map(|directory| (journal, directory))
-            })
-            .collect::<Vec<_>>();
-        let journals = tokio::task::spawn_blocking(move || open_journal_infos(directories))
+        self.list_journals(request, SafeEventJournal::listed_in_v1)
             .await
-            .map_err(|_| {
-                ServiceError::with_code(
-                    ServiceErrorCode::Internal,
-                    "safe-event journal internal error",
-                )
-            })?;
-        Ok(ListSafeEventJournalsResponse { journals })
+    }
+
+    async fn list_safe_event_journals_v2(
+        &self,
+        request: ListSafeEventJournalsRequest,
+    ) -> TelemetryResult<ListSafeEventJournalsResponse> {
+        self.list_journals(request, |_| true).await
     }
 
     async fn fetch_safe_event_journal(
@@ -359,6 +377,7 @@ fn journal_fields(journal: &SafeEventJournal) -> (&'static str, Option<&SeatId>)
     match journal {
         SafeEventJournal::Mg => ("mg", None),
         SafeEventJournal::Seat { seat_id } => ("seat", Some(seat_id)),
+        SafeEventJournal::SeatsHost => ("seats_host", None),
     }
 }
 
