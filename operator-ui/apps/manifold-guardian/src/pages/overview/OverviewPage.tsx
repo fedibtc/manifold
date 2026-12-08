@@ -14,7 +14,11 @@ import { useSeats } from '@/shared/api/hooks/use-seats/useSeats';
 import { QuerySurface } from '@/shared/components/query-surface/QuerySurface';
 import { WhatsNew } from '@/shared/components/whats-new/WhatsNew';
 import { useQueryDisposition } from '@/shared/query/use-query-disposition/useQueryDisposition';
-import { guardianCodesAvailable, isAuthorized, isBadgeless } from '@/shared/utils/authorization';
+import {
+  guardianCodesOffered,
+  guardianCodesShown,
+  isBadgeless
+} from '@/shared/utils/authorization';
 import { formatSats } from '@/shared/utils/format';
 import { readOfferPriceMsat } from '@/shared/utils/offerPrice';
 import styles from './OverviewPage.module.css';
@@ -43,10 +47,11 @@ export const OverviewPage = () => {
 
   const plans = offer.data?.plans ?? [];
   const badgeless = isBadgeless(onboarding.data);
-  const guardianCodes = guardianCodesAvailable(onboarding.data);
   // Outside the disposition too: the count is one line of the availability
-  // card, not a figure the page cannot render without.
-  const seatGrants = useSeatGrants(guardianCodes);
+  // card, not a figure the page cannot render without. With the flag off it
+  // also decides whether the row shows.
+  const seatGrants = useSeatGrants(onboarding.data !== undefined);
+  const guardianCodes = guardianCodesShown(onboarding.data, seatGrants.data);
   const unusedCodes = seatGrants.data?.grants.filter(
     (grant) => grant.status.state === 'unused'
   ).length;
@@ -97,7 +102,8 @@ export const OverviewPage = () => {
         <SeatAvailability
           priceMsat={readOfferPriceMsat(plans)}
           guardianCodes={guardianCodes}
-          authorized={isAuthorized(onboarding.data)}
+          canCreate={guardianCodesOffered(onboarding.data)}
+          badgeless={badgeless}
           unusedCodes={unusedCodes}
         />
 

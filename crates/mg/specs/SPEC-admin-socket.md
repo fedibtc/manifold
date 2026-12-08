@@ -4,9 +4,10 @@
 
 Payment-federation acceptance is the authenticated common setup-payment set; the
 admin surface only observes it. Removed payment scopes stay durable and lazily
-reopen on the first wallet query or payout after restart. Production still
-refuses the `holder_authorization` skip, and the dashboard offers guardian
-codes only where badgeless setup is on.
+reopen on the first wallet query or payout after restart. Production refuses
+the `holder_authorization` skip until Fedi publishes the `badgeless_mg`
+feature-policy flag, except for an MG restored with seats from guardian
+codes.
 
 ## Record justification
 
@@ -64,10 +65,24 @@ verified, subject-bound complete event is durably retained, or when the
 operator explicitly skips it with `SkipHolderAuthorization` to run without a
 badge ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
 The skip records nothing beyond the stage: an MG is badgeless exactly while it
-retains no authorization. It is refused where the Manifold environment does
-not offer badgeless setup (`ManifoldEnvironment::badgeless_mg`), and
-`Onboarding` reports that as `badgeless_mg`, so consumers offer the skip only
-where it can succeed.
+retains no authorization. It is allowed where the network offers
+bring-your-own guardians: the published `badgeless_mg` feature-policy flag,
+or without one the Manifold environment's default
+(`ManifoldEnvironment::badgeless_mg`). It is also allowed, whatever the flag,
+where a restored seat record carries a `seat_grant`: a recovered MG keeps
+serving the seats its guardian codes created, from the backup it already
+has. That exception issues nothing new. It is refused otherwise.
+Before a fleet exists the daemon reads
+that policy once per start from the profile relays, over the policy it
+retained, and retains nothing; a policy it cannot read leaves the default.
+`Onboarding` reports the flag as `badgeless_mg` and, at this stage only, the
+skip decision as `holder_authorization_skippable`, so consumers offer the
+skip exactly where it can succeed. A running fleet reports the flag from its
+live policy. The dashboard offers new guardian codes only where it is on,
+for a badged MG and an MG without a badge alike; with it off, the Guardian
+codes page and its nav item stay while unused codes remain, to view and
+revoke them. That gating is the dashboard's: the grant verbs never consult
+the flag.
 An MG without a badge publishes no advertisement and takes seats only through
 SeatGrants ([SPEC-seat-grant](./SPEC-seat-grant.md)); a later enrolled
 authorization makes it discoverable. An empty or failed fetch without a skip

@@ -40,12 +40,14 @@ afterEach(() => {
 });
 
 describe('AuthorizationPage', () => {
-  it('should show the waiting state with the full key', async () => {
+  // A read that found no approval is a host without a badge, on every network.
+  it('should show a host with no approval as running without a badge, with the full key', async () => {
     vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue(waiting);
     renderPage();
 
     await screen.findByText(MOCK_SERVICE_NOSTR_PUBKEY);
-    expect(screen.getByText(/Not approved yet/i)).toBeTruthy();
+    expect(screen.getByText('No badge connected')).toBeTruthy();
+    expect(screen.queryByText(/Not approved/i)).toBeNull();
   });
 
   // The daemon reports hex; a holder application shows the npub. The operator
@@ -105,9 +107,9 @@ describe('AuthorizationPage', () => {
     expect(screen.getByText(/Guardian codes work as well/)).toBeTruthy();
   });
 
-  // Production, badge connected: guardian codes do not exist there, so the
-  // page must not promise them.
-  it('should not mention guardian codes to a badged host where they are unavailable', async () => {
+  // A badged host where the flag is off has no guardian codes, so the page
+  // must not promise them.
+  it('should not mention guardian codes to a badged host where they are off', async () => {
     vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue({ ...observed, badgeless_mg: false });
     renderPage();
 
@@ -220,26 +222,24 @@ describe('AuthorizationPage', () => {
     expect(screen.getByRole('dialog', { name: 'Renew your approval' })).toBe(dialog);
   });
 
-  it('should offer the guide beside the status, not in the update card, when the host is not approved', async () => {
+  it('should offer the guide once, beside the badge check, when the host has no badge', async () => {
     vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue(waiting);
     renderPage();
 
-    await screen.findByText(/Not approved yet/i);
-    const [trigger] = screen.getAllByRole('button', { name: 'Show me how' });
-    const updateHeading = screen.getByRole('heading', { name: 'Update authorization' });
-
+    await screen.findByText('No badge connected');
     expect(screen.getAllByRole('button', { name: 'Show me how' })).toHaveLength(1);
-    expect(trigger.compareDocumentPosition(updateHeading)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole('button', { name: 'Check for my badge' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Update authorization' })).toBeNull();
   });
 
-  it('should title the guide as a first approval when the host is not approved', async () => {
+  it('should title the guide as adding a badge when the host has none', async () => {
     vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue(waiting);
     renderPage();
 
-    await screen.findByText(/Not approved yet/i);
+    await screen.findByText('No badge connected');
     fireEvent.click(screen.getByRole('button', { name: 'Show me how' }));
 
-    expect(screen.getByRole('dialog', { name: 'Approve your host' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Add a badge' })).toBeTruthy();
   });
 
   it('should link the guardian terms of service without an acceptance date', async () => {

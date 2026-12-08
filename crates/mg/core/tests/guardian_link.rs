@@ -520,6 +520,33 @@ async fn production_keeps_phone_link_off_until_the_policy_turns_it_on() {
     h.fleet.shutdown().await;
 }
 
+/// The bring-your-own-guardians flag rides the same live policy: a running
+/// production MG reports it off until Fedi publishes it, then follows each
+/// publication without a restart. It shares this harness because it is the
+/// fleet's other policy-switched operator feature.
+#[tokio::test]
+async fn a_running_mg_follows_the_published_badgeless_flag() {
+    let h = harness_in(ManifoldEnvironment::Production, Some(ORIGIN)).await;
+    let (publish, policies) = watch::channel(None);
+    h.fleet.bind_feature_policy(policies);
+    assert!(!h.fleet.badgeless_mg());
+    publish.send_replace(Some(policy(None)));
+    assert!(!h.fleet.badgeless_mg());
+    publish.send_replace(Some(policy_with(r#","badgeless_mg":true"#)));
+    assert!(h.fleet.badgeless_mg());
+    publish.send_replace(Some(policy_with(r#","badgeless_mg":false"#)));
+    assert!(!h.fleet.badgeless_mg());
+    h.fleet.shutdown().await;
+
+    let h = harness_in(ManifoldEnvironment::Staging, Some(ORIGIN)).await;
+    let (publish, policies) = watch::channel(None);
+    h.fleet.bind_feature_policy(policies);
+    assert!(h.fleet.badgeless_mg());
+    publish.send_replace(Some(policy_with(r#","badgeless_mg":false"#)));
+    assert!(!h.fleet.badgeless_mg());
+    h.fleet.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_policy_that_turns_phone_link_off_stops_linking_and_alerts() {
     let h = harness(Some(ORIGIN)).await;

@@ -60,3 +60,25 @@ test('should count unused codes and link to them from the Overview', async ({ pa
   await page.getByRole('link', { name: 'Manage guardian codes' }).click();
   await expect(page.getByRole('heading', { name: 'Guardian codes', level: 1 })).toBeVisible();
 });
+
+// With the flag off nothing new is issued, but a code already out stays live
+// until revoked, so the page and its nav item stay while one is unused.
+test('should keep unused codes revocable but offer no new one where the flag is off', async ({
+  page
+}) => {
+  await resetScenario(page, 'guardian-codes-list-production');
+
+  await page.goto('/');
+  await signIn(page);
+
+  await expect(page.getByText('Free setup · 2 unused codes')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Create a guardian code' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Guardian codes', exact: true }).click();
+
+  await expect(page.getByRole('heading', { name: 'Guardian codes', level: 1 })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create a guardian code' })).toHaveCount(0);
+  const row = page.getByRole('row', { name: /Lisbon meetup/ });
+  await row.getByRole('button', { name: 'Revoke' }).click();
+  await page.getByRole('button', { name: 'Revoke code' }).click();
+  await expect(row.getByText('Revoked')).toBeVisible();
+});
