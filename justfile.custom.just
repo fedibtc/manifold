@@ -244,8 +244,9 @@ staging-mg *ARGS:
   admin_addr="127.0.0.1:$admin_port"
   password_file="$data_dir/operator-password"
   bin="$PWD/target/debug/fleet-manager"
+  cli="$PWD/target/debug/fman-cli"
 
-  cargo build -p mg
+  cargo build -p mg -p mg-cli
   (cd operator-ui && pnpm install --frozen-lockfile)
   mkdir -p "$data_dir"
   password="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
@@ -276,7 +277,7 @@ staging-mg *ARGS:
     if ! kill -0 "$mg_pid" 2>/dev/null; then
       wait "$mg_pid"
     fi
-    if "$bin" admin --data-dir "$data_dir" onboard new --if-needed >/dev/null 2>&1; then
+    if "$cli" --data-dir "$data_dir" onboard new --if-needed >/dev/null 2>&1; then
       onboarded=true
       break
     fi
@@ -307,7 +308,7 @@ staging-mg *ARGS:
 
   (
     cd operator-ui
-    exec env MG_ADMIN_PROXY_TARGET="http://$admin_addr" \
+    exec env VITE_MOCKS=off MG_ADMIN_PROXY_TARGET="http://$admin_addr" \
       pnpm --filter mg exec vite --host 127.0.0.1 --port "$ui_port"
   ) &
   ui_pid=$!
@@ -1069,11 +1070,11 @@ staging-mg-trust *ARGS:
   else
     data_dir="$data_dir_base-$instance"
   fi
-  bin="$PWD/target/debug/fleet-manager"
-  if [[ ! -x "$bin" ]]; then
-    cargo build -p mg
+  cli="$PWD/target/debug/fman-cli"
+  if [[ ! -x "$cli" ]]; then
+    cargo build -p mg-cli
   fi
-  onboarding="$($bin admin --data-dir "$data_dir" onboarding)"
+  onboarding="$("$cli" --data-dir "$data_dir" onboarding)"
   subject="$(jq --exit-status --raw-output '.service_nostr_pubkey' <<<"$onboarding")"
   authorization_request="$(jq --compact-output --null-input \
     --arg subject_pubkey "$subject" '{subject_pubkey:$subject_pubkey}')"
@@ -1089,7 +1090,7 @@ staging-mg-trust *ARGS:
   echo "Waiting for MG to observe the published authorization..." >&2
   holder="$(jq --exit-status --raw-output '.holder_pubkey' <<<"$issued")"
   for _ in {1..20}; do
-    onboarding="$($bin admin --data-dir "$data_dir" onboarding)"
+    onboarding="$("$cli" --data-dir "$data_dir" onboarding)"
     if jq --exit-status --arg holder "$holder" \
       '.nostr.holders | index($holder) != null' <<<"$onboarding" >/dev/null; then
       jq '.nostr' <<<"$onboarding"
