@@ -1082,7 +1082,8 @@ made before this authority existed has no device key and grants nothing.
 The same endpoint can also reach web UIs on the MG's host
 ([SPEC-guardian-link: Web UIs on the host](crates/mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)),
 on a separate ALPN, `fedi/fman/guardian-link-forward/1`. The MG serves it only
-while the `guardian_link` policy flag is on and only when the platform package
+while both the `guardian_link` and `guardian_link_forward` policy flags are on
+(the latter off by default in production) and only when the platform package
 names forward targets (`FLEET_MANAGER_FORWARD_TARGETS`); with none it closes
 every connection. The caller names one of the fixed targets and never an
 address: the host's dashboard (`host-ui`), on umbrelOS the page that signs a
@@ -1096,7 +1097,7 @@ manager). So whoever copies the device key can, until the link ends, reach
 the host's login pages from anywhere through the relay and try the host
 password there; with it, they hold the host. The forward checks the link on
 every new connection and closes open ones when the phone is relinked or
-revoked, its hook is rejected for good, or the flag turns off.
+revoked, its hook is rejected for good, or either flag turns off.
 
 ## Reporting
 

@@ -1329,6 +1329,38 @@ mod forward {
     }
 
     #[tokio::test]
+    async fn the_forward_flag_turns_only_the_forward_off() {
+        let h = harness(Some(ORIGIN)).await;
+        let (publish, policies) = watch::channel(None);
+        h.fleet.bind_feature_policy(policies);
+        link_as(&h, 1).await;
+        let router = mg(&h.fleet, host_ui_only().await).await;
+        let (_phone, open) = dial(&router, 1).await;
+        assert!(http(&open, HostUi, &post("x")).await.is_ok());
+
+        // The guardian link stays on; only its forward is switched off.
+        publish.send_replace(Some(policy_with(
+            r#","guardian_link":true,"guardian_link_forward":false"#,
+        )));
+        assert_eq!(refusal(&open).await, Some(ForwardRefusal::Disabled));
+        let (_phone, connection) = dial(&router, 1).await;
+        assert_eq!(refusal(&connection).await, Some(ForwardRefusal::Disabled));
+        assert_eq!(
+            h.fleet.guardian_link_availability(),
+            GuardianLinkAvailability::Ready
+        );
+
+        publish.send_replace(Some(policy_with(
+            r#","guardian_link":true,"guardian_link_forward":true"#,
+        )));
+        let (_phone, connection) = dial(&router, 1).await;
+        assert!(http(&connection, HostUi, &post("x")).await.is_ok());
+
+        router.shutdown().await.unwrap();
+        h.fleet.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn without_a_target_or_a_reachable_one_the_phone_is_told_so() {
         let h = harness(Some(ORIGIN)).await;
         link_as(&h, 1).await;

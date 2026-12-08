@@ -546,6 +546,15 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardian_link: Option<bool>,
 
+    /// Whether MGs forward web UIs on their host to the linked phone, on top
+    /// of `guardian_link`, which must also be on. Optional on the wire:
+    /// absent, the Manifold environment's default applies (on in development
+    /// and staging, off in production). Off closes open forward connections
+    /// and leaves notifications and recovery approval working
+    /// ([`SPEC-guardian-link`](../../mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardian_link_forward: Option<bool>,
+
     /// The delay, in milliseconds, between the consensus units of an MG
     /// seat's fedimintd while it has nothing to order: slow idle rounds
     /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
@@ -650,6 +659,7 @@ pub struct AdmittedFeaturePolicy {
     max_pressure_percent: MaxPressurePercent,
     guardian_transfer_v2: Option<bool>,
     guardian_link: Option<bool>,
+    guardian_link_forward: Option<bool>,
     aleph_idle_round_delay_ms: Option<u64>,
     iroh_legacy_timeouts: bool,
     walletv2_legacy_vote_delay: bool,
@@ -922,6 +932,7 @@ impl FeaturePolicy {
             max_pressure_percent,
             guardian_transfer_v2: content.guardian_transfer_v2,
             guardian_link: content.guardian_link,
+            guardian_link_forward: content.guardian_link_forward,
             aleph_idle_round_delay_ms,
             iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(false),
             walletv2_legacy_vote_delay: content.walletv2_legacy_vote_delay.unwrap_or(false),
@@ -1033,6 +1044,14 @@ impl AdmittedFeaturePolicy {
     #[must_use]
     pub fn guardian_link(&self) -> Option<bool> {
         self.guardian_link
+    }
+
+    /// Return the published guardian-link forward flag. `None` when the
+    /// event omits it; the Manifold environment then supplies the default
+    /// (`ManifoldEnvironment::guardian_link_forward`).
+    #[must_use]
+    pub fn guardian_link_forward(&self) -> Option<bool> {
+        self.guardian_link_forward
     }
 
     /// Return the delay, in milliseconds, between a seat's consensus units
