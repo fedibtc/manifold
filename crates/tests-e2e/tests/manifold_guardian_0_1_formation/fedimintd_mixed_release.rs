@@ -1,11 +1,12 @@
-//! MGs of the previous release, whose seats run fedimintd 0.12, and MGs of
-//! this release, whose seats run the 0.13 line, form one federation through
-//! DKG and finish sessions together, before and after the policy turns on
-//! the 0.13 line's kill switches and slow idle rounds.
+//! MGs of the previous release and MGs of this release form one federation
+//! through DKG and finish sessions together, before and after the policy
+//! turns on the 0.13 line's kill switches and slow idle rounds. The previous
+//! release's seats run fedimintd 0.12, or the 0.13 line at an earlier fork
+//! revision; this release's seats run the 0.13 line at its own revision.
 //!
-//! The previous release runs every behaviour the kill switches restore, so
-//! the federation runs with each switch off on some guardians and in effect
-//! on others throughout.
+//! Guardians on the two releases differ in which switches they honour and
+//! what their fedimintd does without them, so the federation runs with
+//! switches in effect on some guardians and not on others throughout.
 
 use super::*;
 
@@ -123,11 +124,15 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
         .count();
     let previous = releases
         .iter()
-        .filter(|(version, _)| version.starts_with("0.12."))
+        .filter(|(version, hash)| {
+            version.starts_with("0.12.")
+                || (version == FEDIMINTD_VERSION && hash != FEDIMINTD_SOURCE_REV)
+        })
         .count();
     anyhow::ensure!(
         previous == PREVIOUS_RELEASE_MGS && current == GUARDIAN_COUNT - PREVIOUS_RELEASE_MGS,
-        "guardians run {releases:?}, expected {PREVIOUS_RELEASE_MGS} on 0.12 and the rest on \
+        "guardians run {releases:?}, expected {PREVIOUS_RELEASE_MGS} on 0.12 or another \
+         {FEDIMINTD_VERSION} revision and the rest on \
          {FEDIMINTD_VERSION} at {FEDIMINTD_SOURCE_REV}"
     );
     let lines = guardian_dkg_lines(&observer).await?;

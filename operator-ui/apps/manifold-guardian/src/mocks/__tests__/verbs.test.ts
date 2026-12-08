@@ -124,9 +124,20 @@ describe('staged onboarding dispatch', () => {
     const refused = dispatch('SkipHolderAuthorization') as { Err: { message: string } };
 
     expect(refused.Err.message).toMatch(/without a badge/);
-    expect((dispatch('Onboarding') as { Ok: { stage: string } }).Ok.stage).toBe(
-      'holder_authorization'
-    );
+    const status = (dispatch('Onboarding') as { Ok: Record<string, unknown> }).Ok;
+    expect(status.stage).toBe('holder_authorization');
+    expect(status.holder_authorization_skippable).toBe(false);
+  });
+
+  // The setup wizard offers the skip from this field alone; it exists only at
+  // the step where the skip applies.
+  it('should report the skip as allowed at the authorization step only', () => {
+    onboardToAuthorizationStage();
+    const waiting = (dispatch('Onboarding') as { Ok: Record<string, unknown> }).Ok;
+    expect(waiting.holder_authorization_skippable).toBe(true);
+
+    const skipped = (dispatch('SkipHolderAuthorization') as { Ok: Record<string, unknown> }).Ok;
+    expect(skipped).not.toHaveProperty('holder_authorization_skippable');
   });
 
   it('should stop serving the refresh once the authorization question is settled', () => {

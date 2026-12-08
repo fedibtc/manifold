@@ -1,7 +1,17 @@
-import type { OnboardingResponse } from '@operator-ui/types';
+import type {
+  ListSeatGrantsResponse,
+  OnboardingResponse,
+  SeatGrantStatus
+} from '@operator-ui/types';
 import { describe, expect, it } from 'vitest';
 import { MOCK_HOLDER_PUBKEY, MOCK_SERVICE_NOSTR_PUBKEY } from '@/mocks/world/keys';
-import { buildAuthorizationRequest, isAuthorized, isBadgeless } from '@/shared/utils/authorization';
+import {
+  buildAuthorizationRequest,
+  guardianCodesOffered,
+  guardianCodesShown,
+  isAuthorized,
+  isBadgeless
+} from '@/shared/utils/authorization';
 
 const waiting: OnboardingResponse = {
   stage: 'holder_authorization',
@@ -61,20 +71,72 @@ describe('isAuthorized', () => {
 });
 
 describe('isBadgeless', () => {
-  it('should be true for a host with no authorization where badgeless setup exists', () => {
-    expect(isBadgeless(waiting)).toBe(true);
+  const running = { ...waiting, stage: 'complete' as const };
+
+  // Past the badge step only the skip leaves a host without an authorization,
+  // whatever the flag says now.
+  it('should be true for a set-up host with no authorization, flag on or off', () => {
+    expect(isBadgeless(running)).toBe(true);
+    expect(isBadgeless({ ...running, badgeless_mg: false })).toBe(true);
+    expect(isBadgeless({ ...running, stage: 'initial_offer' })).toBe(true);
   });
 
-  // In production a missing authorization is a problem to fix, not a mode.
-  it('should be false where the network offers no badgeless setup', () => {
-    expect(isBadgeless({ ...waiting, badgeless_mg: false })).toBe(false);
+  // At the badge step nothing is decided yet.
+  it('should be false at the badge step', () => {
+    expect(isBadgeless(waiting)).toBe(false);
   });
 
   it('should be false once a badge is connected', () => {
-    expect(isBadgeless(observed)).toBe(false);
+    expect(isBadgeless({ ...observed, stage: 'complete' })).toBe(false);
   });
 
   it('should be false with no response at all', () => {
     expect(isBadgeless(undefined)).toBe(false);
+  });
+});
+
+describe('guardianCodesOffered', () => {
+  const badged = { ...observed, stage: 'complete' as const };
+  const badgeless = { ...waiting, stage: 'complete' as const };
+
+  it('should follow the flag for a badged host and a host without a badge alike', () => {
+    expect(guardianCodesOffered({ ...badged, badgeless_mg: true })).toBe(true);
+    expect(guardianCodesOffered({ ...badged, badgeless_mg: false })).toBe(false);
+    expect(guardianCodesOffered({ ...badgeless, badgeless_mg: true })).toBe(true);
+    // No exception for a host without a badge: the flag off stops new codes.
+    expect(guardianCodesOffered({ ...badgeless, badgeless_mg: false })).toBe(false);
+  });
+
+  it('should be false with no response at all', () => {
+    expect(guardianCodesOffered(undefined)).toBe(false);
+  });
+});
+
+describe('guardianCodesShown', () => {
+  const off = { ...waiting, stage: 'complete' as const, badgeless_mg: false };
+  const grants = (...states: SeatGrantStatus[]): ListSeatGrantsResponse => ({
+    grants: states.map((status, index) => ({
+      grant_nonce: `nonce-${index}`,
+      label: null,
+      issued_at: 0,
+      status
+    }))
+  });
+  const unused: SeatGrantStatus = { state: 'unused', uri: 'manifold:seat-grant?x' };
+
+  it('should show where the flag is on, before any code exists', () => {
+    expect(guardianCodesShown({ ...off, badgeless_mg: true }, grants())).toBe(true);
+    expect(guardianCodesShown({ ...off, badgeless_mg: true }, undefined)).toBe(true);
+  });
+
+  // Flag off: an unused code is still live, so it must stay visible to
+  // revoke; used and revoked codes alone do not keep the page.
+  it('should show with the flag off only while an unused code remains', () => {
+    expect(guardianCodesShown(off, grants({ state: 'revoked' }, unused))).toBe(true);
+    expect(
+      guardianCodesShown(off, grants({ state: 'revoked' }, { state: 'used', seat_id: 'seat-1' }))
+    ).toBe(false);
+    expect(guardianCodesShown(off, grants())).toBe(false);
+    expect(guardianCodesShown(off, undefined)).toBe(false);
   });
 });

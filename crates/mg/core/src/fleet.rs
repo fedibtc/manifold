@@ -674,7 +674,8 @@ impl Fleet {
     }
 
     /// Supply the admitted feature policy whose switches the fleet's
-    /// operator features read: the guardian link and ecash payouts. Set once;
+    /// operator features read: the guardian link, ecash payouts and
+    /// bring-your-own guardians. Set once;
     /// a second call is ignored.
     pub fn bind_feature_policy(
         &self,
@@ -702,6 +703,18 @@ impl Fleet {
         tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
     > {
         self.feature_policy.get().cloned()
+    }
+
+    /// Whether this network offers bring-your-own guardians, from the
+    /// feature policy this MG holds now, or its Manifold environment's default
+    /// ([`REQ-bring-your-own-guardians`](../../../../specs/REQ-bring-your-own-guardians.md)).
+    /// It gates nothing in the daemon: an MG that already runs without a badge
+    /// keeps issuing guardian codes when the flag turns off.
+    pub fn badgeless_mg(&self) -> bool {
+        self.config().manifold_environment.badgeless_mg(
+            self.feature_policy()
+                .and_then(|policy| policy.badgeless_mg()),
+        )
     }
 
     pub fn identity(&self) -> &RootMnemonic {

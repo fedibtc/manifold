@@ -21,8 +21,10 @@ export const SetupAuthorization = ({ onSettled }: SetupAuthorizationProps) => {
   const refresh = useRefreshAuthorization();
   const skip = useSkipHolderAuthorization();
   const authorized = isAuthorized(onboarding.data);
-  // Off in production until bring-your-own guardians ships.
-  const badgeless = onboarding.data?.badgeless_mg === true;
+  // The daemon's own decision: the bring-your-own-guardians flag, or a restored
+  // seat that came from a guardian code. Only the flag offers new codes.
+  const skippable = onboarding.data?.holder_authorization_skippable === true;
+  const codesOffered = onboarding.data?.badgeless_mg === true;
   // One guard for the timer and the manual continue button landing together.
   const hasSettled = useRef(false);
 
@@ -105,18 +107,28 @@ export const SetupAuthorization = ({ onSettled }: SetupAuthorizationProps) => {
 
       {/* The badgeless route sits below the badge steps and stays quiet: most
           hosts should take the badge path. */}
-      {badgeless ? (
+      {skippable ? (
         <section className={styles.alternative} aria-labelledby="setup-without-badge">
           <h2 id="setup-without-badge" className={styles.alternativeTitle}>
             No Trusted badge?
           </h2>
 
-          <p className={styles.hint}>
-            Hosting for yourself or people you know? Set this host up without a badge. Federation
-            Ambassadors you give a guardian code to can still add it to their federation, free. It
-            won’t appear in Fedi-verified selection, so there is no seat price to set. You can add a
-            badge later on the Guardian badge page.
-          </p>
+          {codesOffered ? (
+            <p className={styles.hint}>
+              Hosting for yourself or people you know? Set this host up without a badge. Federation
+              Ambassadors you give a guardian code to can still add it to their federation, free. It
+              won’t appear in Fedi-verified selection, so there is no seat price to set. You can add
+              a badge later on the Guardian badge page.
+            </p>
+          ) : (
+            // Flag off, yet a restored seat came from a guardian code: the
+            // host keeps serving it, but cannot issue new codes.
+            <p className={styles.hint}>
+              This host was restored with seats that came from guardian codes. Set it up without a
+              badge to keep serving them. It won’t appear in Fedi-verified selection. You can add a
+              badge later on the Guardian badge page.
+            </p>
+          )}
 
           <div className={styles.actions}>
             <Button variant="secondary" size="small" loading={skip.isPending} onClick={handleSkip}>

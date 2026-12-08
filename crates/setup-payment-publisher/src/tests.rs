@@ -149,6 +149,20 @@ fn manifest_keeps_the_guardian_link_flag() {
     }
 }
 
+#[test]
+fn manifest_keeps_the_badgeless_flag() {
+    let temp = TempDir::new().unwrap();
+    for enabled in [true, false] {
+        let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+        content["badgeless_mg"] = serde_json::json!(enabled);
+        let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+        assert_eq!(
+            read_content(&path).unwrap().legacy_features.badgeless_mg,
+            Some(enabled)
+        );
+    }
+}
+
 /// The fedimintd switches pass through the publisher unchanged, and an idle
 /// round delay outside what fedimintd's session timeout allows is refused
 /// rather than signed.

@@ -45,14 +45,66 @@ const requested = (call: ReturnType<typeof renderAt>) =>
 
 afterEach(() => vi.restoreAllMocks());
 
-it('should send the host to the Overview and read no codes where codes are off', async () => {
+const badged = { stage: 'complete', nostr: { state: 'authorization_observed' } };
+
+// Flag off: the page lives only while an unused code remains to view or
+// revoke, for a badged host and a host without a badge alike.
+it.each([
+  ['no code was issued', []],
+  ['every code is used or revoked', [{ ...unused, status: { state: 'revoked' } }]]
+] as const)('should send the operator to the Overview where codes are off and %s', async (_n, grants) => {
   const call = renderAt((request) =>
-    request === 'Onboarding' ? { badgeless_mg: false } : { grants: [] }
+    request === 'Onboarding' ? { ...badged, badgeless_mg: false } : { grants }
   );
 
   await screen.findByText('Overview page');
-  expect(requested(call)).not.toContain('ListSeatGrants');
   expect(requested(call)).not.toContain('ShowCapacity');
+});
+
+it.each([
+  ['a badged host', badged],
+  ['a host without a badge', { stage: 'complete', nostr: { state: 'checking' } }]
+])('should let %s view and revoke unused codes, but not create one, where codes are off', async (_n, host) => {
+  renderAt((request) => {
+    if (request === 'Onboarding') return { ...host, badgeless_mg: false };
+    if (request === 'ListSeatGrants') return { grants: [unused] };
+    if (request === 'ShowCapacity') return { available_slots: 2 };
+    return {};
+  });
+
+  expect(await screen.findByRole('button', { name: 'Show code' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Create a guardian code' })).toBeNull();
+  expect(screen.queryByText('Overview page')).toBeNull();
+});
+
+// A failed list read is not proof there is nothing to revoke: the page stays
+// and says so.
+it('should stay on the page when the code list cannot be read where codes are off', async () => {
+  renderAt((request) => {
+    if (request === 'Onboarding') return { ...badged, badgeless_mg: false };
+    if (request === 'ListSeatGrants') return Promise.reject(new Error('daemon restarting'));
+    if (request === 'ShowCapacity') return { available_slots: 2 };
+    return {};
+  });
+
+  expect(await screen.findByRole('heading', { name: 'Guardian codes' })).toBeTruthy();
+  expect(screen.queryByText('Overview page')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Create a guardian code' })).toBeNull();
+});
+
+// Where the flag is on, the list is not needed to decide, and create shows
+// before any code exists.
+it('should offer create where codes are on, with no code yet', async () => {
+  renderAt((request) => {
+    if (request === 'Onboarding') return { ...badged, badgeless_mg: true };
+    if (request === 'ListSeatGrants') return { grants: [] };
+    if (request === 'ShowCapacity') return { available_slots: 2 };
+    return {};
+  });
+
+  expect(await screen.findByRole('button', { name: 'Create a guardian code' })).toBeTruthy();
+  expect(await screen.findByText(/Create one when/)).toBeTruthy();
 });
 
 it('should show nothing and read no codes until onboarding answers', async () => {

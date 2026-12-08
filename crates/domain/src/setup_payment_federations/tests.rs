@@ -68,6 +68,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             guardian_transfer_v2: None,
             guardian_link: None,
             guardian_link_forward: None,
+            badgeless_mg: None,
             aleph_idle_round_delay_ms: None,
             iroh_legacy_timeouts: None,
             walletv2_legacy_vote_delay: None,
@@ -276,6 +277,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 guardian_transfer_v2: None,
                 guardian_link: None,
                 guardian_link_forward: None,
+                badgeless_mg: None,
                 aleph_idle_round_delay_ms: None,
                 iroh_legacy_timeouts: None,
                 walletv2_legacy_vote_delay: None,
@@ -1251,6 +1253,34 @@ fn guardian_link_is_absent_unless_the_policy_sets_it() {
     assert_eq!(
         admitted(r#","guardian_link":"yes""#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
+#[test]
+fn badgeless_mg_is_absent_unless_the_policy_sets_it() {
+    let raw = |field: &str| {
+        format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+        )
+    };
+    let flag = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(raw(field).as_bytes())
+            .map(|admitted| admitted.features().badgeless_mg())
+    };
+    assert_eq!(flag(""), Ok(None));
+    assert_eq!(flag(r#","badgeless_mg":false"#), Ok(Some(false)));
+    assert_eq!(flag(r#","badgeless_mg":true"#), Ok(Some(true)));
+    assert_eq!(
+        flag(r#","badgeless_mg":"yes""#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+    // Absent stays absent when a publisher writes the policy back out, so an
+    // environment default is never frozen into a publication.
+    let content: SetupPaymentFederationsContent = serde_json::from_str(&raw("")).unwrap();
+    assert!(
+        !serde_json::to_string(&content)
+            .unwrap()
+            .contains("badgeless_mg")
     );
 }
 

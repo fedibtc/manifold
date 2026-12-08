@@ -551,10 +551,18 @@ fn a_published_guardian_link_flag_wins_over_the_environment_default() {
 }
 
 #[test]
-fn badgeless_setup_is_off_only_in_production() {
-    assert!(ManifoldEnvironment::Development.badgeless_mg());
-    assert!(ManifoldEnvironment::Staging.badgeless_mg());
-    assert!(!ManifoldEnvironment::Production.badgeless_mg());
+fn a_published_badgeless_flag_wins_over_the_environment_default() {
+    for environment in [
+        ManifoldEnvironment::Development,
+        ManifoldEnvironment::Staging,
+        ManifoldEnvironment::Production,
+    ] {
+        assert!(environment.badgeless_mg(Some(true)));
+        assert!(!environment.badgeless_mg(Some(false)));
+    }
+    assert!(ManifoldEnvironment::Development.badgeless_mg(None));
+    assert!(ManifoldEnvironment::Staging.badgeless_mg(None));
+    assert!(!ManifoldEnvironment::Production.badgeless_mg(None));
 }
 
 #[test]

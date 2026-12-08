@@ -68,7 +68,7 @@ const onboarding = (
   service_pubkey: '02a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9',
   service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
   nostr,
-  // As in development and staging; the production scenario turns it off.
+  // As in development and staging; the '-production' scenarios turn it off.
   badgeless_mg: true,
   fman_version
 });
@@ -517,14 +517,14 @@ const builders = {
     // so there is no latest release to compare against yet.
     onboarding: onboarding({ state: 'checking' }, version({ latest: null }))
   }),
-  // Production: no badgeless path, so a missing approval is a problem to report.
+  // A completed relay read found no approval: the host runs without a badge.
   'awaiting-authorization': () => ({
     ...base(),
     relayAuthorization: 'absent',
     seats: [],
     paymentFederations: [],
     price: null,
-    onboarding: { ...onboarding(), badgeless_mg: false }
+    onboarding: onboarding()
   }),
   'setup-awaiting-authorization': () => ({
     ...base(),
@@ -538,7 +538,7 @@ const builders = {
       minimum_max_seats: 0
     }
   }),
-  // Production, before bring-your-own guardians ships: no badgeless path.
+  // A network where the bring-your-own-guardians flag is off: no badgeless path.
   'setup-awaiting-authorization-production': () => ({
     ...base(),
     seats: [],
@@ -564,16 +564,15 @@ const builders = {
       minimum_max_seats: 0
     }
   }),
-  // No stored authorization and no relay read since startup, in production: an
-  // operator who has not asked for a read yet. It is not advertised, and the
-  // Overview says so. The badgeless counterpart is 'badgeless-ready'.
+  // No stored authorization and no relay read since startup: an operator who
+  // has not asked for a read yet, so the host runs without a badge.
   'authorization-checking': () => ({
     ...base(),
     relayAuthorization: 'absent',
     seats: [],
     paymentFederations: [],
     price: null,
-    onboarding: { ...onboarding({ state: 'checking' }), badgeless_mg: false }
+    onboarding: onboarding({ state: 'checking' })
   }),
   // The relay refused the read. Distinct from an absent authorization: the fleet
   // may or may not be authorized, and the operator is the one who can act.
@@ -595,8 +594,8 @@ const builders = {
     price: null,
     onboarding: authorized
   }),
-  // Production with a badge: the host is approved, and the network offers no
-  // guardian codes.
+  // A badged host where the bring-your-own-guardians flag is off: no guardian
+  // codes.
   'authorization-observed-production': () => ({
     ...base(),
     seats: [],
@@ -652,6 +651,16 @@ const builders = {
     ],
     price: SEAT_PRICE_MSAT,
     onboarding: authorized,
+    seatGrants: issuedGrants()
+  }),
+  // The same codes after the bring-your-own-guardians flag turned off: the
+  // unused ones stay to view and revoke, and no new one can be created.
+  'guardian-codes-list-production': () => ({
+    ...base(),
+    seats: [grantSeat()],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: { ...authorized, badgeless_mg: false },
     seatGrants: issuedGrants()
   }),
   // Every seat this host can take is taken: a code still issues, but no FA can
@@ -1196,7 +1205,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup']
   },
   'awaiting-authorization': {
-    desc: 'Onboarded, but no holder has authorized it yet — the QR step is still waiting.',
+    desc: 'Onboarded, and a relay read found no authorization: the host runs without a badge.',
     affects: ['setup', 'authorization', 'backup', 'overview']
   },
   'setup-awaiting-authorization': {
@@ -1204,7 +1213,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup']
   },
   'setup-awaiting-authorization-production': {
-    desc: 'Production network at the authorization step. Setup offers no way to continue without a badge.',
+    desc: 'Authorization step where the bring-your-own-guardians flag is off, as in production until Fedi publishes it. Setup offers no way to continue without a badge.',
     affects: ['setup']
   },
   'setup-initial-offer': {
@@ -1212,7 +1221,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup']
   },
   'authorization-checking': {
-    desc: 'No stored authorization and no relay read since startup, as on a host set up without a badge. The Overview raises the not-approved item.',
+    desc: 'No stored authorization and no relay read since startup, as on a host set up without a badge.',
     affects: ['setup', 'authorization', 'overview']
   },
   'authorization-relay-error': {
@@ -1224,7 +1233,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup', 'authorization', 'backup', 'overview']
   },
   'authorization-observed-production': {
-    desc: 'Production network, host approved. Nothing mentions guardian codes, which production does not offer.',
+    desc: 'Host approved where the bring-your-own-guardians flag is off. Nothing mentions guardian codes.',
     affects: ['authorization', 'overview']
   },
   'authorization-read-error': {
@@ -1254,6 +1263,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   'guardian-codes-list': {
     desc: 'Badged host with one sold seat and four guardian codes: two unused, one used for a running seat, one revoked.',
     affects: ['guardian-codes', 'seats']
+  },
+  'guardian-codes-list-production': {
+    desc: 'The guardian-codes-list codes after the bring-your-own-guardians flag turned off. Unused codes stay to view and revoke; Create is hidden.',
+    affects: ['guardian-codes', 'overview']
   },
   'guardian-codes-no-free-seats': {
     desc: 'The guardian code list on a host whose seat limit is reached; a new code cannot be used until a seat frees up.',
