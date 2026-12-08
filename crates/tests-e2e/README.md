@@ -225,7 +225,11 @@ and logs to diagnose the unsupported transition.
 
 `manifold_guardian_0_1_forms_four_guardians_from_codes_under_defe` checks
 that a federation formed from guardian codes commits the Manifold modules and
-`fedi-social`. The ignored
+`fedi-social`. A member then backs up to `fedi-social` and starts a
+recovery. Phones link to as many MGs as the module's threshold needs, each
+fetches the member's video through its MG, and approves. Another phone is
+refused by a linked MG. The member decrypts their seed from the shares of
+exactly the guardians that approved (`guardian_link_recovery.rs`). The ignored
 `previous_release_mgs_cannot_take_a_code_based_seat_under_defe` test takes
 the previous release's executable in `MG_UPGRADE_FROM_BIN`: that release
 issues no code, and refuses to start on the database of an MG that issued
