@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, vi } from 'vitest';
+import { useSeatGrants } from '@/features/guardian-codes/api/hooks/use-seat-grants/useSeatGrants';
 import { useGuardianLink } from '@/features/phone-link/api/hooks/use-guardian-link/useGuardianLink';
 import { useSupportChat } from '@/features/support/api/hooks/use-support-chat/useSupportChat';
 import { useOnboarding } from '@/shared/api/hooks/use-onboarding/useOnboarding';
@@ -11,11 +12,27 @@ import { NAV_ITEMS } from '../nav-config';
 vi.mock('@/features/support/api/hooks/use-support-chat/useSupportChat');
 vi.mock('@/features/phone-link/api/hooks/use-guardian-link/useGuardianLink');
 vi.mock('@/shared/api/hooks/use-onboarding/useOnboarding');
+vi.mock('@/features/guardian-codes/api/hooks/use-seat-grants/useSeatGrants');
 
-const guardianCodesOffered = (badgelessMg: boolean | undefined) =>
+// A running host with a badge unless told otherwise; `badgelessMg` is the
+// network's flag.
+const guardianCodesOffered = (
+  badgelessMg: boolean | undefined,
+  nostr: { state: string } = { state: 'authorization_observed' }
+) =>
   vi.mocked(useOnboarding).mockReturnValue({
-    data: badgelessMg === undefined ? undefined : { badgeless_mg: badgelessMg }
+    data:
+      badgelessMg === undefined
+        ? undefined
+        : { stage: 'complete', badgeless_mg: badgelessMg, nostr }
   } as ReturnType<typeof useOnboarding>);
+
+// The codes this host issued, by status; undefined until the list loads.
+const seatGrants = (states: string[] | undefined) =>
+  vi.mocked(useSeatGrants).mockReturnValue({
+    data:
+      states === undefined ? undefined : { grants: states.map((state) => ({ status: { state } })) }
+  } as ReturnType<typeof useSeatGrants>);
 
 const phoneStatus = (data: unknown) =>
   vi.mocked(useGuardianLink).mockReturnValue({ data } as ReturnType<typeof useGuardianLink>);
@@ -35,6 +52,7 @@ beforeEach(() => {
   unread(undefined);
   phoneStatus({ availability: 'ready', link: activePhone, offer: null });
   guardianCodesOffered(true);
+  seatGrants([]);
 });
 
 it('should render a link for every configured nav item', () => {
@@ -128,15 +146,41 @@ it('should show Guardian codes where the network offers badgeless setup', () => 
   );
 });
 
-// Production keeps guardian codes off until the whole path ships, like the
-// Overview's Seat availability card does.
+// Where the flag is off there are no new codes to create, so the page shows
+// only while unused codes remain to view or revoke.
 it.each([
-  ['the network does not offer them', false],
-  ['onboarding has not loaded', undefined]
-])('should hide Guardian codes when %s', (_name, badgelessMg) => {
+  ['the flag is off and no code was issued', false, []],
+  ['the flag is off and every code is used or revoked', false, ['used', 'revoked']],
+  ['the code list has not loaded', false, undefined],
+  ['onboarding has not loaded', undefined, undefined]
+])('should hide Guardian codes when %s', (_name, badgelessMg, states) => {
   guardianCodesOffered(badgelessMg);
+  seatGrants(states);
   renderItems();
 
   expect(screen.queryByRole('link', { name: 'Guardian codes' })).toBeNull();
   expect(screen.getByRole('link', { name: 'Seats' })).toBeInTheDocument();
+});
+
+// Badged and without a badge alike: an unused code is live until revoked.
+it.each([
+  ['a badged host', { state: 'authorization_observed' }],
+  ['a host without a badge', { state: 'checking' }]
+])('should keep Guardian codes with the flag off while %s holds an unused code', (_n, nostr) => {
+  guardianCodesOffered(false, nostr);
+  seatGrants(['revoked', 'unused']);
+  renderItems();
+
+  expect(screen.getByRole('link', { name: 'Guardian codes' })).toBeInTheDocument();
+});
+
+// The list is read only where the flag alone does not decide.
+it('should read the code list only once onboarding shows the flag off', () => {
+  guardianCodesOffered(true);
+  renderItems();
+  expect(useSeatGrants).toHaveBeenLastCalledWith(false);
+
+  guardianCodesOffered(false);
+  renderItems();
+  expect(useSeatGrants).toHaveBeenLastCalledWith(true);
 });

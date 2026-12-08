@@ -74,6 +74,13 @@ notifications and recovery approval keep working. If you omit it, each
 environment's default applies: on in development and staging, off in
 production.
 
+To turn on bring-your-own guardians on MGs (setup without a badge, and creating
+guardian codes), set `"badgeless_mg": true` in the policy file; set
+`false` to stop offering them. If you omit the flag, each environment's
+default applies: on in development and staging, off in production. With it
+off, codes already issued and unused stay listed so the operator can revoke
+them.
+
 The bundled fedimintd's switches are optional and off when omitted
 ([SPEC-setup-payment-federations](../../specs/SPEC-setup-payment-federations.md)):
 `"aleph_idle_round_delay_ms"` (1 to 900) slows idle consensus rounds,

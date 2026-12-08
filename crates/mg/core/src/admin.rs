@@ -698,7 +698,7 @@ fn fleet_status_json(fleet: &Fleet, directory: &DirectoryPresence) -> Value {
         &env!("CARGO_PKG_VERSION")
             .parse::<MgVersion>()
             .expect("workspace package version is valid SemVer"),
-        fleet.config().manifold_environment.badgeless_mg(),
+        fleet.badgeless_mg(),
     )
 }
 
@@ -1011,9 +1011,10 @@ pub fn onboarding_json(
         "service_pubkey": service_pubkey,
         "service_nostr_pubkey": directory.service_nostr_pubkey.to_string(),
         "nostr": status,
-        // Whether this environment lets an MG run without a badge
-        // (`ManifoldEnvironment::badgeless_mg`). The dashboard shows the
-        // badgeless setup path and states only when it does.
+        // Whether this network offers bring-your-own guardians: the published
+        // feature-policy flag, or the environment default
+        // (`ManifoldEnvironment::badgeless_mg`). The dashboard offers the skip
+        // and, to a host with a badge, guardian codes only when it does.
         "badgeless_mg": badgeless_mg,
         "fman_version": {
             "current": current_mg_version.to_string(),

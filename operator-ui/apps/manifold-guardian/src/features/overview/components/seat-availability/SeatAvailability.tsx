@@ -5,9 +5,12 @@ import styles from './SeatAvailability.module.css';
 
 interface SeatAvailabilityProps {
   priceMsat: number | null;
-  /** Whether the network offers guardian codes at all (`badgeless_mg`). */
+  /** Whether the guardian codes row shows (`guardianCodesShown`). */
   guardianCodes: boolean;
-  authorized: boolean;
+  /** Whether new codes are offered (`guardianCodesOffered`). */
+  canCreate: boolean;
+  /** The host runs without a badge (`isBadgeless`). */
+  badgeless: boolean;
   /** Absent while the guardian code list has not answered. */
   unusedCodes: number | undefined;
 }
@@ -19,15 +22,15 @@ const describeCodes = (unusedCodes: number | undefined) =>
 
 // The ways a seat reaches this host. A badge adds Fedi-verified selection
 // beside guardian codes; without one, guardian codes are the whole offer and
-// there is no price to set (REQ-bring-your-own-guardians). Where the network
-// offers no guardian codes, Fedi-verified selection is the only way, badge or not.
+// there is no price to set (REQ-bring-your-own-guardians). Where this host offers
+// no guardian codes, Fedi-verified selection is the only way.
 export const SeatAvailability = ({
   priceMsat,
   guardianCodes,
-  authorized,
+  canCreate,
+  badgeless,
   unusedCodes
 }: SeatAvailabilityProps) => {
-  const badgeless = guardianCodes && !authorized;
   const codes = guardianCodes ? (
     <div className={styles.row}>
       <div className={styles.text}>
@@ -41,7 +44,7 @@ export const SeatAvailability = ({
       <span className={styles.value}>{describeCodes(unusedCodes)}</span>
 
       <Link to="/guardian-codes" className={styles.link}>
-        {unusedCodes === 0 ? 'Create a guardian code' : 'Manage guardian codes'}
+        {canCreate && unusedCodes === 0 ? 'Create a guardian code' : 'Manage guardian codes'}
       </Link>
     </div>
   ) : null;
