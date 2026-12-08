@@ -133,6 +133,13 @@ Only the old address can authorize `federations`, `telemetry_registration_url`, 
 For example, the feature key can stop MGs from taking new seats, but cannot lower
 the fee floor or redirect telemetry enrollment.
 
+Every feature flag and kill switch in this policy must take effect on running
+MGs and their seats at the MG's next policy poll, without operator
+involvement, since a switch that waits for an operator restart or update
+cannot be relied on in an incident. A seat's fedimintd owns its switches: it
+applies each one it receives live, and if a switch ever cannot be applied
+live, fedimintd restarts itself. The MG never restarts a seat for a switch.
+
 The feature event follows the same signature, exact identifier, future-skew and
 NIP-01 replacement rules as the payment event, with its own 16 KiB content
 limit and independent durable high-water mark. Once admitted, the complete
@@ -297,6 +304,11 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   or one newer than `fman_version`, rejects the publication like any other
   invalid field. MG and FA releases from 0.1.1 on admit unknown fields and
   ignore it;
+- `rollout`, an object of staged rollout schedules of MG features by feature
+  name ([Staged rollouts](#staged-rollouts)). Optional: absent, or a feature
+  absent from it, schedules nothing. MG and FA releases before 0.1.23 admit
+  unknown fields and ignore it; later ones reject a publication with an
+  invalid schedule like any other invalid field;
 - `guardian_link`, a boolean that turns on the MG's guardian link (mobile notifications)
   ([SPEC-guardian-link](../crates/mg/specs/SPEC-guardian-link.md#enabling-mobile-notifications)).
   Optional: absent means the Manifold environment's default, on in
@@ -312,12 +324,15 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
 - `iroh_legacy_timeouts` and `walletv2_legacy_vote_delay`, booleans that
   turn off a fedimint 0.13 behaviour in the MG's seats. Each restores what
   fedimint 0.12 did, so publishing `true` is the rollback of that behaviour.
-  `iroh_legacy_timeouts` starts each seat's fedimintd with 0.12's iroh QUIC
-  timeouts, 60 seconds idle and 30 seconds keep-alive instead of 5 and 1;
-  a seat takes a change when its fedimintd next starts.
+  `iroh_legacy_timeouts` gives each seat's new iroh API and client
+  connections 0.12's QUIC timeouts, 60 seconds idle and 30 seconds
+  keep-alive instead of 5 and 1; connections already open keep theirs until
+  they reconnect. The seats' guardian-to-guardian endpoint has 0.12's
+  timeouts whatever the switch says, because 0.13's 5 seconds cut guardians
+  off from peers that answer late.
   `walletv2_legacy_vote_delay` makes each seat vote the walletv2 block count
-  one block further behind the chain tip, as 0.12 does; MGs apply a change
-  to their running seats without restarting them. Guardians with a switch
+  one block further behind the chain tip, as 0.12 does. MGs apply a change
+  of either to their running seats without restarting them. Guardians with a switch
   on and guardians with it off agree on every consensus outcome. Optional:
   absent means off in every environment. MGs before the 0.13 line run 0.12
   and ignore both, as do FAs that admit unknown fields;
@@ -330,6 +345,26 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   Optional: absent means off in every environment. MGs whose fedimintd reads
   one message at a time anyway ignore it, as do FAs that admit unknown
   fields;
+- `seat_runtime`, how MGs run their seats' guardians
+  ([ARCH-manifold-guardian-seat-processes](../crates/mg/specs/ARCH-manifold-guardian-seat-processes.md)):
+  `per_process`, each seat's fedimintd as its own process;
+  `single_process`, every seat in one seats-host process with its own
+  database; or `single_process_shared_db`, every seat in one seats-host
+  process with its database in a partition of the MG's one shared RocksDB
+  ([ARCH-manifold-guardian-storage](../crates/mg/specs/ARCH-manifold-guardian-storage.md)).
+  Under the other two runtimes, an MG moves every seat back to its own
+  database, so publishing one of them is the rollback; MG 0.1.22 and
+  earlier cannot start a seat still in the shared store, so an MG is
+  downgraded only once its `seats/shared` directory is gone. An MG switches
+  when it admits a policy that changes the runtime, without restarting
+  itself: it stops every seat's guardian, moves the seats' databases, and
+  starts the guardians again under the new runtime. It waits, retrying
+  every minute, while a seat's DKG runs or a seat waits for a guardian
+  that a transfer brings.
+  Optional: absent means
+  `per_process`. A value an MG does not know also means `per_process`, so a
+  later runtime never makes an older MG refuse the policy; MGs before the
+  setting and FAs ignore it;
 - `ecash_payouts_disabled`, a boolean that stops MGs from starting new ecash
   payouts ([SPEC-admin-socket](../crates/mg/specs/SPEC-admin-socket.md)).
   Optional: absent, `null` or `false` means ecash payouts are on. A running
@@ -409,7 +444,11 @@ Admission performs all of these checks before the set influences policy:
     `replacement_advice.offline_secs`;
 14. reject a `min_mg_version` that is neither `null` nor a SemVer string, or
     that has higher SemVer precedence than `fman_version`, which no MG could
-    run; and the same for `recommended_min_mg_version`.
+    run; and the same for `recommended_min_mg_version`;
+15. reject a `rollout` that is not an object, has more than 32 features, a
+    feature name outside `[a-z0-9_]{1,64}` or a repeated one, or a schedule
+    that is not 1 to 16 `[unix_secs, percent]` points with strictly
+    increasing times and integer percentages from 0 to 100.
 
 Array position carries no preference or fallback meaning. A consumer uses the
 derived federation ID as the member identity and the signed invite as its join
@@ -421,6 +460,54 @@ and whether the running version is lower. An equal or newer local version is
 accepted, which permits staged rollouts and development builds ahead of the
 publication. This is a cheap rollout signal for operator consumers, not a
 daemon kill switch.
+
+## Staged rollouts
+
+`rollout` lets Fedi turn an MG feature on for a growing share of MGs
+without a release per step. Each feature's schedule is a list of
+`[unix_secs, percent]` points, for example
+`{"seat_runtime": [[1795000000, 0], [1795086400, 10]]}`. Between two points
+the percentage moves linearly with time; before the first point it is the
+first point's and after the last point the last point's, so an MG whose
+clock is off still sees a percentage the publication meant to hold.
+
+The one feature MGs read is `seat_runtime`. Without its schedule, every MG
+runs the published `seat_runtime`. With it, an MG runs that runtime while
+the schedule selects it and `per_process` otherwise. Each MG evaluates the
+schedule when it admits a publication and every 30 seconds, and switches
+its seats live when the result changes
+([ARCH-manifold-guardian-seat-processes](../crates/mg/specs/ARCH-manifold-guardian-seat-processes.md)).
+
+Each MG stores one private seed of 32 random bytes, created at its first start
+and never derived from the root mnemonic, so rollout state is outside
+[CLAIM-manifold-guardian-confines-secret-dependent-content](../crates/mg/specs/CLAIM-manifold-guardian-confines-secret-dependent-content.md).
+An MG's draw for a feature is the first four bytes, big-endian, of SHA-256
+over `fedi-manifold-guardian/rollout-draw/v1`, the seed, the byte 2 (the
+scope of the whole MG) and the feature name. An MG runs a feature while
+`draw / 2^32 * 100` is below the schedule's percentage at the MG's wall
+clock, computed exactly. Consequently:
+
+- the MGs at a percentage are a subset of those at any higher percentage, so
+  raising it only adds MGs and lowering it only removes them;
+- draws are independent between features and MGs, and stable across
+  restarts of one data root; a new data root, such as a restored MG on a new
+  host, draws anew;
+- the publication cannot target or exclude an MG, and Fedi does not learn
+  which MGs a percentage selects except through their telemetry: an MG logs
+  each seat runtime switch as a safe-to-share event with the runtimes before
+  and after;
+- an MG without any admitted publication runs every seat per process.
+
+The publisher refuses a publication in which any feature's percentage at the
+new event's `created_at` differs by more than one point from the previous
+publication's at that time, unless the operator acknowledges the jump
+explicitly. An unscheduled feature is at 0, except `seat_runtime`, which is
+at 100 when the publication names a runtime other than `per_process` and at
+0 when it does not. Every schedule change therefore starts from where the
+previous schedule stands: pausing publishes one point at the current
+percentage, and a rollback ramps down from it. An MG that loses its relays
+keeps following the last schedule it admitted, so Fedi publishes ramps of
+at most about a day and extends them with later publications.
 
 ## Replacement and durable state
 

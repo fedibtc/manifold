@@ -2,8 +2,9 @@
 
 ## Subprocess model
 
-Each seat's `fedimintd` runs as a separate OS process spawned directly by
-the daemon — never inside the daemon's own process, not containerized,
+By default (`seat_runtime` = `per_process`, [Seats host](#seats-host) for
+the alternative) each seat's `fedimintd` runs as a separate OS process
+spawned directly by the daemon — never inside the daemon's own process, not containerized,
 not delegated to an init system. Target hosts (Start9/Umbrel, bare VPS)
 cannot be assumed to have a container runtime; a process boundary
 isolates crashes; and destroying a seat's state is a directory delete.
@@ -21,6 +22,90 @@ implementation integrity remains a TCB premise.
 
 The current release hosts exactly one bundled fedimintd version
 ([SPEC-fa-rpc](./SPEC-fa-rpc.md) release policy).
+
+## Seats host
+
+With the feature policy's `seat_runtime` = `single_process`
+([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)),
+the daemon spawns one **seats host** instead: the same binary under the
+`mg-seats-host` argv[0], under the same containment as a seat child
+(scrubbed environment, kill-on-drop, parent-death signal from the
+child-spawner thread, pumped output). Every seat's guardian runs inside it,
+each in its own task group with its own RocksDB in its own data directory,
+its own ports, and its own metrics port. Per-process overhead (allocator
+arenas, runtime workers, thread stacks, binary pages) is paid once instead
+of once per seat: in a local measurement of 12 seats under load, 593 MB PSS
+and 30 threads against 828 MB and 359 threads.
+
+The daemon places its seats for the runtime when its fleet opens, before
+any seat starts, and switches them when it admits a policy with another
+runtime, without restarting itself (`mg_core::seat_runtime`). A switch
+first holds back every child start, then stops every seat's child. Next
+it stops the seats host, which releases the shared store, and moves the
+seats' stores ([ARCH-manifold-guardian-storage](ARCH-manifold-guardian-storage.md)).
+Last it publishes the new spawner, and each seat starts its child again
+at once. Each guardian thus restarts once, as at a daemon restart. A
+seat whose DKG runs refuses to stop, because stopping would fail the
+ceremony. So does a destination seat waiting for a transferred guardian,
+because the transfer starts its child. A source seat whose guardian moved
+away has no child and stops at once, like a stopped seat; one still asking
+its guardian to stop at a session boundary stops like any other, and the
+restarted guardian is asked again. On a refusal, every seat runs on as before and
+the daemon tries again a minute later. A seat that receives a verb
+needing a new child while a switch runs answers with an error, and its
+caller retries. The MG retains the raw policy events and parses them again
+at start, so a policy an MG retained before upgrading already applies at
+the upgrade's own restart. Each seat's data directory is the same in every
+runtime.
+
+The seat loop does not know which runtime it runs. A hosted seat is a
+`SeatProcess` variant: it still gets its own driven-DKG control socket
+(carried as frames over the host's control socket), an exit to wait for,
+and a consuming stop. A session-boundary stop maps to fedimintd's
+session-boundary exit code, so guardian transfer is unchanged.
+
+Each start of a seat in the host is a run with its own id, numbered by
+the daemon. The host keeps a run until every task of its guardian has
+finished, then reports that run ended, once, so its database and ports are
+free before the seat loop restarts the seat in the same host. Stops,
+control bytes and exit reports name the run, so a late or repeated report
+about an earlier run never ends a later run of the seat. Failures larger
+than one seat end the whole host, never one seat beside a stale instance of
+it:
+
+- a run whose task-group tasks do not all finish within the shutdown bound
+  makes the host exit; tasks a library spawns directly on the runtime are
+  outside the task group, and the host cannot wait for them;
+- a stop the host does not confirm in time makes the daemon kill the host;
+- a host that loses its control channel, crashes, panics outside a seat's
+  task group, or is OOM-killed ends every seat in it. The daemon kills and
+  reaps it before reporting its seats ended, and the next seat start spawns
+  a new host.
+
+A seat's panic inside its task group ends only that seat. An abort, an OOM
+kill or a host-wide fault ends every seat on the host at once, like a daemon
+restart; the respawn policy then restarts them all.
+
+Each seat's guardian keeps its server, Iroh endpoint and module metrics in
+a Prometheus registry of its own, and the seat's metrics port serves that
+registry together with the host's process registry. The process registry
+holds what the seats share, the bitcoind RPC and API-client metrics, so
+every seat's port reports the host's totals for those.
+
+Process-wide state is shared by the seats in a host: the feature switches
+(MG-wide policy anyway; the daemon sends each run the switches in force
+when it starts, and the host applies the ones a guardian reads only when it
+builds its endpoints, such as `iroh_legacy_timeouts`, so a seat restarted
+in a running host takes a changed value as a new `fedimintd` would), the
+process Prometheus registry, one
+safe-event journal under `safe-events/seats-host` (the telemetry
+collector lists it through `list_safe_event_journals_v2`,
+[SPEC-guardian-telemetry-proxy](SPEC-guardian-telemetry-proxy.md)), and one
+stream of child output. Each seat's guardian runs in a task group whose
+tasks log under a `seat` span carrying the seat id, so their lines name the
+seat; lines from tasks a library spawns directly on the runtime do not.
+Safe events never carry span fields, so the host's journal does not
+attribute its events to seats.
 
 ## Child environment
 

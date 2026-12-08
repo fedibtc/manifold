@@ -162,26 +162,56 @@ pub(crate) fn protocol_keypair(root: &DerivableSecret) -> secp256k1::Keypair {
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{message}")]
 pub struct FaFeeAccountError {
+    kind: FaFeeAccountErrorKind,
     message: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FaFeeAccountErrorKind {
+    Unavailable,
+    NotJoinedYet,
+}
+
 impl FaFeeAccountError {
-    /// Create a sanitized account-resolution error.
+    /// Report that this consumer cannot resolve the account. Formation stops
+    /// before any guardian vote.
     #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
         Self {
+            kind: FaFeeAccountErrorKind::Unavailable,
             message: message.into(),
         }
+    }
+
+    /// Report that the consumer is still joining or loading the formed
+    /// federation. Formation keeps asking until its run deadline.
+    #[must_use]
+    pub fn not_joined_yet(message: impl Into<String>) -> Self {
+        Self {
+            kind: FaFeeAccountErrorKind::NotJoinedYet,
+            message: message.into(),
+        }
+    }
+
+    /// Whether the consumer reported that it is still joining the formed
+    /// federation.
+    #[must_use]
+    pub fn is_not_joined_yet(&self) -> bool {
+        self.kind == FaFeeAccountErrorKind::NotJoinedYet
     }
 }
 
 /// Consumer-owned access to the FA's own formed-federation fee account.
 ///
 /// `fa-client` supplies the federation id parsed from its durable formed
-/// invite. Implementations must resolve the already joined client for that
-/// exact federation and return its own single-signature SPv2 `BtcDepositor`
+/// invite. Implementations must resolve the joined client for that exact
+/// federation and return its own single-signature SPv2 `BtcDepositor`
 /// account. This is a local capability lookup: it must not perform network or
 /// value-moving work.
+///
+/// The consumer joins the formed federation once the invite exists, so the
+/// first lookups after DKG can run before that join finishes. Such a lookup
+/// returns [`FaFeeAccountError::not_joined_yet`]; `fa-client` asks again.
 ///
 /// `fa-client` validates the returned account and owns the complete recipient
 /// policy. A consumer must not select an account from caller input at this

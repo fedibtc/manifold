@@ -31,7 +31,10 @@ pub struct SeatFacts {
     pub seat_grant: Option<SeatGrantRedemption>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
 pub struct SeatNo(pub u32);
 
 /// The grant a seat was redeemed from

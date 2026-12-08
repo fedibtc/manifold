@@ -55,6 +55,8 @@ mod guardian_transfer;
 mod restart_dkg;
 #[path = "manifold_guardian_0_1_formation/setup_payment_join_retry.rs"]
 mod setup_payment_join_retry;
+#[path = "manifold_guardian_0_1_formation/shared_seat_store.rs"]
+mod shared_seat_store;
 
 const OPT_IN_ENV: &str = "MG_E2E";
 const MANIFOLD_GUARDIAN_BIN_ENV: &str = "MG_E2E_MANIFOLD_GUARDIAN_BIN";
@@ -73,7 +75,7 @@ const WALLETV2_PEGIN_BLOCKS: &str = "8";
 /// is built from: `fedimintdMetricVersion` and `fedimintSourceRev` in
 /// `flake.nix`.
 const FEDIMINTD_VERSION: &str = "0.13.1";
-const FEDIMINTD_SOURCE_REV: &str = "420bf77791f8cc3c1069742b41fe90a181af6787";
+const FEDIMINTD_SOURCE_REV: &str = "7bfb35414f2964e31b361c180e3be6023df03e3d";
 const REPLAY_WALLET_DIR_ENV: &str = "MG_E2E_REPLAY_WALLET_DIR";
 const GATEWAY_CLI_BIN_ENV: &str = "FLIP_E2E_GATEWAY_CLI_BIN";
 /// fa-cli's local-E2E routes from advertised MG endpoint ids to loopback
@@ -84,6 +86,10 @@ const PAYOUT_CRASH_SEAM_REACHED: &str = "payout-crash-seam-reached";
 /// While this file is in an MG's data dir, federations it leads form with
 /// Fedimint's v1 modules.
 const LEGACY_MODULES_ENABLE: &str = "enable-legacy-modules";
+/// While this file is in an MG's data dir, the MG logs at INFO into
+/// `<data dir>.log`, as with [`MG_E2E_LOG_FILES_ENV`], so that a test can
+/// read what the operator sees.
+const INFO_LOG_FILE_ENABLE: &str = "enable-info-log-file";
 /// A certificate beside the MG data dirs. When a test writes it, the MGs it
 /// starts trust it for HTTPS, so they reach a loopback telemetry collector
 /// that serves it.
@@ -324,6 +330,499 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
     std::fs::remove_dir_all(&temp).expect("remove Manifold Guardian E2E tempdir after success");
 
     Ok(())
+}
+
+/// Seven MGs whose policy runs their seats in one seats host each form a
+/// federation, and a seats host that dies comes back with its seat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manifold_guardian_0_1_forms_with_single_process_seats_under_defe() {
+    if env::var_os(OPT_IN_ENV).is_none() {
+        eprintln!("skipping single-process seat E2E; set {OPT_IN_ENV}=1 to run");
+        return;
+    }
+    tokio::time::timeout(FORMATION_TIMEOUT, run_single_process_formation())
+        .await
+        .expect("single-process seat E2E timed out")
+        .expect("single-process seat E2E failed");
+}
+
+/// Publish the feature policy naming `seat_runtime`, replacing the last one.
+async fn publish_seat_runtime(
+    relay_url: &str,
+    keys: &NostrKeys,
+    seat_runtime: &str,
+) -> anyhow::Result<()> {
+    NostrRelayClient::connect(relay_url, keys.clone(), Duration::from_secs(10))
+        .await
+        .map_err(|err| anyhow::anyhow!("connect setup-payment publisher to relay: {err}"))?
+        .publish_event(
+            EventBuilder::new(
+                Kind::Custom(SETUP_PAYMENT_FEDERATIONS_EVENT_KIND),
+                serde_json::json!({
+                    "version": 1,
+                    "fman_version": "0.1.0",
+                    "federations": [],
+                    "telemetry_registration_url": TELEMETRY_REGISTRATION_URL,
+                    "seat_runtime": seat_runtime,
+                })
+                .to_string(),
+            )
+            .tag(Tag::identifier(SETUP_PAYMENT_FEDERATIONS_D_TAG)),
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("publish setup-payment feature policy: {err}"))?;
+    Ok(())
+}
+
+async fn run_single_process_formation() -> anyhow::Result<()> {
+    let manifold_guardian_bin = locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")?;
+    let fa_cli_bin = locate_binary(FA_CLI_BIN_ENV, "fa-cli")?;
+    let fedimint_cli_bin = locate_binary(FEDIMINT_CLI_BIN_ENV, "fedimint-cli")?;
+    let mut defe = AsyncDefeClient::connect_from_env()
+        .await
+        .context("connect to defe from env")?;
+    let bitcoind_lease = defe
+        .request_bitcoind(SharingMode::Exclusive)
+        .await
+        .context("allocate real regtest bitcoind through defe")?;
+    let ResourceDescriptor::Bitcoind(bitcoind) = &bitcoind_lease.descriptor else {
+        anyhow::bail!(
+            "expected bitcoind descriptor from defe, got {:?}",
+            bitcoind_lease.descriptor
+        );
+    };
+    // Exclusive: fa-cli selects every MG advertised on this relay.
+    let nostr_relay_lease = defe
+        .request_nostr_relay(SharingMode::Exclusive)
+        .await
+        .context("allocate local Nostr relay through defe")?;
+    let ResourceDescriptor::NostrRelay(nostr_relay) = &nostr_relay_lease.descriptor else {
+        anyhow::bail!(
+            "expected Nostr relay descriptor from defe, got {:?}",
+            nostr_relay_lease.descriptor
+        );
+    };
+    let setup_payment_keys =
+        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
+    let setup_payment_publisher = setup_payment_keys.public_key().to_string();
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "per_process").await?;
+    let temp = mg_e2e_temp_dir()?;
+    eprintln!("single-process seat E2E data dir: {}", temp.display());
+    let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
+    let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
+    let (daemons, locators) = start_daemons(
+        &manifold_guardian_bin,
+        &temp,
+        bitcoind,
+        1,
+        port_base,
+        Some(&iroh_overrides),
+        GUARDIAN_COUNT,
+        Some(NostrEnv {
+            relay_urls: &nostr_relay.url,
+            holder_relay_url: Some(&nostr_relay.url),
+            setup_payment_publisher: &setup_payment_publisher,
+        }),
+        None,
+    )
+    .await;
+    offer_free_seats(&manifold_guardian_bin, &temp, GUARDIAN_COUNT).await?;
+
+    let invite_code = run_fa_cli(
+        &fa_cli_bin,
+        &nostr_relay.url,
+        &mg_endpoint_addrs(&locators),
+        FaCliInvocation {
+            extra_args: &[],
+            resume_args: None,
+            wallet_secret: None,
+            output: FaCliOutput::Human,
+            seat_price_msats: 0,
+        },
+        Some(&iroh_overrides),
+        GUARDIAN_COUNT,
+        FA_CLI_TIMEOUT,
+    )
+    .await?;
+    assert_formation_has_v2_module_set(&temp, GUARDIAN_COUNT)?;
+
+    let fedimint_cli = FedimintCli {
+        bin: &fedimint_cli_bin,
+        data_dir: temp.join("fedimint-cli-client"),
+        iroh_overrides: &iroh_overrides,
+        esplora_url: None,
+    };
+    fedimint_cli
+        .run(
+            &["join-federation", invite_code.trim()],
+            FEDIMINT_CLI_JOIN_TIMEOUT,
+        )
+        .await?;
+    wait_for_seat_bindings_consensus(&fedimint_cli, GUARDIAN_COUNT).await?;
+
+    // Published once the federation formed: each MG switches its formed
+    // seat into a seats host without restarting.
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "single_process").await?;
+
+    // Every MG runs its seat in a seats host, never as its own fedimintd.
+    let mut hosts = Vec::with_capacity(daemons.len());
+    for daemon in &daemons {
+        let pid = daemon.id().context("Manifold Guardian is running")?;
+        // A policy poll (15 seconds in local E2E), then the switch.
+        let host = tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                if let Ok(host) = find_direct_child_named(pid, "mg-seats-host") {
+                    return host;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("MG {pid} started no seats host"))?;
+        anyhow::ensure!(
+            find_direct_child_named(pid, "fedimintd").is_err(),
+            "MG {pid} runs a separate fedimintd under single_process"
+        );
+        hosts.push(host);
+    }
+    wait_for_every_guardian_in_session(&fedimint_cli, GUARDIAN_COUNT).await?;
+    for index in 0..GUARDIAN_COUNT {
+        let first_seat_base = port_base + u16::try_from(index)? * MG_PORT_STRIDE;
+        assert_seats_host_seat_metrics(first_seat_base + 3).await?;
+    }
+
+    // A host that dies ends its seat; the seat loop starts a new host, and
+    // the guardian rejoins consensus from its own database.
+    let first = daemons[0].id().context("first MG is running")?;
+    // SAFETY: `hosts[0]` is a live direct child of this test's MG, and
+    // SIGKILL is an ordinary process-directed signal.
+    anyhow::ensure!(
+        unsafe { libc::kill(hosts[0].cast_signed(), libc::SIGKILL) } == 0,
+        "kill seats host {}: {}",
+        hosts[0],
+        std::io::Error::last_os_error()
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Ok(pid) = find_direct_child_named(first, "mg-seats-host")
+                && pid != hosts[0]
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("MG did not start a new seats host"))?;
+    wait_for_every_guardian_in_session(&fedimint_cli, GUARDIAN_COUNT).await?;
+
+    shutdown_daemons(daemons).await?;
+    defe.release(bitcoind_lease.handle_id).await?;
+    std::fs::remove_dir_all(&temp)?;
+    Ok(())
+}
+
+/// A hosted seat's metrics port serves its guardian's own registry, whose
+/// consensus families a seats host keeps out of the process registry, and
+/// names each family once although it also serves the process registry.
+///
+/// A labelled family appears with its first series: the peer families once
+/// the seat has sent a p2p message, which can come seconds after it answers
+/// its session count. So the scrape repeats until every family is served.
+async fn assert_seats_host_seat_metrics(metrics_port: u16) -> anyhow::Result<()> {
+    const FAMILIES: [&str; 3] = [
+        "fm_consensus_sessions_completed_total",
+        "fm_peer_send_duration_seconds",
+        "fm_walletv2_block_count",
+    ];
+    let mut missing = Vec::new();
+    let served = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let body = reqwest::get(format!("http://127.0.0.1:{metrics_port}/metrics"))
+                .await
+                .with_context(|| format!("scrape seat metrics port {metrics_port}"))?
+                .error_for_status()?
+                .text()
+                .await?;
+            let mut families = BTreeSet::new();
+            for family in body.lines().filter_map(|line| line.strip_prefix("# TYPE ")) {
+                let name = family.split(' ').next().unwrap_or_default();
+                anyhow::ensure!(
+                    families.insert(name.to_owned()),
+                    "seat metrics port {metrics_port} names {name} twice"
+                );
+            }
+            missing = FAMILIES
+                .into_iter()
+                .filter(|family| !families.contains(*family))
+                .collect();
+            if missing.is_empty() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await;
+    match served {
+        Ok(result) => result,
+        Err(_) => anyhow::bail!(
+            "seat metrics port {metrics_port} does not serve its guardian's {missing:?}"
+        ),
+    }
+}
+
+/// Wait until every guardian answers its session count and none trails the
+/// others by more than one session: a restarted guardian has caught up.
+async fn wait_for_every_guardian_in_session(
+    fedimint_cli: &FedimintCli<'_>,
+    guardian_count: usize,
+) -> anyhow::Result<()> {
+    let mut last = String::from("no session counts read");
+    tokio::time::timeout(Duration::from_secs(300), async {
+        loop {
+            let mut counts = Vec::with_capacity(guardian_count);
+            for peer in 0..guardian_count {
+                let peer = peer.to_string();
+                match fedimint_cli
+                    .run_json(
+                        &["dev", "api", "--peer-id", &peer, "session_count"],
+                        FEDIMINT_CLI_META_TIMEOUT,
+                    )
+                    .await
+                {
+                    Ok(value) => counts.push(
+                        value
+                            .as_u64()
+                            .or_else(|| value.get("value").and_then(serde_json::Value::as_u64))
+                            .unwrap_or_default(),
+                    ),
+                    Err(error) => {
+                        last = format!("peer {peer}: {error:#}");
+                        break;
+                    }
+                }
+            }
+            if counts.len() == guardian_count {
+                let max = counts.iter().copied().max().unwrap_or_default();
+                let min = counts.iter().copied().min().unwrap_or_default();
+                if min > 0 && min + 1 >= max {
+                    return;
+                }
+                last = format!("session counts {counts:?}");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("guardians did not all reach the same session: {last}"))
+}
+
+/// Twelve seats on each of seven MGs: the memory of the seat processes after
+/// 30 minutes with a process per seat, then after 30 minutes in one seats
+/// host. Writes JSON lines to `MG_MEASURE_OUT`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a 70-minute measurement, run by hand"]
+async fn measure_seat_runtime_memory_under_defe() {
+    run_seat_runtime_measurement()
+        .await
+        .expect("seat runtime measurement");
+}
+
+const MEASURE_MGS: usize = 7;
+const MEASURE_SEATS: usize = 12;
+
+async fn run_seat_runtime_measurement() -> anyhow::Result<()> {
+    let out = PathBuf::from(env::var("MG_MEASURE_OUT").context("MG_MEASURE_OUT")?);
+    let settle = Duration::from_secs(
+        env::var("MG_MEASURE_SETTLE_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1800),
+    );
+    // The shipped MG is a release build; the e2e runner builds a dev one.
+    let manifold_guardian_bin = match env::var_os("MG_MEASURE_MANIFOLD_GUARDIAN_BIN") {
+        Some(path) => PathBuf::from(path),
+        None => locate_binary(MANIFOLD_GUARDIAN_BIN_ENV, "fleet-manager")?,
+    };
+    eprintln!("measuring {}", manifold_guardian_bin.display());
+    let fa_cli_bin = locate_binary(FA_CLI_BIN_ENV, "fa-cli")?;
+    let mut defe = AsyncDefeClient::connect_from_env().await?;
+    let bitcoind_lease = defe.request_bitcoind(SharingMode::Exclusive).await?;
+    let ResourceDescriptor::Bitcoind(bitcoind) = &bitcoind_lease.descriptor else {
+        anyhow::bail!("expected bitcoind");
+    };
+    let nostr_relay_lease = defe.request_nostr_relay(SharingMode::Exclusive).await?;
+    let ResourceDescriptor::NostrRelay(nostr_relay) = &nostr_relay_lease.descriptor else {
+        anyhow::bail!("expected Nostr relay");
+    };
+    let setup_payment_keys =
+        NostrKeys::parse("0000000000000000000000000000000000000000000000000000000000000001")?;
+    let setup_payment_publisher = setup_payment_keys.public_key().to_string();
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "per_process").await?;
+
+    let temp = mg_e2e_temp_dir()?;
+    eprintln!("measurement data dir: {}", temp.display());
+    let port_base = reserve_mg_port_grid(MEASURE_MGS)?;
+    let iroh_overrides =
+        local_iroh_overrides_for_grid(port_base, u16::try_from(MEASURE_SEATS)?, MEASURE_MGS);
+    let nostr = NostrEnv {
+        relay_urls: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
+        setup_payment_publisher: &setup_payment_publisher,
+    };
+    let (daemons, locators) = start_daemons(
+        &manifold_guardian_bin,
+        &temp,
+        bitcoind,
+        u32::try_from(MEASURE_SEATS)?,
+        port_base,
+        Some(&iroh_overrides),
+        MEASURE_MGS,
+        Some(nostr),
+        None,
+    )
+    .await;
+    offer_free_seats(&manifold_guardian_bin, &temp, MEASURE_MGS).await?;
+    for federation in 0..MEASURE_SEATS {
+        // An MG raises its memory seat limit from 4 only after several
+        // samples five minutes apart, so later formations wait for it.
+        let started = std::time::Instant::now();
+        loop {
+            let formed = run_fa_cli(
+                &fa_cli_bin,
+                &nostr_relay.url,
+                &mg_endpoint_addrs(&locators),
+                FaCliInvocation {
+                    extra_args: &[],
+                    resume_args: None,
+                    wallet_secret: None,
+                    output: FaCliOutput::Human,
+                    seat_price_msats: 0,
+                },
+                Some(&iroh_overrides),
+                MEASURE_MGS,
+                FA_CLI_TIMEOUT,
+            )
+            .await;
+            match formed {
+                Ok(_) => break,
+                Err(error) if started.elapsed() < Duration::from_secs(40 * 60) => {
+                    eprintln!("federation {federation} not formed yet: {error:#}");
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("form federation {federation}"));
+                }
+            }
+        }
+        eprintln!("formed federation {federation}");
+    }
+
+    measure_seat_processes(&daemons, "per_process", settle, &out).await?;
+
+    // Each MG switches its seats into a seats host without restarting; the
+    // settle time covers the policy poll and the switch.
+    publish_seat_runtime(&nostr_relay.url, &setup_payment_keys, "single_process").await?;
+    measure_seat_processes(&daemons, "single_process", settle, &out).await?;
+    shutdown_daemons(daemons).await?;
+    defe.release(bitcoind_lease.handle_id).await?;
+    Ok(())
+}
+
+/// Wait `settle`, then sample every MG's direct children each 30 s for
+/// five minutes and append the per-MG means to `out`.
+async fn measure_seat_processes(
+    daemons: &[Child],
+    runtime: &str,
+    settle: Duration,
+    out: &Path,
+) -> anyhow::Result<()> {
+    eprintln!("{runtime}: settling for {}s", settle.as_secs());
+    tokio::time::sleep(settle).await;
+    let pids: Vec<u32> = daemons.iter().filter_map(Child::id).collect();
+    let mut sums = vec![[0_f64; 7]; pids.len()];
+    let samples = 10;
+    for _ in 0..samples {
+        for (index, pid) in pids.iter().enumerate() {
+            let sample = sample_children(*pid)?;
+            for (sum, value) in sums[index].iter_mut().zip(sample) {
+                *sum += value;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)?;
+    for (index, sum) in sums.iter().enumerate() {
+        let mean: Vec<f64> = sum.iter().map(|value| value / f64::from(samples)).collect();
+        let line = serde_json::json!({
+            "runtime": runtime,
+            "mg": index,
+            "children": mean[0],
+            "rss_bytes": mean[1],
+            "pss_bytes": mean[2],
+            "pss_anon_bytes": mean[3],
+            "rss_anon_bytes": mean[4],
+            "threads": mean[5],
+            "seats_running_children": mean[6],
+        });
+        use std::io::Write as _;
+        writeln!(file, "{line}")?;
+        eprintln!("{line}");
+    }
+    Ok(())
+}
+
+/// Totals over `parent`'s direct children: count, Rss, Pss, Pss_Anon,
+/// RssAnon, threads, and the children named fedimintd or mg-seats-host.
+fn sample_children(parent: u32) -> anyhow::Result<[f64; 7]> {
+    let mut totals = [0_f64; 7];
+    let task_dir = PathBuf::from(format!("/proc/{parent}/task"));
+    for task in std::fs::read_dir(&task_dir)? {
+        let Ok(children) = std::fs::read_to_string(task?.path().join("children")) else {
+            continue;
+        };
+        for child in children.split_whitespace() {
+            let Ok(rollup) = std::fs::read_to_string(format!("/proc/{child}/smaps_rollup")) else {
+                continue;
+            };
+            let Ok(status) = std::fs::read_to_string(format!("/proc/{child}/status")) else {
+                continue;
+            };
+            let kib = |text: &str, key: &str| -> f64 {
+                text.lines()
+                    .find_map(|line| line.strip_prefix(key))
+                    .and_then(|rest| {
+                        rest.trim()
+                            .trim_end_matches("kB")
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                    })
+                    .unwrap_or_default()
+                    * 1024.0
+            };
+            let cmdline = std::fs::read(format!("/proc/{child}/cmdline")).unwrap_or_default();
+            let argv0 = cmdline.split(|byte| *byte == 0).next().unwrap_or_default();
+            let name = Path::new(std::ffi::OsStr::from_bytes(argv0))
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            totals[0] += 1.0;
+            totals[1] += kib(&rollup, "Rss:");
+            totals[2] += kib(&rollup, "Pss:");
+            totals[3] += kib(&rollup, "Pss_Anon:");
+            totals[4] += kib(&status, "RssAnon:");
+            totals[5] += kib(&status, "Threads:") / 1024.0;
+            if name == "fedimintd" || name == "mg-seats-host" {
+                totals[6] += 1.0;
+            }
+        }
+    }
+    Ok(totals)
 }
 
 /// Four operators each hand the FA one guardian code, and the FA forms from
@@ -2278,26 +2777,30 @@ impl EcashPayoutSource<'_> {
     }
 
     async fn available(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<Option<u64>> {
+        Ok(self.wallet(bin, data_dir).await?["available_ecash_msat"].as_u64())
+    }
+
+    /// The source wallet's drain status as the admin socket reports it.
+    async fn wallet(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<serde_json::Value> {
         Ok(match self {
             Self::GuardianFee { seat_id } => manifold_guardian_admin(
                 bin,
                 data_dir,
                 &["guardian-fees", "show", seat_id, "--limit", "1"],
             )
-            .await?["wallet"]["available_ecash_msat"]
-                .as_u64(),
+            .await?["wallet"]
+                .take(),
             Self::PaymentFederation { federation_id } => {
-                let listed =
+                let mut listed =
                     manifold_guardian_admin(bin, data_dir, &["payment-federations", "list"])
                         .await?;
                 listed["federations"]
-                    .as_array()
+                    .as_array_mut()
                     .context("payment-federations list returns a list")?
-                    .iter()
+                    .iter_mut()
                     .find(|federation| federation["federation_id"] == *federation_id)
                     .context("payment-federations list names the swept federation")?["wallet"]
-                    ["available_ecash_msat"]
-                    .as_u64()
+                    .take()
             }
         })
     }
@@ -2427,9 +2930,16 @@ async fn exercise_ecash_payout(
             && replay["ecash"]["token"] == recovered["ecash"]["token"],
         "replaying the ecash request must return the original spend"
     );
+    let wallet = source.wallet(manifold_guardian_bin, &mg0_dir).await?;
     anyhow::ensure!(
-        available().await? == Some(0),
-        "one ecash payout must spend the balance once"
+        wallet["available_ecash_msat"].as_u64() == Some(0),
+        "one ecash payout must spend the balance once: {wallet}"
+    );
+    // The notes are out as a token the operator can still cancel, so the
+    // wallet is not drained yet.
+    anyhow::ensure!(
+        wallet["drain_state"] != "drained",
+        "an open ecash token must keep the wallet off drained: {wallet}"
     );
     let listed =
         manifold_guardian_admin(manifold_guardian_bin, &mg0_dir, &["payout", "list"]).await?;
@@ -5363,9 +5873,10 @@ async fn sweep_capped_lnurl_concurrently(
         "two requests must fetch two invoices, got {} callbacks",
         lnurl.callback_count()
     );
-    for request_id in ["capped-concurrent-same", "capped-concurrent-other"] {
-        await_capped_sweep(manifold_guardian_bin, data_dir, request_id).await?;
-    }
+    // Nothing awaits this payout: reading its status alone must observe the
+    // native outcome and record it.
+    poll_capped_sweep(manifold_guardian_bin, data_dir, "capped-concurrent-other").await?;
+    await_capped_sweep(manifold_guardian_bin, data_dir, "capped-concurrent-same").await?;
     recipient.await_claimed(&first_operation).await?;
     recipient.await_claimed(&second_operation).await?;
 
@@ -5413,6 +5924,43 @@ async fn await_capped_sweep(
             && terminal["payout"]["recipient_amount_msat"].as_u64()
                 == Some(FORMER_PAYMENT_SWEEP_MSAT),
         "{} must sweep the former payment federation: {terminal}",
+        data_dir.display()
+    );
+    Ok(())
+}
+
+/// Like [`await_capped_sweep`], but only through `payout status`, which
+/// replays the native outcome without `AwaitPayout`.
+async fn poll_capped_sweep(
+    manifold_guardian_bin: &Path,
+    data_dir: &Path,
+    request_id: &str,
+) -> anyhow::Result<()> {
+    let status = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let status = manifold_guardian_admin(
+                manifold_guardian_bin,
+                data_dir,
+                &["payout", "status", request_id],
+            )
+            .await?;
+            // `unknown` can be a read that has not caught up yet; only these
+            // two are final.
+            if ["succeeded", "failed_or_refunded"]
+                .contains(&status["payout"]["state"].as_str().unwrap_or_default())
+            {
+                return anyhow::Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("payout status alone must reach a final state")??;
+    anyhow::ensure!(
+        status["payout"]["state"] == "succeeded"
+            && status["payout"]["recipient_amount_msat"].as_u64()
+                == Some(FORMER_PAYMENT_SWEEP_MSAT),
+        "{} must sweep the former payment federation: {status}",
         data_dir.display()
     );
     Ok(())
@@ -6047,7 +6595,8 @@ fn spawn_routed_manifold_guardian(
         .kill_on_drop(true);
     // Seven fedimintd children emit tens of MiB at INFO, which would swamp
     // the test's own output, so INFO goes to a file or not at all.
-    if env::var_os(MG_E2E_LOG_FILES_ENV).is_some() {
+    if env::var_os(MG_E2E_LOG_FILES_ENV).is_some() || data_dir.join(INFO_LOG_FILE_ENABLE).is_file()
+    {
         command
             .env("RUST_LOG", "info")
             .env("NO_COLOR", "1")
