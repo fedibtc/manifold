@@ -12,7 +12,7 @@
 # are intentionally excluded: they do not link into the MG runtime image. Any unaccounted same-source
 # Cargo.lock edge fails the check rather than silently evading this boundary.
 release_tag	0.13.1-fedi3.3
-producer	fedimint	fedibtc/fedimint	roboman/fedimintd-guardian-library-metrics-fedi3.3	7bfb35414f2964e31b361c180e3be6023df03e3d
+producer	fedimint	fedibtc/fedimint	fedi/fedimintd-guardian-library-metrics-fedi3.3	7bfb35414f2964e31b361c180e3be6023df03e3d
 producer	stability_pool	fedibtc/stability-pool	212c29d7e09f1fd7eee44e0132ca2092d41efa8d	212c29d7e09f1fd7eee44e0132ca2092d41efa8d
 package	stability_pool	fedi-stability-pool-common	crates/common
 package	stability_pool	fedi-stability-pool-server	crates/server

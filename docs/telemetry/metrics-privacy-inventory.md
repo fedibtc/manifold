@@ -9,7 +9,7 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`7bfb35414f2964e31b361c180e3be6023df03e3d` (branch `roboman/fedimintd-guardian-library-metrics-fedi3.3`:
+`7bfb35414f2964e31b361c180e3be6023df03e3d` (branch `fedi/fedimintd-guardian-library-metrics-fedi3.3`:
 tag `v0.13.1-fedi3.3` plus commits that add no metric family; one moves each
 guardian's families into a registry of its own). The machine-checked
 [`fedimint-metrics-v0.13.1-fedi3.3.tsv`](./fedimint-metrics-v0.13.1-fedi3.3.tsv)
