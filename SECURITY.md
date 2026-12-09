@@ -285,8 +285,8 @@ material.
 
 The guardian telemetry capability is one rotatable bearer secret scoped to an
 entire MG. It authorizes authenticated seat discovery, metrics access for
-every Running seat, and the MG and retained-seat safe-event journals. It must
-never be logged, exposed through FA/operator listing APIs, or published on
+every Running seat, and the MG, seats-host and retained-seat safe-event
+journals. It must never be logged, exposed through FA/operator listing APIs, or published on
 Nostr. MG derives it from its protected mnemonic using a domain-separated
 KDF and stores only its global monotone generation in SQLite. There is no
 per-seat secret, generation, rotation, or re-enrollment state; rotation is one

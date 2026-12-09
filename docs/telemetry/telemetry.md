@@ -95,9 +95,9 @@ The MG-based decision means authenticated pull **access**, not periodic
 metric-value uploads. A verified MG registers one Iroh locator and one
 MG-wide capability with the configured Fedi receiver. That capability covers
 seat discovery, every Running seat's policy-projected `fedimintd` Prometheus
-response, and the MG and retained-seat safe-event journals. MG applies the
-compiled source allowlist before transport; it does not aggregate, snapshot,
-archive, or publicly expose those channels.
+response, and the MG, seats-host and retained-seat safe-event journals. MG
+applies the compiled source allowlist before transport; it does not aggregate,
+snapshot, archive, or publicly expose those channels.
 
 The signed trusted-federation/setup-payment publication carries only the
 receiver registration URL. It does not need to enumerate every MG Iroh id:

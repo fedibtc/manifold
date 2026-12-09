@@ -441,6 +441,9 @@ impl JournalPoller {
                     Ok(Some(state)) => state,
                     Ok(None) => return Ok(false),
                     Err(crate::store::StoreError::Saturated) => {
+                        tracing::warn!(
+                            "safe-journal stream rows are at the per-target limit; skipping a new stream"
+                        );
                         finished[index] = true;
                         continue;
                     }

@@ -31,8 +31,8 @@ The collector collects only:
 
 - metric families and labels admitted by the exact, default-deny
   [privacy inventory](../docs/telemetry/metrics-privacy-inventory.md); and
-- exact JSONL records from MG and retained-seat journals populated by typed
-  event-local `safe_to_share = true` tracing events.
+- exact JSONL records from MG, seats-host and retained-seat journals populated
+  by typed event-local `safe_to_share = true` tracing events.
 
 Ordinary process logs, stderr, span fields, rendered child output, and unlisted
 metric families are outside this boundary. MG's journals remain best-effort:
