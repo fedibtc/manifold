@@ -25,8 +25,8 @@ use bitcoin::secp256k1::{PublicKey, SECP256K1, SecretKey};
 use fedi_decentralized_domain::MgVersion;
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_service_manifold_guardian::{
-    DkgCompletionCallback, DkgCompletionCallbackInput, FaId, FederationId, GuardianLinkInvite,
-    InviteCode, LinkSecret, Plan, QuoteId, SeatHealth, SeatId,
+    DkgCompletionCallback, DkgCompletionCallbackInput, FaId, FederationId, FederationName,
+    GuardianLinkInvite, InviteCode, LinkSecret, Plan, QuoteId, SeatHealth, SeatId,
 };
 use fedi_decentralized_service_manifold_guardian::{
     SeatGrant, SeatGrantCode, SeatGrantInstallation, SeatGrantLabel, SeatGrantNonce, Timestamp,
@@ -1100,14 +1100,24 @@ pub fn reenroll_telemetry_fixture() -> Value {
 /// Both remittance shapes: a breakdown that opened, and one whose sealed
 /// paperwork did not — the amount is reported either way.
 pub fn guardian_fees_fixture() -> Value {
-    guardian_fees_fixture_with_policy(Ok(fee_policy()))
+    guardian_fees_fixture_with_policy(
+        Some(FederationName("Riverside Savings Circle".to_owned())),
+        Ok(fee_policy()),
+    )
 }
 
+/// An unreadable metadata read: no policy, and no name either.
 pub fn guardian_fees_policy_error_fixture() -> Value {
-    guardian_fees_fixture_with_policy(Err(anyhow::anyhow!("malformed live guardian-fee metadata")))
+    guardian_fees_fixture_with_policy(
+        None,
+        Err(anyhow::anyhow!("malformed live guardian-fee metadata")),
+    )
 }
 
-fn guardian_fees_fixture_with_policy(policy: anyhow::Result<FeePolicy>) -> Value {
+fn guardian_fees_fixture_with_policy(
+    federation_name: Option<FederationName>,
+    policy: anyhow::Result<FeePolicy>,
+) -> Value {
     admin::guardian_fees_json(
         &seat_id(),
         &FederationFeeStatus {
@@ -1125,6 +1135,7 @@ fn guardian_fees_fixture_with_policy(policy: anyhow::Result<FeePolicy>) -> Value
             idle: Amount::from_msats(250_000),
             history_count: 2,
         },
+        federation_name.as_ref(),
         remittance_account(),
         drained_wallet(8_000_000, 7_950_000),
         // Deliberately larger than the two remittances below add up to: the

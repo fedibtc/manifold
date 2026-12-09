@@ -60,7 +60,7 @@ use crate::facts::{CompletionCallbackStatus, DkgCodeSet, SeatFacts, SeatPorts};
 use crate::fedimint_api::{FedimintApi, FedimintApiError};
 use crate::fedimint_stats::{GuardianReadings, fedimint_stats};
 use crate::fedimintd_features::Features;
-use crate::guardian_fee::{AccountId, FeePolicy};
+use crate::guardian_fee::{AccountId, GuardianFeeMeta};
 use crate::identity::SeatKeys;
 use crate::push_callback::{CompletionHookWake, ValidatedDkgCompletionCallback};
 use crate::seat_process::{
@@ -571,10 +571,10 @@ enum SeatCommand {
         id: RecoveryId,
         reply: oneshot::Sender<Result<(), SeatVerbError>>,
     },
-    GuardianFeePolicy {
+    GuardianFeeMeta {
         our_account_id: AccountId,
         guardian_verification_fee_account: Option<Account>,
-        reply: oneshot::Sender<Result<FeePolicy, SeatVerbError>>,
+        reply: oneshot::Sender<Result<GuardianFeeMeta, SeatVerbError>>,
     },
     Decommission {
         reply: oneshot::Sender<anyhow::Result<bool>>,
@@ -1036,13 +1036,14 @@ impl Seat {
             .await
     }
 
-    /// Read guardian-fee policy through this seat's own fedimintd.
-    pub(crate) async fn guardian_fee_policy(
+    /// Read the federation's name and guardian-fee policy through this seat's
+    /// own fedimintd.
+    pub(crate) async fn guardian_fee_meta(
         &self,
         our_account_id: AccountId,
         guardian_verification_fee_account: Option<Account>,
-    ) -> Result<FeePolicy, SeatVerbError> {
-        self.verb_request(|reply| SeatCommand::GuardianFeePolicy {
+    ) -> Result<GuardianFeeMeta, SeatVerbError> {
+        self.verb_request(|reply| SeatCommand::GuardianFeeMeta {
             our_account_id,
             guardian_verification_fee_account,
             reply,
@@ -1529,13 +1530,13 @@ impl SeatLoop {
                     let result = self.approve_social_recovery(id).await;
                     let _ = reply.send(result);
                 }
-                SeatCommand::GuardianFeePolicy {
+                SeatCommand::GuardianFeeMeta {
                     our_account_id,
                     guardian_verification_fee_account,
                     reply,
                 } => {
                     let result = self
-                        .guardian_fee_policy(
+                        .guardian_fee_meta(
                             our_account_id,
                             guardian_verification_fee_account.as_ref(),
                         )
@@ -2700,21 +2701,33 @@ impl SeatLoop {
     }
 
     /// Read the consensus meta-map from our own guardian, never from config
-    /// metadata or a joined federation wallet client.
-    async fn guardian_fee_policy(
+    /// metadata or a joined federation wallet client. One read answers both
+    /// facts; a policy that does not parse leaves the name readable.
+    async fn guardian_fee_meta(
         &mut self,
         our_account_id: AccountId,
         guardian_verification_fee_account: Option<&Account>,
-    ) -> Result<FeePolicy, SeatVerbError> {
+    ) -> Result<GuardianFeeMeta, SeatVerbError> {
         let (client, config) = self.running_client_config().await?;
         let (_, fields) = consensus_meta_fields(&client, &config).await?;
-        let live_policy_matches = self.validate_live_guardian_fee_policy(
-            &fields,
-            &config,
-            guardian_verification_fee_account,
-        )?;
-        crate::guardian_fee::fee_policy_from_meta(&fields, our_account_id, live_policy_matches)
-            .map_err(SeatVerbError::internal)
+        let policy = self
+            .validate_live_guardian_fee_policy(&fields, &config, guardian_verification_fee_account)
+            .and_then(|live_policy_matches| {
+                crate::guardian_fee::fee_policy_from_meta(
+                    &fields,
+                    our_account_id,
+                    live_policy_matches,
+                )
+                .map_err(SeatVerbError::internal)
+            })
+            .map_err(anyhow::Error::new);
+        Ok(GuardianFeeMeta {
+            federation_name: crate::guardian_fee::federation_name_from_meta(
+                &fields,
+                &config.global.meta,
+            ),
+            policy,
+        })
     }
 
     /// The seat's final client config, refusing the pre-consensus phases the

@@ -2057,6 +2057,9 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
     assert_guardian_fee_policy(manifold_guardian_bin, &temp, 5_000).await?;
     exercise_guardian_fee_wallet(manifold_guardian_bin, &temp).await?;
     if upgrade_to.is_none() {
+        // The release an upgrade starts from predates `federation_name`.
+        assert_guardian_fee_federation_name(manifold_guardian_bin, &temp, "post-formation-e2e")
+            .await?;
         exercise_guardian_telemetry(manifold_guardian_bin, &temp, &locators[0]).await?;
     }
     exercise_real_guardian_fee_remittance_and_payout_recovery(
@@ -3507,6 +3510,32 @@ async fn assert_guardian_fee_policy(
     for check in join_all(checks).await {
         check?;
     }
+    Ok(())
+}
+
+/// The guardian-fee read names the federation by the name its guardians voted
+/// in after formation, read from consensus metadata, not from the config.
+async fn assert_guardian_fee_federation_name(
+    manifold_guardian_bin: &Path,
+    temp: &Path,
+    name: &str,
+) -> anyhow::Result<()> {
+    let data_dir = temp.join("mg-0");
+    let seats =
+        manifold_guardian_admin(manifold_guardian_bin, &data_dir, &["seats", "list"]).await?;
+    let seat_id = seats["seats"][0]["seat_id"]
+        .as_str()
+        .context("formed seat listing carries its id")?;
+    let status = manifold_guardian_admin(
+        manifold_guardian_bin,
+        &data_dir,
+        &["guardian-fees", "show", seat_id, "--limit", "1"],
+    )
+    .await?;
+    anyhow::ensure!(
+        status["federation_name"] == name,
+        "guardian fees must name the federation {name:?}: {status}"
+    );
     Ok(())
 }
 

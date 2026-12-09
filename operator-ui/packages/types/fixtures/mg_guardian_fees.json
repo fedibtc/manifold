@@ -1,6 +1,7 @@
 {
   "collectable_msat": 2250000,
   "federation_id": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+  "federation_name": "Riverside Savings Circle",
   "idle_msat": 250000,
   "lifetime_remitted_msat": 41500000,
   "locked_msat": 500000,

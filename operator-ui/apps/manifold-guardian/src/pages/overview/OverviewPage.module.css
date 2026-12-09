@@ -7,7 +7,7 @@
 }
 
 .tileGrid {
-  @apply grid gap-3 md:grid-cols-4;
+  @apply grid gap-3 md:grid-cols-3;
 }
 
 .caveats {

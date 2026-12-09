@@ -2,6 +2,7 @@ import { Banner, StatCard } from '@operator-ui/common-ui';
 import { useSeatGrants } from '@/features/guardian-codes/api/hooks/use-seat-grants/useSeatGrants';
 import { AttentionList } from '@/features/overview/components/attention-list/AttentionList';
 import { EarningsTimeline } from '@/features/overview/components/earnings-timeline/EarningsTimeline';
+import { NotPaidOut } from '@/features/overview/components/not-paid-out/NotPaidOut';
 import { SeatAvailability } from '@/features/overview/components/seat-availability/SeatAvailability';
 import { useOverviewEarnings } from '@/features/overview/hooks/use-overview-earnings/useOverviewEarnings';
 import { deriveOverview, WALLET_RECOVERING } from '@/features/overview/utils/deriveOverview';
@@ -83,12 +84,6 @@ export const OverviewPage = () => {
 
         <div className={styles.tileGrid}>
           <StatCard
-            label="Held in federations"
-            value={formatSats(earnings.balanceMsat)}
-            hint={recovering ? `${WALLET_RECOVERING}.` : undefined}
-          />
-
-          <StatCard
             label="Earned, all time"
             value={formatSats(earnings.totalMsat)}
             hint="*Network fees apply"
@@ -98,6 +93,12 @@ export const OverviewPage = () => {
 
           <StatCard label="Guardian fees, all time" value={formatSats(earnings.guardianFeesMsat)} />
         </div>
+
+        <NotPaidOut
+          seatSalesMsat={earnings.seatSalesNotPaidOutMsat}
+          guardianFeesMsat={earnings.guardianFeesNotPaidOutMsat}
+          seatSalesNote={recovering ? `${WALLET_RECOVERING}.` : undefined}
+        />
 
         <SeatAvailability
           priceMsat={readOfferPriceMsat(plans)}

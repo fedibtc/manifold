@@ -365,6 +365,12 @@ the fleet.
   money that will never be sent. Because that metadata is mutable,
   `share_matches_policy: false` is how an operator sees an attempted omission or
   change to this guardian's fixed weight, distinct from an optional unset policy.
+  From the same metadata read it reports `federation_name`, so the operator
+  dashboard can name the federation a fee came from rather than show an id. The
+  consensus value wins; only when it is absent does the name fall back to the
+  one written into the client config at DKG, as members' clients do. It is
+  `null` when neither gives a non-blank string, or when the metadata could not
+  be read, in which case `policy.policy_error` says why.
 - `CollectGuardianFees` moves what was remitted into that seat's account out of
   the pool: idle balance is claimed directly and staged plus locked deposits go
   through an unlock, because neither module operation subsumes the other. It

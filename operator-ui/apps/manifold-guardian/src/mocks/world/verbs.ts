@@ -129,6 +129,7 @@ const guardianFees: Verb<'GuardianFees'> = ({ seat_id, limit }) => {
   return {
     seat_id,
     federation_id: ledger.federation_id,
+    federation_name: ledger.federation_name,
     remittance_account: ledger.remittance_account,
     collectable_msat: ledger.staged_msat + ledger.locked_msat + ledger.idle_msat,
     staged_msat: ledger.staged_msat,
