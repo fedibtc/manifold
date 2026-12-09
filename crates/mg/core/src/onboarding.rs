@@ -16,7 +16,7 @@ use crate::identity::RootMnemonic;
 use crate::restore::RestoreError;
 use crate::seat_process::SeatProcessConfig;
 use crate::wallet::Msats;
-use fedi_decentralized_domain::HolderAuthorizationEnvelope;
+use fedi_decentralized_domain::{AdmittedFeaturePolicy, HolderAuthorizationEnvelope};
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 
 pub struct FetchedHolderAuthorization {
@@ -38,12 +38,20 @@ pub trait HolderAuthorizationFetcher: Send + Sync {
     ) -> anyhow::Result<(Option<FetchedHolderAuthorization>, u64)>;
 }
 
+/// One read of the published feature policy, for a host that has no fleet
+/// yet.
+#[async_trait::async_trait]
+pub trait FeaturePolicyReader: Send + Sync {
+    async fn read(&self) -> anyhow::Result<Option<AdmittedFeaturePolicy>>;
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("this Manifold Fedimint Guardian has not completed setup")]
 pub struct NotOnboarded;
 
-/// This environment does not let an MG run without a badge
-/// (`ManifoldEnvironment::badgeless_mg`), so Holder authorization cannot be
+/// The network does not offer setup without a badge
+/// (`ManifoldEnvironment::badgeless_mg` with the published flag) and no
+/// restored seat came from a guardian code, so Holder authorization cannot be
 /// skipped.
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -75,9 +83,15 @@ pub struct Onboarding {
     holder_status: tokio::sync::Mutex<OnboardingStatus>,
     setup_payments_configured: bool,
     manifold_environment: ManifoldEnvironment,
+    feature_policy: Arc<dyn FeaturePolicyReader>,
+    /// Whether this network offers setup without a badge, settled by one
+    /// feature-policy read per daemon start.
+    badgeless_mg: tokio::sync::OnceCell<bool>,
 }
 
 impl Onboarding {
+    /// Starts the one feature-policy read at once, so it has usually settled
+    /// by the time the operator reaches the Holder authorization stage.
     pub fn new(
         db: Db,
         process: SeatProcessConfig,
@@ -85,8 +99,9 @@ impl Onboarding {
         holder_authorizations: Arc<dyn HolderAuthorizationFetcher>,
         setup_payments_configured: bool,
         manifold_environment: ManifoldEnvironment,
+        feature_policy: Arc<dyn FeaturePolicyReader>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let onboarding = Arc::new(Self {
             operation: tokio::sync::Mutex::new(()),
             completed: tokio::sync::watch::Sender::new(false),
             db,
@@ -96,7 +111,52 @@ impl Onboarding {
             holder_status: tokio::sync::Mutex::new(OnboardingStatus::Checking),
             setup_payments_configured,
             manifold_environment,
-        })
+            feature_policy,
+            badgeless_mg: tokio::sync::OnceCell::new(),
+        });
+        tokio::spawn({
+            let onboarding = onboarding.clone();
+            async move {
+                onboarding.badgeless_mg().await;
+            }
+        });
+        onboarding
+    }
+
+    /// The published `badgeless_mg` flag, or this environment's default when
+    /// the policy omits it or cannot be read.
+    async fn badgeless_mg(&self) -> bool {
+        *self
+            .badgeless_mg
+            .get_or_init(|| async {
+                let published = match self.feature_policy.read().await {
+                    Ok(policy) => policy.and_then(|policy| policy.badgeless_mg()),
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %format!("{error:#}"),
+                            "could not read the feature policy; setup without a badge follows the environment default"
+                        );
+                        None
+                    }
+                };
+                self.manifold_environment.badgeless_mg(published)
+            })
+            .await
+    }
+
+    /// Whether the operator may skip Holder authorization: where the network
+    /// offers bring-your-own guardians, or where the restore installed a seat
+    /// redeemed from a guardian code, so a host that ran code-based seats can
+    /// be restored whatever the flag says. The exception only lets setup
+    /// finish; issuing new codes still follows the flag.
+    async fn holder_authorization_skippable(&self) -> anyhow::Result<bool> {
+        Ok(self.badgeless_mg().await
+            || self
+                .db
+                .list_seats()
+                .await?
+                .iter()
+                .any(|seat| seat.facts.seat_grant.is_some()))
     }
 
     /// Resolve once every onboarding stage is durable and the fleet may open.
@@ -194,7 +254,7 @@ impl Onboarding {
                 self.status_json().await
             }
             AdminRequest::SkipHolderAuthorization => {
-                if !self.manifold_environment.badgeless_mg() {
+                if !self.holder_authorization_skippable().await? {
                     return Err(BadgelessUnavailable.into());
                 }
                 self.db.skip_holder_authorization().await?;
@@ -281,20 +341,30 @@ impl Onboarding {
             &identity.derive_service_pubkey().to_string(),
             &directory,
             &current_version,
-            self.manifold_environment.badgeless_mg(),
+            self.badgeless_mg().await,
         );
         let object = value
             .as_object_mut()
             .expect("onboarding response is an object");
+        let stage = self.db.onboarding_stage().await?;
         object.insert(
             "stage".to_owned(),
-            json!(match self.db.onboarding_stage().await? {
+            json!(match stage {
                 OnboardingStage::Identity => "identity",
                 OnboardingStage::HolderAuthorization => "holder_authorization",
                 OnboardingStage::InitialOffer => "initial_offer",
                 OnboardingStage::Complete => "complete",
             }),
         );
+        // The decision the skip itself makes, so the setup wizard offers the
+        // skip exactly where it succeeds. Only the stage that serves the skip
+        // carries it.
+        if stage == OnboardingStage::HolderAuthorization {
+            object.insert(
+                "holder_authorization_skippable".to_owned(),
+                json!(self.holder_authorization_skippable().await?),
+            );
+        }
         object.insert(
             "minimum_max_seats".to_owned(),
             json!(self.db.active_seat_count().await?),

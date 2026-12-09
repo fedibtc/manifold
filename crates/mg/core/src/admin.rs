@@ -698,7 +698,7 @@ fn fleet_status_json(fleet: &Fleet, directory: &DirectoryPresence) -> Value {
         &env!("CARGO_PKG_VERSION")
             .parse::<MgVersion>()
             .expect("workspace package version is valid SemVer"),
-        fleet.config().manifold_environment.badgeless_mg(),
+        fleet.badgeless_mg(),
     )
 }
 
@@ -716,7 +716,7 @@ pub fn plans_json(plans: Vec<Plan>) -> Value {
 /// string. `cpu_max_seats` is `null` while the publication sets no per-seat
 /// CPU budget, and `cpu_benchmark`, the measured CPU capacity, before the
 /// first measurement. `disk_max_seats` is `null` while the data filesystem is
-/// not measured.
+/// not measured. `unlock_max_seats` is the seats unlocked so far.
 pub(crate) fn capacity_json(snapshot: &crate::fleet::AvailabilitySnapshot) -> Value {
     let limits = &snapshot.limits;
     json!({
@@ -730,6 +730,7 @@ pub(crate) fn capacity_json(snapshot: &crate::fleet::AvailabilitySnapshot) -> Va
             "single_core_iterations_per_sec": cpu.single_core_iterations_per_sec,
         })),
         "disk_max_seats": limits.disk_max_seats,
+        "unlock_max_seats": limits.unlock_max_seats,
         "monthly_data_budget": limits.monthly_data_budget,
         "seat_monthly_data_gb": limits.policy_seat_monthly_data_gb,
         "data_max_seats": limits.data_max_seats(),
@@ -1010,9 +1011,10 @@ pub fn onboarding_json(
         "service_pubkey": service_pubkey,
         "service_nostr_pubkey": directory.service_nostr_pubkey.to_string(),
         "nostr": status,
-        // Whether this environment lets an MG run without a badge
-        // (`ManifoldEnvironment::badgeless_mg`). The dashboard shows the
-        // badgeless setup path and states only when it does.
+        // Whether this network offers bring-your-own guardians: the published
+        // feature-policy flag, or the environment default
+        // (`ManifoldEnvironment::badgeless_mg`). The dashboard offers the skip
+        // and, to a host with a badge, guardian codes only when it does.
         "badgeless_mg": badgeless_mg,
         "fman_version": {
             "current": current_mg_version.to_string(),

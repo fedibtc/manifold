@@ -37,6 +37,7 @@ use tokio::task::JoinHandle;
 use crate::bundled_fedimintd::SESSION_BOUNDARY_EXIT_CODE;
 use crate::fedimintd_features::Features;
 use crate::seat_process::{BitcoinBackend, ObservedSeatExit, SeatProcessConfig, SeatProcessError};
+use crate::seat_store::{SeatStorage, SeatStore};
 
 /// argv[0] under which the MG binary is the seats host.
 pub const ARGV0: &str = "mg-seats-host";
@@ -56,12 +57,17 @@ pub struct HostLaunch {
     pub bitcoin: HostBitcoin,
     /// Pkarr HTTP relay used alongside Iroh's default n0 DNS discovery.
     pub iroh_dns: String,
+    /// The shared seat store, which the host opens once, under
+    /// `single_process_shared_db`.
+    pub shared_database: Option<PathBuf>,
 }
 
 impl HostLaunch {
-    /// The host-wide settings of the daemon's seat configuration.
-    pub fn new(config: &SeatProcessConfig) -> Self {
+    /// The host-wide settings of the daemon's seat configuration; with the
+    /// shared store if `open_shared`.
+    pub fn new(config: &SeatProcessConfig, open_shared: bool) -> Self {
         Self {
+            shared_database: open_shared.then(|| crate::seat_store::shared_database_path(config)),
             bitcoin_network: config.bitcoin_network,
             bitcoin: match &config.bitcoin_backend {
                 BitcoinBackend::Esplora(url) => HostBitcoin::Esplora {
@@ -121,11 +127,14 @@ pub struct SeatLaunch {
 }
 
 /// Where a seat in the host keeps its database.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SeatDatabase {
     /// The seat's own RocksDB in its data directory, as a separate
     /// `fedimintd` keeps it.
     PerSeat,
+    /// The seat's partition of the shared store
+    /// ([`HostLaunch::shared_database`]).
+    Shared(SeatStorage),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,6 +188,9 @@ pub enum SeatOutcome {
 pub struct SeatsHost {
     config: SeatProcessConfig,
     launch: HostLaunch,
+    /// The store a seat that has a choice runs from
+    /// ([`SeatStorage::store_for_launch`]).
+    new_seats: SeatStore,
     /// The switches a new host starts with; a running host's seats follow
     /// changes over their control streams.
     features: tokio::sync::watch::Receiver<Features>,
@@ -227,17 +239,25 @@ impl SeatsHost {
     pub fn new(
         config: SeatProcessConfig,
         launch: HostLaunch,
+        new_seats: SeatStore,
         features: tokio::sync::watch::Receiver<Features>,
     ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             config,
             launch,
+            new_seats,
             features,
             running: Mutex::new(None),
             generations: std::sync::atomic::AtomicU64::new(0),
             runs: std::sync::atomic::AtomicU64::new(0),
             this: this.clone(),
         })
+    }
+
+    /// The store this host runs seats from, where a seat has a choice
+    /// ([`SeatStorage::store_for_launch`]).
+    pub(crate) fn seat_store(&self) -> SeatStore {
+        self.new_seats
     }
 
     /// Run `seat` in the host, starting the host if it is not running.
@@ -370,6 +390,13 @@ impl SeatsHost {
             );
             self.kill().await;
         }
+    }
+
+    /// End the host process once its seats are stopped, so that a seat
+    /// runtime switch can open the shared store it held. A seat started
+    /// later starts a new host.
+    pub(crate) async fn stop(&self) {
+        self.kill().await;
     }
 
     /// End the host process and every seat in it, and reap it.

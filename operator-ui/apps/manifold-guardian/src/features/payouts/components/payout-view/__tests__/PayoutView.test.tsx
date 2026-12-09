@@ -6,8 +6,9 @@ import * as adminCallModule from '@/shared/api/adminCall';
 import { PayoutView } from '../PayoutView';
 
 const lightning = (
-  state: 'pending' | 'succeeded' | 'failed_or_refunded',
-  capped: { maximum_msat: number; remaining_msat: number } | null
+  state: 'pending' | 'succeeded' | 'failed_or_refunded' | 'unknown',
+  capped: { maximum_msat: number; remaining_msat: number } | null,
+  active = false
 ): LightningPayoutStatus => ({
   job: {
     request_id: 'r1',
@@ -30,7 +31,7 @@ const lightning = (
     recipient_amount_msat: 100_000_000,
     contract_amount_msat: 100_500_000,
     encumbered_msat: 0,
-    has_active_state_machines: false
+    has_active_state_machines: active
   }
 });
 
@@ -89,6 +90,24 @@ describe('PayoutView', () => {
     expect(screen.queryByText(/^Sent/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  // Stopped state machines with no readable outcome will not change on their
+  // own: the view says so instead of a progress step that never ends.
+  it('should ask the operator to check a payment that stopped without an outcome', async () => {
+    renderView(lightning('unknown', null, false));
+
+    expect(
+      await screen.findByText("Can't tell whether this payment went through")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Can't check the payment right now")).toBeNull();
+    expect(screen.queryByText(/^Sent/)).toBeNull();
+  });
+
+  it('should keep showing progress while an unknown payment is still running', async () => {
+    renderView(lightning('unknown', null, true));
+
+    expect(await screen.findByText("Can't check the payment right now")).toBeInTheDocument();
   });
 
   it('should say a failed payment did not go through, never that it was sent', async () => {

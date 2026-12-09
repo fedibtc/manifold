@@ -84,7 +84,11 @@ export const PayoutDialog = ({
   );
 };
 
-const SourceId = ({ source }: { source: PayoutSource }) => {
+interface SourceIdProps {
+  source: PayoutSource;
+}
+
+const SourceId = ({ source }: SourceIdProps) => {
   const id = sourceId(source);
   return (
     <span className={styles.idRow}>

@@ -110,3 +110,30 @@ fn admits_fixed_signed_feature_wire_fixture() {
     assert_eq!(snapshot.mg_version().to_string(), "1.2.3");
     assert_eq!(snapshot.guardian_link(), Some(true));
 }
+
+#[test]
+fn a_feature_snapshot_carries_the_badgeless_flag() {
+    let keys = Keys::generate();
+    let t = Timestamp::from_secs(100);
+    let flag = |raw: &str| {
+        let content: FeatureConfigContent = serde_json::from_str(raw).unwrap();
+        let event = feature_config_event_builder(&content)
+            .unwrap()
+            .custom_created_at(t)
+            .sign_with_keys(&keys)
+            .unwrap();
+        FeatureConfigEvent::admit(event, keys.public_key(), t, None)
+            .unwrap()
+            .into_policy()
+            .badgeless_mg()
+    };
+    assert_eq!(flag(r#"{"version":1,"fman_version":"1.0.0"}"#), None);
+    assert_eq!(
+        flag(r#"{"version":1,"fman_version":"1.0.0","badgeless_mg":true}"#),
+        Some(true)
+    );
+    assert_eq!(
+        flag(r#"{"version":1,"fman_version":"1.0.0","badgeless_mg":false}"#),
+        Some(false)
+    );
+}

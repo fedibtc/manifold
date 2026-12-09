@@ -47,6 +47,17 @@ impl crate::onboarding::HolderAuthorizationFetcher for NoHolderAuthorizations {
     }
 }
 
+struct NoFeaturePolicy;
+
+#[async_trait::async_trait]
+impl crate::onboarding::FeaturePolicyReader for NoFeaturePolicy {
+    async fn read(
+        &self,
+    ) -> anyhow::Result<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>> {
+        Ok(None)
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::backup::BackupArchive for NoArchive {
     async fn recover(
@@ -89,6 +100,7 @@ async fn un_onboarded(temp: &TempDir) -> (Arc<Onboarding>, crate::db::Db) {
         Arc::new(NoHolderAuthorizations),
         true,
         fedi_decentralized_manifold_environment::ManifoldEnvironment::Development,
+        Arc::new(NoFeaturePolicy),
     );
     (onboarding, db)
 }

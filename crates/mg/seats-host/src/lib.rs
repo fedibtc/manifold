@@ -37,6 +37,7 @@ use fedimint_server::net::api::ApiSecrets;
 use fedimint_server::{ConnectionLimits, ConsensusStop, IrohNextApiSettings, ShutdownRequest};
 use fedimint_server_core::ServerModuleInitRegistryExt as _;
 use fedimint_server_core::bitcoin_rpc::DynServerBitcoinRpc;
+use mg_core::seat_store::SharedStore;
 use mg_core::seats_host::{
     FromHost, HostBitcoin, HostLaunch, SeatDatabase, SeatLaunch, SeatOutcome, SeatRun, ToHost,
 };
@@ -51,6 +52,9 @@ const SEAT_JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// The defaults a separate `fedimintd` runs a seat with: MG sets none of
 /// these.
 const DB_CHECKPOINT_RETENTION: u64 = 1;
+/// A shared-store seat keeps no checkpoints: a RocksDB checkpoint copies the
+/// whole shared store, every seat's partition, each session.
+const SHARED_DB_CHECKPOINT_RETENTION: u64 = 0;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(3600);
 const IROH_API_MAX_CONNECTIONS: usize = 1000;
 const IROH_API_MAX_REQUESTS_PER_CONNECTION: usize = 50;
@@ -68,7 +72,18 @@ pub async fn run(modules: ServerModuleInitRegistry, code_version_hash: &str) -> 
     let launch: HostLaunch = read_frame(&mut read)
         .await
         .context("reading the seats host settings")?;
+    let shared = match &launch.shared_database {
+        Some(path) => Some(SharedStore::new(Database::new(
+            RocksDb::build(path)
+                .open()
+                .await
+                .context("opening the shared seat store")?,
+            ModuleRegistry::default(),
+        ))),
+        None => None,
+    };
     let host = Host {
+        shared,
         bitcoin_rpc: bitcoin_rpc(&launch).await?,
         settings_template: settings(&launch, &modules)?,
         modules,
@@ -140,16 +155,19 @@ pub async fn run(modules: ServerModuleInitRegistry, code_version_hash: &str) -> 
     Ok(())
 }
 
-/// Apply the switches a run starts with that a guardian reads only when it
-/// builds its endpoints, as a separate `fedimintd` applies them from its
-/// environment. They are process-wide: the daemon sends runs in the order
-/// the switches changed, so the last start carries the newest value.
+/// Apply the iroh timeouts switch a run starts with before its guardian
+/// builds its endpoints, as a separate `fedimintd` applies it from its
+/// environment; later changes arrive on the seat's control stream. The
+/// switches are process-wide: the daemon sends runs and control frames in
+/// the order the switches changed, so the last one carries the newest value.
 fn apply_start_features(features: &Features) {
     fedimint_core::net::iroh::set_legacy_timeouts(features.iroh_legacy_timeouts);
 }
 
 /// What every seat in the host shares.
 struct Host {
+    /// The shared seat store, when the daemon runs seats from it.
+    shared: Option<SharedStore>,
     modules: ServerModuleInitRegistry,
     bitcoin_rpc: DynServerBitcoinRpc,
     settings_template: ConfigGenSettings,
@@ -265,17 +283,32 @@ impl Host {
             ..self.settings_template.clone()
         };
         let modules = self.modules.clone();
+        let shared = self.shared.clone();
         let bitcoin_rpc = self.bitcoin_rpc.clone();
         let code_version_str = self.code_version_str.clone();
         let code_version_hash = self.code_version_hash.clone();
         async move {
-            // Each seat serves its own metrics port. The registry is the
-            // process's, shared by every seat.
-            fedimint_metrics::spawn_api_server(launch.bind_metrics, task_group.clone())
-                .await
-                .context("starting the seat's metrics server")?;
+            // Each seat's guardian keeps its metrics in its own registry, so
+            // one seat's port does not report the other seats' guardians.
+            // The port also serves the process registry, for what the seats
+            // share: bitcoind RPC and client connections.
+            let metrics = fedimint_server::MetricsScope::new_guardian();
+            fedimint_metrics::spawn_api_server(
+                launch.bind_metrics,
+                vec![
+                    metrics.registry().clone(),
+                    fedimint_metrics::REGISTRY.clone(),
+                ],
+                task_group.clone(),
+            )
+            .await
+            .context("starting the seat's metrics server")?;
             let auth = ApiAuth::new(launch.api_auth.clone());
             let database = launch.database;
+            let checkpoint_retention = match database {
+                SeatDatabase::PerSeat => DB_CHECKPOINT_RETENTION,
+                SeatDatabase::Shared(_) => SHARED_DB_CHECKPOINT_RETENTION,
+            };
             fedimint_server::run_driven(
                 control,
                 launch.data_dir,
@@ -283,13 +316,13 @@ impl Host {
                 Some(auth),
                 ApiSecrets::default(),
                 settings,
-                Box::new(move |data_dir| Box::pin(open_database(database, data_dir))),
+                Box::new(move |data_dir| Box::pin(open_database(database, shared, data_dir))),
                 code_version_str,
                 modules,
                 task_group,
                 bitcoin_rpc,
                 Box::new(fedimint_server_ui::dashboard::router),
-                DB_CHECKPOINT_RETENTION,
+                checkpoint_retention,
                 ConnectionLimits::new(
                     IROH_API_MAX_CONNECTIONS,
                     IROH_API_MAX_REQUESTS_PER_CONNECTION,
@@ -299,6 +332,7 @@ impl Host {
                 None,
                 vec![],
                 Some(IrohNextApiSettings::new(None)),
+                metrics,
             )
             .await
         }
@@ -306,11 +340,20 @@ impl Host {
 }
 
 /// Open a seat's database where its launch says it lives.
-async fn open_database(database: SeatDatabase, data_dir: PathBuf) -> anyhow::Result<Database> {
+async fn open_database(
+    database: SeatDatabase,
+    shared: Option<SharedStore>,
+    data_dir: PathBuf,
+) -> anyhow::Result<Database> {
     match database {
         SeatDatabase::PerSeat => {
             let rocks_db = RocksDb::build(data_dir.join(DB_FILE)).open().await?;
             Ok(Database::new(rocks_db, ModuleRegistry::default()))
+        }
+        SeatDatabase::Shared(storage) => {
+            let shared =
+                shared.context("a shared-store seat in a host without the shared store")?;
+            Ok(storage.open_shared(&shared).await?)
         }
     }
 }

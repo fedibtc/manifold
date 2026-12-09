@@ -92,7 +92,7 @@ fn bearer_tokens_never_format() {
         token: EcashToken::test(token),
     };
     assert!(!format!("{state:?}").contains(token));
-    let wire = state.to_wire(true);
+    let wire = state.to_wire_with_token();
     assert!(!format!("{wire:?}").contains(token));
     assert_eq!(
         serde_json::to_value(&wire).unwrap(),
@@ -100,7 +100,7 @@ fn bearer_tokens_never_format() {
     );
     // The list's shape leaves it out.
     assert_eq!(
-        serde_json::to_value(state.to_wire(false)).unwrap(),
+        serde_json::to_value(state.to_listed_wire()).unwrap(),
         serde_json::json!({"state": "issued", "token": null})
     );
     // A refused reclaim keeps the token in a single-payout answer only.
@@ -109,11 +109,11 @@ fn bearer_tokens_never_format() {
     };
     assert!(!format!("{spent:?}").contains(token));
     assert_eq!(
-        serde_json::to_value(spent.to_wire(true)).unwrap(),
+        serde_json::to_value(spent.to_wire_with_token()).unwrap(),
         serde_json::json!({"state": "already_spent", "token": token})
     );
     assert_eq!(
-        serde_json::to_value(spent.to_wire(false)).unwrap(),
+        serde_json::to_value(spent.to_listed_wire()).unwrap(),
         serde_json::json!({"state": "already_spent", "token": null})
     );
 }

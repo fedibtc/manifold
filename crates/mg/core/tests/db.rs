@@ -820,3 +820,92 @@ async fn seat_grant_revocation_outcomes() {
     assert!(!db.is_seat_grant_refused(&nonce(2)).await.unwrap());
     assert!(db.is_seat_grant_refused(&nonce(3)).await.unwrap());
 }
+
+const MIGRATIONS_BEFORE_SEAT_UNLOCK: [&str; 23] = [
+    include_str!("../migrations/0001_initial.sql"),
+    include_str!("../migrations/0002_wallet_origin.sql"),
+    include_str!("../migrations/0003_payout_destination_cap.sql"),
+    include_str!("../migrations/0004_dkg_inputs.sql"),
+    include_str!("../migrations/0005_single_holder_authorization.sql"),
+    include_str!("../migrations/0006_seat_readiness.sql"),
+    include_str!("../migrations/0007_support_chat.sql"),
+    include_str!("../migrations/0008_runtime_seat_limits.sql"),
+    include_str!("../migrations/0009_uptime.sql"),
+    include_str!("../migrations/0010_guardian_transfers.sql"),
+    include_str!("../migrations/0011_payable_price.sql"),
+    include_str!("../migrations/0012_guardian_link.sql"),
+    include_str!("../migrations/0013_host_pressure.sql"),
+    include_str!("../migrations/0014_monthly_data_budget.sql"),
+    include_str!("../migrations/0015_cpu_capacity.sql"),
+    include_str!("../migrations/0016_disk_seat_limit.sql"),
+    include_str!("../migrations/0017_feature_cache.sql"),
+    include_str!("../migrations/0018_active_wallet_samples.sql"),
+    include_str!("../migrations/0019_ordering_latency.sql"),
+    include_str!("../migrations/0020_ecash_payouts.sql"),
+    include_str!("../migrations/0021_payout_operation_ids.sql"),
+    include_str!("../migrations/0022_seat_grants.sql"),
+    include_str!("../migrations/0023_guardian_link_device.sql"),
+];
+
+/// The upgrade starts the unlock clock now with the active seats, and
+/// unlocks 3 on top of them, so an MG keeps every seat it runs, can still
+/// sell, and keeps open quotes valid.
+#[tokio::test]
+async fn seat_unlock_migration_starts_the_clock_with_the_active_seats() {
+    // Active seats, plus one decommissioned and one transferred out, which
+    // do not count.
+    for (active, unlocked) in [(0, 3), (2, 5), (5, 8)] {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("mg.sqlite"))
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(options).await.unwrap();
+        for migration in MIGRATIONS_BEFORE_SEAT_UNLOCK {
+            sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        }
+        for seat in 0..active + 2 {
+            sqlx::query(
+                "INSERT INTO seats (quote_id, seat_no, fi_id, plan, federation_size, created_at_ms) \
+                 VALUES (?, ?, 'fa', '{}', 7, 0)",
+            )
+            .bind(vec![seat; 32])
+            .bind(i64::from(seat))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO decommissioned_seats (quote_id, decommissioned_at_ms) VALUES (?, 0)",
+        )
+        .bind(vec![active; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO seat_transfer_out (quote_id, phase) VALUES (?, 'removed')")
+            .bind(vec![active + 1; 32])
+            .execute(&pool)
+            .await
+            .unwrap();
+        let epoch: Vec<u8> = sqlx::query_scalar("SELECT offer_epoch FROM offer_state")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let before_ms = now_ms() / 1000 * 1000;
+
+        sqlx::raw_sql(include_str!("../migrations/0024_seat_unlock.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (started_at_ms, base, limit, after): (i64, i64, i64, Vec<u8>) = sqlx::query_as(
+            "SELECT seat_unlock_started_at_ms, seat_unlock_base_seats, unlock_max_seats, \
+             offer_epoch FROM offer_state WHERE id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((base, limit), (i64::from(active), unlocked), "{active}");
+        assert!((before_ms..=now_ms()).contains(&started_at_ms), "{active}");
+        assert_eq!(after, epoch, "{active} epoch");
+    }
+}

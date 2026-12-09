@@ -25,7 +25,7 @@
     # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
     # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
     # MGs.
-    fedimint.url = "github:fedibtc/fedimint/roboman/fedimintd-guardian-library";
+    fedimint.url = "github:fedibtc/fedimint/roboman/fedimintd-guardian-library-metrics-fedi3.3";
     # Stability Pool v2 module crates. MG bundles the server module; FLIP and
     # fa-client use the client.
     stability-pool = {
@@ -187,7 +187,11 @@
         # the upstream payment retry site cannot format payment authorization,
         # invoice metadata, gateway metadata, or remote error text. Keep the
         # patch adjacent to the pinned input and make every Cargo consumer use
-        # the same patched source. The other patches change only Fedimint's
+        # the same patched source. Mint recovery retries slice and hash
+        # fetches forever without logging, so a stalled recovery is silent;
+        # its patch warns, at most once a minute per slice and with only a
+        # fixed failure category, when slice downloads fail, and while a slice
+        # hash stays pending. The other patches change only Fedimint's
         # test environment: an E2E DKG pause point, and a 5s instead of 60s
         # wait after a scheduled shutdown's last session.
         fedimintPatched = pkgs.applyPatches {
@@ -195,6 +199,7 @@
           src = fedimint;
           patches = [
             ./patches/fedimint-redact-lightning-payment-logs.patch
+            ./patches/fedimint-mint-recovery-stall-logs.patch
             ./patches/fedimint-dkg-test-pause.patch
             ./patches/fedimint-test-scheduled-shutdown-wait.patch
           ];
@@ -317,7 +322,7 @@
           "crates"
           # The cloud telemetry policy checks its reviewed source manifest from
           # Rust tests, so it must be present in the filtered Nix build source.
-          "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.tsv"
+          "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.3.tsv"
           # Same arrangement for the captured guardian response those tests
           # replay through the shipped policy. The manifest above records what
           # the pinned source registers; this records what a running producer
@@ -1036,15 +1041,15 @@
         # the package README, and the OCI label. DKG uses a separate typed
         # major/minor/vendor identity, independent of the fork tag revision: this
         # 0.13 line advertises the 0.12 one, so it forms federations with 0.12 MGs.
-        fedimintdRelease = "0.13.1-fedi3";
+        fedimintdRelease = "0.13.1-fedi3.3";
         # The `fedimint` input's ref: the release tag, or until the next tag
         # exists, the reviewed fork branch the release builds from.
-        fedimintSourceRef = "roboman/fedimintd-guardian-library";
+        fedimintSourceRef = "roboman/fedimintd-guardian-library-metrics-fedi3.3";
         fedimintdDkgVersion = "0.12.0+fedi";
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
         fedimintdMetricVersion = "0.13.1";
-        fedimintSourceRev = "778617d1823875dcbcdadb4f18c31f4c986d041d";
+        fedimintSourceRev = "7bfb35414f2964e31b361c180e3be6023df03e3d";
         stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
         fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
@@ -1257,7 +1262,7 @@
             ''
               set -euo pipefail
 
-              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.tsv}
+              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.3.tsv}
               privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
               source=${fedimint.outPath}
               stability_pool_source=${stabilityPoolPatched}

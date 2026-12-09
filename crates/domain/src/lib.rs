@@ -10,6 +10,7 @@ mod guardian_reports;
 mod mg_federation_directory;
 mod mg_peer_attestation;
 mod mg_seat_bindings;
+mod rollout;
 mod setup_payment_federations;
 mod signed_json;
 pub mod test_support;
@@ -46,18 +47,23 @@ pub use mg_seat_bindings::{
     MgSeatBindings, MgSeatBindingsError, VerifiedSeatBinding,
 };
 pub use peerbadge_protocol::{ProtocolV1, SchnorrSignatureProof};
+pub use rollout::{
+    InvalidRolloutFeature, InvalidRolloutSchedule, ROLLOUT_FEATURE_NAME_MAX_BYTES,
+    ROLLOUT_MAX_FEATURES, ROLLOUT_MAX_POINTS, RolloutDraw, RolloutFeature, RolloutPoint,
+    RolloutSchedule, Rollouts, SEAT_RUNTIME_ROLLOUT, TooManyRolloutFeatures,
+};
 pub use setup_payment_federations::{
     AdmittedFeaturePolicy, AdmittedSetupPaymentFederations, DEFAULT_MAX_SEATS_PER_MG,
     DEFAULT_SEAT_DISK_GB, DEFAULT_SEAT_DISK_GB_BTRFS, DEFAULT_SEAT_MEMORY_BUDGET_MIB,
-    DEFAULT_SEAT_MONTHLY_DATA_GB, DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM, FeatureConfigContent,
-    FeaturePolicy, MaxPressurePercent, MaxPressureWindows, MgVersion, MinUptimePercent,
-    PolicyContentError, SETUP_PAYMENT_ALEPH_IDLE_ROUND_DELAY_MS_RANGE,
-    SETUP_PAYMENT_FEDERATION_INVITE_MAX_BYTES, SETUP_PAYMENT_FEDERATIONS_MAX_CONTENT_BYTES,
-    SETUP_PAYMENT_FEDERATIONS_MAX_COUNT, SETUP_PAYMENT_MAX_MIN_FEE_PPM,
-    SETUP_PAYMENT_MAX_SEATS_PER_MG, SETUP_PAYMENT_SEAT_CPU_ITERATIONS_PER_SEC_RANGE,
-    SETUP_PAYMENT_SEAT_DISK_GB_RANGE, SETUP_PAYMENT_SEAT_MEMORY_BUDGET_MIB_RANGE,
-    SETUP_PAYMENT_SEAT_MONTHLY_DATA_GB_RANGE, SeatRuntime, SetupPaymentFederationsContent,
-    SetupPaymentFederationsContentError,
+    DEFAULT_SEAT_MONTHLY_DATA_GB, DEFAULT_SEAT_UNLOCK_PER_WEEK, DEFAULT_SEAT_UNLOCK_START_SEATS,
+    DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM, FeatureConfigContent, FeaturePolicy, MaxPressurePercent,
+    MaxPressureWindows, MgVersion, MinUptimePercent, PolicyContentError,
+    SETUP_PAYMENT_ALEPH_IDLE_ROUND_DELAY_MS_RANGE, SETUP_PAYMENT_FEDERATION_INVITE_MAX_BYTES,
+    SETUP_PAYMENT_FEDERATIONS_MAX_CONTENT_BYTES, SETUP_PAYMENT_FEDERATIONS_MAX_COUNT,
+    SETUP_PAYMENT_MAX_MIN_FEE_PPM, SETUP_PAYMENT_MAX_SEATS_PER_MG,
+    SETUP_PAYMENT_SEAT_CPU_ITERATIONS_PER_SEC_RANGE, SETUP_PAYMENT_SEAT_DISK_GB_RANGE,
+    SETUP_PAYMENT_SEAT_MEMORY_BUDGET_MIB_RANGE, SETUP_PAYMENT_SEAT_MONTHLY_DATA_GB_RANGE,
+    SeatRuntime, SeatUnlock, SetupPaymentFederationsContent, SetupPaymentFederationsContentError,
 };
 pub use signed_json::{
     PurposeTag, SIGNED_JSON_ENVELOPE_MAX_BYTES, SIGNED_JSON_PAYLOAD_MAX_BYTES, SignedJsonEnvelope,

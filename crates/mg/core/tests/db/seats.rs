@@ -794,10 +794,13 @@ async fn set_max_seats(db: &Db, max_seats: u32) -> Result<bool, DbError> {
         .await
 }
 
+/// Also lifts the unlock limit, which a fresh store starts at 3 seats, so
+/// the given limits are the ones that bind.
 async fn set_limits(db: &Db, memory: Option<u32>, policy: Option<u32>) -> Result<bool, DbError> {
     let update = crate::db::SeatsConfigUpdate {
         memory_max_seats: memory,
         policy_max_seats: policy,
+        unlock_max_seats: Some(u32::MAX),
         ..Default::default()
     };
     db.update_seats_config(update, crate::facts::PortBase::new(30_000).unwrap())
@@ -1122,6 +1125,7 @@ async fn admission_also_stops_at_the_disk_limit_and_only_while_it_is_set() {
         ..Default::default()
     };
     set_max_seats(&db, 5).await.unwrap();
+    set_limits(&db, None, None).await.unwrap();
     // A fresh store has no disk limit, so memory's first value of 4 binds.
     let snapshot = db.offer_snapshot(base).await.unwrap();
     assert_eq!((snapshot.limits.disk_max_seats, snapshot.slots), (None, 4));
@@ -1146,6 +1150,74 @@ async fn admission_also_stops_at_the_disk_limit_and_only_while_it_is_set() {
     assert_eq!((snapshot.limits.disk_max_seats, snapshot.slots), (None, 4));
 }
 
+/// The unlock limit binds like the other runtime limits: only while it is
+/// the lowest, rotating the epoch only when it takes the last slot, and
+/// below the active seats it stops new sales without touching a seat.
+#[tokio::test]
+async fn admission_also_stops_at_the_unlock_limit() {
+    let (_dir, db) = open_db().await;
+    let base = crate::facts::PortBase::new(30_000).unwrap();
+    let unlock = |limit| crate::db::SeatsConfigUpdate {
+        unlock_max_seats: Some(limit),
+        ..Default::default()
+    };
+    set_max_seats(&db, 20).await.unwrap();
+    // A fresh store has unlocked 3 seats, below memory's first value of 4.
+    let snapshot = db.offer_snapshot(base).await.unwrap();
+    assert_eq!((snapshot.limits.unlock_max_seats, snapshot.slots), (3, 3));
+
+    // A lower runtime limit still wins over it.
+    assert!(db.update_seats_config(disk_limit(2), base).await.unwrap());
+    assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 2);
+    assert!(
+        db.update_seats_config(
+            crate::db::SeatsConfigUpdate {
+                disk_max_seats: Some(None),
+                ..Default::default()
+            },
+            base
+        )
+        .await
+        .unwrap()
+    );
+
+    // A week's unlock above the others lets memory bind again, and keeps
+    // open quotes valid.
+    let epoch = db.offer_epoch().await.unwrap();
+    assert!(db.update_seats_config(unlock(6), base).await.unwrap());
+    assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 4);
+    assert_eq!(db.offer_epoch().await.unwrap(), epoch);
+
+    for n in 0..2 {
+        let epoch = db.offer_epoch().await.unwrap();
+        assert!(matches!(
+            db.admit_seat(new_seat(90 + n), epoch, base).await.unwrap(),
+            SeatAdmissionResult::Inserted(_)
+        ));
+    }
+    // A publication that lowers the start to the 2 running seats takes the
+    // last slot and retires the epoch ...
+    let epoch = db.offer_epoch().await.unwrap();
+    assert!(db.update_seats_config(unlock(2), base).await.unwrap());
+    assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 0);
+    assert_ne!(db.offer_epoch().await.unwrap(), epoch);
+    assert!(matches!(
+        db.admit_seat(new_seat(95), epoch, base).await.unwrap(),
+        SeatAdmissionResult::OfferChanged
+    ));
+    // ... and one below them stops sales but runs both.
+    assert!(db.update_seats_config(unlock(0), base).await.unwrap());
+    assert_eq!(db.offer_snapshot(base).await.unwrap().slots, 0);
+    assert_eq!(db.active_seat_count().await.unwrap(), 2);
+}
+
+fn disk_limit(limit: u32) -> crate::db::SeatsConfigUpdate {
+    crate::db::SeatsConfigUpdate {
+        disk_max_seats: Some(Some(limit)),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn admission_also_stops_at_the_cpu_limit_and_only_while_it_is_set() {
     let (_dir, db) = open_db().await;
@@ -1155,6 +1227,7 @@ async fn admission_also_stops_at_the_cpu_limit_and_only_while_it_is_set() {
         ..Default::default()
     };
     set_max_seats(&db, 5).await.unwrap();
+    set_limits(&db, None, None).await.unwrap();
     // A fresh store has no CPU limit and no measurement.
     let snapshot = db.offer_snapshot(base).await.unwrap();
     assert_eq!(

@@ -12,7 +12,7 @@ use std::str::FromStr;
 
 use fedimint_core::invite_code::InviteCode as FedimintInviteCode;
 
-use crate::{FederationId, InviteCode, ProtocolV1, Url};
+use crate::{FederationId, InviteCode, ProtocolV1, Rollouts, Url};
 
 /// Maximum UTF-8 size of one public Fedimint invite.
 pub const SETUP_PAYMENT_FEDERATION_INVITE_MAX_BYTES: usize = 16 * 1024;
@@ -108,6 +108,47 @@ pub const DEFAULT_MAX_SEATS_PER_MG: u32 = 12;
 
 /// Largest per-MG seat limit a publication may set.
 pub const SETUP_PAYMENT_MAX_SEATS_PER_MG: u32 = 256;
+
+/// Seats an MG unlocks each whole week when a publication does not say, so a
+/// host takes on seats, and their memory as federation history grows, over
+/// weeks rather than all at once.
+pub const DEFAULT_SEAT_UNLOCK_PER_WEEK: u32 = 3;
+
+/// Seats an MG may add, to those it ran when its unlock clock started,
+/// before its first unlocked week when a publication does not say.
+pub const DEFAULT_SEAT_UNLOCK_START_SEATS: u32 = 3;
+
+/// The seats an MG has unlocked: the seats it ran when its unlock clock
+/// started, plus [`Self::start_seats`], plus [`Self::per_week`] for each
+/// whole week since. Both figures are at most
+/// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`], so a start of that many unlocks every
+/// seat a publication can allow at once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeatUnlock {
+    pub start_seats: u32,
+    pub per_week: u32,
+}
+
+impl Default for SeatUnlock {
+    fn default() -> Self {
+        Self {
+            start_seats: DEFAULT_SEAT_UNLOCK_START_SEATS,
+            per_week: DEFAULT_SEAT_UNLOCK_PER_WEEK,
+        }
+    }
+}
+
+impl SeatUnlock {
+    /// The seats unlocked `whole_weeks` after a clock that started with
+    /// `base_seats` running.
+    #[must_use]
+    pub fn max_seats(self, base_seats: u32, whole_weeks: u64) -> u32 {
+        let unlocked = u64::from(self.per_week).saturating_mul(whole_weeks);
+        u32::try_from(unlocked)
+            .unwrap_or(u32::MAX)
+            .saturating_add(base_seats.saturating_add(self.start_seats))
+    }
+}
 
 /// Smallest and largest maximum pressure a publication may set, in percent
 /// of wall time. Zero would close every MG; pressure is a share of time, so no
@@ -345,6 +386,10 @@ pub enum SeatRuntime {
     /// Every seat's guardian in one seats-host process, each with its own
     /// database.
     SingleProcess,
+    /// Every seat's guardian in one seats-host process, all on one shared
+    /// database with a partition per seat. Only one process can hold that
+    /// database, so there is no per-process variant of it.
+    SingleProcessSharedDb,
 }
 
 /// Read [`FeaturePolicy::seat_runtime`], taking a runtime this release does
@@ -453,6 +498,21 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_seats_per_mg_v2: Option<u32>,
 
+    /// Seats an MG may add, to those it ran when its unlock clock started,
+    /// before its first unlocked week, from 0 to
+    /// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`] ([`SeatUnlock`]). Optional on
+    /// the wire: absent means [`DEFAULT_SEAT_UNLOCK_START_SEATS`]. The maximum
+    /// unlocks every seat at once, which turns the ramp off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_unlock_start_seats: Option<u32>,
+
+    /// Seats an MG unlocks each whole week, from 0 to
+    /// [`SETUP_PAYMENT_MAX_SEATS_PER_MG`]. Optional on the wire: absent means
+    /// [`DEFAULT_SEAT_UNLOCK_PER_WEEK`]; 0 holds every MG at what it has
+    /// unlocked from its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_unlock_per_week: Option<u32>,
+
     /// CPU capacity, in iterations per second of version 1 of the MG CPU
     /// benchmark, an MG needs per seat. A later benchmark version needs its
     /// own field. Optional on the wire: absent means no CPU seat limit. Unlike
@@ -486,6 +546,15 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardian_link: Option<bool>,
 
+    /// Whether MGs offer bring-your-own guardians: setup without a badge to a
+    /// host being set up, and guardian codes to a host that has a badge. A
+    /// host already running without a badge keeps its guardian codes either
+    /// way. Optional on the wire: absent, the Manifold environment's default
+    /// applies (on in development and staging, off in production)
+    /// ([`REQ-bring-your-own-guardians`](../../../specs/REQ-bring-your-own-guardians.md)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badgeless_mg: Option<bool>,
+
     /// The delay, in milliseconds, between the consensus units of an MG
     /// seat's fedimintd while it has nothing to order: slow idle rounds
     /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
@@ -494,11 +563,12 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aleph_idle_round_delay_ms: Option<u64>,
 
-    /// Kill switch: MGs start their seats' fedimintd with 0.12's iroh QUIC
-    /// timeouts, 60s idle and 30s keep-alive, instead of 0.13's 5s and 1s
+    /// Kill switch: seats' fedimintd give new iroh API and client connections
+    /// 0.12's QUIC timeouts, 60s idle and 30s keep-alive, instead of 0.13's 5s
+    /// and 1s; the guardian p2p endpoint always has 0.12's
     /// ([`mg_core::fedimintd_features`](../../mg/core/src/fedimintd_features.rs)).
-    /// Optional on the wire: absent means off. A change reaches a seat when
-    /// its fedimintd next starts.
+    /// Optional on the wire: absent means off. A change reaches every running
+    /// seat without a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iroh_legacy_timeouts: Option<bool>,
 
@@ -551,6 +621,12 @@ pub struct FeaturePolicy {
     /// otherwise runs as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_min_mg_version: Option<MgVersion>,
+
+    /// Staged rollouts of MG features, by feature name
+    /// (`specs/SPEC-setup-payment-federations.md#staged-rollouts`). Optional
+    /// on the wire: absent schedules no feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout: Option<Rollouts>,
 }
 
 /// Semantically admitted common payment-federation set.
@@ -578,10 +654,12 @@ pub struct AdmittedFeaturePolicy {
     seat_disk_gb: NonZeroU32,
     seat_disk_gb_btrfs: NonZeroU32,
     max_seats_per_mg: u32,
+    seat_unlock: SeatUnlock,
     seat_cpu_iterations_per_sec: Option<NonZeroU32>,
     max_pressure_percent: MaxPressurePercent,
     guardian_transfer_v2: Option<bool>,
     guardian_link: Option<bool>,
+    badgeless_mg: Option<bool>,
     aleph_idle_round_delay_ms: Option<u64>,
     iroh_legacy_timeouts: bool,
     walletv2_legacy_vote_delay: bool,
@@ -590,6 +668,7 @@ pub struct AdmittedFeaturePolicy {
     ecash_payouts_disabled: bool,
     min_mg_version: Option<MgVersion>,
     recommended_min_mg_version: Option<MgVersion>,
+    rollout: Rollouts,
 }
 
 impl AdmittedSetupPaymentFederations {
@@ -769,6 +848,24 @@ impl FeaturePolicy {
         {
             return Err(SetupPaymentFederationsContentError::MaxSeatsPerMgTooHigh);
         }
+        if [
+            content.seat_unlock_start_seats,
+            content.seat_unlock_per_week,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|seats| seats > SETUP_PAYMENT_MAX_SEATS_PER_MG)
+        {
+            return Err(SetupPaymentFederationsContentError::SeatUnlockTooHigh);
+        }
+        let seat_unlock = SeatUnlock {
+            start_seats: content
+                .seat_unlock_start_seats
+                .unwrap_or(DEFAULT_SEAT_UNLOCK_START_SEATS),
+            per_week: content
+                .seat_unlock_per_week
+                .unwrap_or(DEFAULT_SEAT_UNLOCK_PER_WEEK),
+        };
         let max_pressure_percent = content.max_pressure_percent.unwrap_or_default();
         if !max_pressure_percent.cpu.admissible()
             || !max_pressure_percent.io.admissible()
@@ -830,10 +927,12 @@ impl FeaturePolicy {
             max_seats_per_mg: content
                 .max_seats_per_mg_v2
                 .unwrap_or(DEFAULT_MAX_SEATS_PER_MG),
+            seat_unlock,
             seat_cpu_iterations_per_sec,
             max_pressure_percent,
             guardian_transfer_v2: content.guardian_transfer_v2,
             guardian_link: content.guardian_link,
+            badgeless_mg: content.badgeless_mg,
             aleph_idle_round_delay_ms,
             iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(false),
             walletv2_legacy_vote_delay: content.walletv2_legacy_vote_delay.unwrap_or(false),
@@ -842,6 +941,7 @@ impl FeaturePolicy {
             ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
             min_mg_version: content.min_mg_version,
             recommended_min_mg_version: content.recommended_min_mg_version,
+            rollout: content.rollout.unwrap_or_default(),
         })
     }
 }
@@ -917,6 +1017,12 @@ impl AdmittedFeaturePolicy {
         self.max_seats_per_mg
     }
 
+    /// Return how fast an MG unlocks seats.
+    #[must_use]
+    pub fn seat_unlock(&self) -> SeatUnlock {
+        self.seat_unlock
+    }
+
     /// Return the maximum CPU, IO and memory pressure averages for new seats; an
     /// event that omits the field yields [`MaxPressurePercent::default`].
     #[must_use]
@@ -938,6 +1044,14 @@ impl AdmittedFeaturePolicy {
     #[must_use]
     pub fn guardian_link(&self) -> Option<bool> {
         self.guardian_link
+    }
+
+    /// Return the published bring-your-own-guardians flag. `None` when the
+    /// event omits it; the Manifold environment then supplies the default
+    /// (`ManifoldEnvironment::badgeless_mg`).
+    #[must_use]
+    pub fn badgeless_mg(&self) -> Option<bool> {
+        self.badgeless_mg
     }
 
     /// Return the delay, in milliseconds, between a seat's consensus units
@@ -971,9 +1085,18 @@ impl AdmittedFeaturePolicy {
 
     /// Return how seats run; [`SeatRuntime::PerProcess`] when the event
     /// omits the setting or names a runtime this release does not know.
+    /// Under a `seat_runtime` rollout schedule, only the MGs the schedule
+    /// selects run it ([`Self::rollout`]).
     #[must_use]
     pub fn seat_runtime(&self) -> SeatRuntime {
         self.seat_runtime
+    }
+
+    /// Return the staged rollouts of MG features; empty when the event
+    /// schedules none.
+    #[must_use]
+    pub fn rollout(&self) -> &Rollouts {
+        &self.rollout
     }
 
     /// Whether MGs refuse to start new ecash payouts; `false` when the event
@@ -1048,6 +1171,9 @@ pub enum PolicyContentError {
     /// The published per-MG seat limit is above the admitted maximum.
     MaxSeatsPerMgTooHigh,
 
+    /// A published seat unlock figure is above the per-MG seat maximum.
+    SeatUnlockTooHigh,
+
     /// A published maximum pressure is outside the admitted range.
     InvalidMaxPressure,
 
@@ -1103,6 +1229,9 @@ impl core::fmt::Display for PolicyContentError {
             }
             Self::MaxSeatsPerMgTooHigh => {
                 "setup-payment federation set sets a per-MG seat limit above the admitted maximum"
+            }
+            Self::SeatUnlockTooHigh => {
+                "setup-payment federation set sets a seat unlock figure above the per-MG seat maximum"
             }
             Self::InvalidMaxPressure => {
                 "setup-payment federation set sets a maximum pressure outside 1-100%"

@@ -39,9 +39,12 @@ fn content(invites: &[&str]) -> String {
             seat_memory_budget_mib_v2: None,
             seat_memory_budget_mib_v3: None,
             max_seats_per_mg_v2: None,
+            seat_unlock_start_seats: None,
+            seat_unlock_per_week: None,
             max_pressure_percent: None,
             guardian_transfer_v2: None,
             guardian_link: None,
+            badgeless_mg: None,
             aleph_idle_round_delay_ms: None,
             iroh_legacy_timeouts: None,
             walletv2_legacy_vote_delay: None,
@@ -50,6 +53,7 @@ fn content(invites: &[&str]) -> String {
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
+            rollout: None,
         },
     })
     .expect("test content serializes")

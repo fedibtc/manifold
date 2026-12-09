@@ -77,7 +77,7 @@ fn internal_payout_projection_matches_committed_operator_contracts() {
         ))),
     };
     assert_eq!(
-        serde_json::to_value(status.to_wire(true)).unwrap(),
+        serde_json::to_value(status.to_wire_with_token()).unwrap(),
         fixture("status")
     );
 }
@@ -123,7 +123,7 @@ fn internal_ecash_projection_matches_committed_operator_contracts() {
             native: PayoutNativeStatus::Ecash(Some(state)),
         };
         assert_eq!(
-            serde_json::to_value(status.to_wire(true)).unwrap(),
+            serde_json::to_value(status.to_wire_with_token()).unwrap(),
             fixture(path),
             "{path}"
         );

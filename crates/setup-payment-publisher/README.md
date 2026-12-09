@@ -68,19 +68,63 @@ To turn on the MG's mobile notifications (guardian link), set `"guardian_link": 
 file; set `false` to hide it again. If you omit the flag, each environment's
 default applies: on in development and staging, off in production.
 
+To turn on bring-your-own guardians on MGs (setup without a badge, and creating
+guardian codes), set `"badgeless_mg": true` in the policy file; set
+`false` to stop offering them. If you omit the flag, each environment's
+default applies: on in development and staging, off in production. With it
+off, codes already issued and unused stay listed so the operator can revoke
+them.
+
 The bundled fedimintd's switches are optional and off when omitted
 ([SPEC-setup-payment-federations](../../specs/SPEC-setup-payment-federations.md)):
 `"aleph_idle_round_delay_ms"` (1 to 900) slows idle consensus rounds,
 the kill switches `"iroh_legacy_timeouts": true` and
 `"walletv2_legacy_vote_delay": true` restore fedimint 0.12 behaviour, and
 `"p2p_sequential_frame_reads": true` makes seats read one p2p message from a
-peer at a time again.
+peer at a time again. A running MG applies a change of any of them to its
+running seats at its next policy poll, without restarting them.
 
 `"seat_runtime"` chooses how MGs run their seats: `"per_process"` (the default
 when omitted) runs each seat's fedimintd as its own process, and
-`"single_process"` runs every seat in one seats-host process. An MG applies a
-change when it next starts. An MG release that does not know the value runs its
-seats per process.
+`"single_process"` runs every seat in one seats-host process, and
+`"single_process_shared_db"` also keeps every seat's database in one shared
+RocksDB. An MG applies a change at its next policy poll, without a restart:
+it stops its seats' guardians, moves each seat's database between its own
+RocksDB and the shared one as needed, and starts them again. An MG release
+that does not know the value runs its seats per process; one before
+`"single_process_shared_db"` cannot start a seat whose database it moved, so
+set another value and let the MGs switch before downgrading. A switch can
+leave a seat in the shared store, when its move back fails (for example on a
+full disk); the MG then runs it from there and tries again at its next start.
+If putting it back fails too, for example because its directory cannot be
+written, that seat does not start until a later start moves it.
+Downgrade an MG only once `<data dir>/seats/shared` no longer exists: the MG
+deletes it, and logs `Deleted the shared seat store: no seat uses it`, when
+every seat is back on its own database.
+
+To run the seat runtime on a share of MGs, give it a schedule under
+`"rollout"`, for example
+`"rollout": {"seat_runtime": [[1795000000, 0], [1795086400, 10]]}`: each point
+is a Unix time in seconds and the percentage of MGs (0 to 100) that run the
+published `"seat_runtime"` then; the others run per process. Between points
+the percentage moves linearly, before the first point it is the first
+point's and after the last point the last point's. Each MG selects itself
+with a private random draw, so a higher percentage adds MGs and a lower one
+removes them; a publication cannot pick MGs. Without a schedule, every MG
+runs the published runtime.
+
+Every change of a schedule must start from the percentage the previous
+publication gives the feature at the new event's timestamp, which the tool
+checks to within one point. A new schedule starts at 0, except
+`seat_runtime`'s, which starts at 100 when the previous publication named a
+runtime other than `"per_process"`. Naming such a runtime without a schedule
+is a jump to 100. To pause, publish one point at the current percentage; to
+speed up, slow down or roll back, start a new ramp from it, for example
+`[[now, 40], [now + 1800, 0]]` to bring it back to no MG over half an hour.
+MGs that lose their relays keep following the last schedule they hold, so
+publish ramps of at most about a day and extend them with later
+publications. `--allow-rollout-jump` acknowledges a larger step, which
+switches that share of MGs at once.
 
 To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
 in the policy file; set `false` or omit the field to allow them again. A running
@@ -157,6 +201,13 @@ MGs from 0.1.20 on whose data filesystem is btrfs divide by a figure of its
 own, `"seat_disk_gb_btrfs"`, default 160, with the same bounds. Older MGs
 apply `seat_disk_gb` on btrfs too. Compare the fleet's writes per seat within
 one `data_filesystem` kind when tuning either figure.
+
+MGs from 0.1.23 on unlock seats gradually: an MG sells no more than the
+seats it ran when it first started 0.1.23, plus `"seat_unlock_start_seats"`
+(default 3), plus `"seat_unlock_per_week"` (default 3) for each whole week
+since. Both are from 0 to 256. A rate of 0 holds every MG at
+its start; a start of 256 turns the ramp off. MGs journal the limit as
+`unlock_max_seats` in the `seat capacity` telemetry.
 
 The JSON file is the shared wire object, not a tool-specific schema. Rebuild
 after protocol changes; the golden serialization test forces additions or

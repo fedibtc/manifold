@@ -225,9 +225,23 @@ and logs to diagnose the unsupported transition.
 
 `manifold_guardian_0_1_forms_four_guardians_from_codes_under_defe` checks
 that a federation formed from guardian codes commits the Manifold modules and
-`fedi-social`. The ignored
+`fedi-social`. A member then backs up to `fedi-social` and starts a
+recovery. Phones link to as many MGs as the module's threshold needs, each
+fetches the member's video through its MG, and approves. Another phone is
+refused by a linked MG. The member decrypts their seed from the shares of
+exactly the guardians that approved (`guardian_link_recovery.rs`). The ignored
 `previous_release_mgs_cannot_take_a_code_based_seat_under_defe` test takes
 the previous release's executable in `MG_UPGRADE_FROM_BIN`: that release
 issues no code, and refuses to start on the database of an MG that issued
 one. It stays outside routine SelfCI; run it through
 `scripts/test-e2e-local.sh` with `--run-ignored only`.
+
+`fa_replaces_a_guardian_of_a_code_based_federation_from_a_code_under_defe`
+(in `tests/manifold_guardian_0_1_formation/code_based_replacement.rs`) forms
+a four-guardian federation from codes, stops the MG of seat 0, and sets up a
+fifth MG without a Holder authorization. Once a replacement check flags the
+stopped guardian, `fa-cli transfer replace-from-code` buys a seat with the
+fifth MG's code, free. When the source comes back it hands the guardian to
+the badgeless destination without a badge check, `fa-cli transfer run`
+finishes the move, the federation stays code-based, and consensus names the
+new MG for the moved guardian.

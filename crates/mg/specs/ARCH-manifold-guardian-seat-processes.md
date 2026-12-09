@@ -37,14 +37,26 @@ arenas, runtime workers, thread stacks, binary pages) is paid once instead
 of once per seat: in a local measurement of 12 seats under load, 593 MB PSS
 and 30 threads against 828 MB and 359 threads.
 
-The daemon reads the runtime once, when its fleet opens and before any seat
-starts, so a changed `seat_runtime` takes effect at the MG's next restart,
-and a running MG never switches. The MG retains the raw policy events and
-parses them again at start, so a policy an MG retained before upgrading to
-0.1.23 already applies at the upgrade's own restart, which restarts every
-MG. A fresh MG has no retained policy at its first start and runs per
-process until its next restart. Each seat's data
-directory is the same in both runtimes, so switching needs no migration.
+The daemon places its seats for the runtime when its fleet opens, before
+any seat starts, and switches them when it admits a policy with another
+runtime, without restarting itself (`mg_core::seat_runtime`). A switch
+first holds back every child start, then stops every seat's child. Next
+it stops the seats host, which releases the shared store, and moves the
+seats' stores ([ARCH-manifold-guardian-storage](ARCH-manifold-guardian-storage.md)).
+Last it publishes the new spawner, and each seat starts its child again
+at once. Each guardian thus restarts once, as at a daemon restart. A
+seat whose DKG runs refuses to stop, because stopping would fail the
+ceremony. So does a destination seat waiting for a transferred guardian,
+because the transfer starts its child. A source seat whose guardian moved
+away has no child and stops at once, like a stopped seat; one still asking
+its guardian to stop at a session boundary stops like any other, and the
+restarted guardian is asked again. On a refusal, every seat runs on as before and
+the daemon tries again a minute later. A seat that receives a verb
+needing a new child while a switch runs answers with an error, and its
+caller retries. The MG retains the raw policy events and parses them again
+at start, so a policy an MG retained before upgrading already applies at
+the upgrade's own restart. Each seat's data directory is the same in every
+runtime.
 
 The seat loop does not know which runtime it runs. A hosted seat is a
 `SeatProcess` variant: it still gets its own driven-DKG control socket
@@ -74,13 +86,18 @@ A seat's panic inside its task group ends only that seat. An abort, an OOM
 kill or a host-wide fault ends every seat on the host at once, like a daemon
 restart; the respawn policy then restarts them all.
 
+Each seat's guardian keeps its server, Iroh endpoint and module metrics in
+a Prometheus registry of its own, and the seat's metrics port serves that
+registry together with the host's process registry. The process registry
+holds what the seats share, the bitcoind RPC and API-client metrics, so
+every seat's port reports the host's totals for those.
+
 Process-wide state is shared by the seats in a host: the feature switches
 (MG-wide policy anyway; the daemon sends each run the switches in force
 when it starts, and the host applies the ones a guardian reads only when it
 builds its endpoints, such as `iroh_legacy_timeouts`, so a seat restarted
 in a running host takes a changed value as a new `fedimintd` would), the
-Prometheus registry (each seat's metrics port
-serves the whole host's metrics until per-guardian registries exist), one
+process Prometheus registry, one
 safe-event journal under `safe-events/seats-host` (the telemetry
 collector lists it through `list_safe_event_journals_v2`,
 [SPEC-guardian-telemetry-proxy](SPEC-guardian-telemetry-proxy.md)), and one

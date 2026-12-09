@@ -203,18 +203,21 @@ impl ManifoldEnvironment {
         })
     }
 
-    /// Whether an MG in this environment may be set up without a badge
+    /// Whether MGs in this environment offer bring-your-own guardians, given
+    /// the `badgeless_mg` flag of the admitted feature policy, if any: setup
+    /// without a badge to a host being set up, and guardian codes to a host
+    /// with a badge
     /// ([`REQ-bring-your-own-guardians`](../../../specs/REQ-bring-your-own-guardians.md)).
     ///
-    /// Off in production until the rest of the bring-your-own-guardians path
-    /// ships, so no production host can become badgeless before it can take a
-    /// seat. A release turns it on; nothing published changes it.
+    /// A published flag always wins. Without one, development and staging
+    /// offer it and production does not, so production turns it on by
+    /// publishing the flag, without a release.
     #[must_use]
-    pub fn badgeless_mg(self) -> bool {
-        match self {
+    pub fn badgeless_mg(self, published: Option<bool>) -> bool {
+        published.unwrap_or(match self {
             Self::Development | Self::Staging => true,
             Self::Production => false,
-        }
+        })
     }
 
     /// Resolve this environment's public configuration, applying the

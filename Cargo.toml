@@ -57,7 +57,7 @@ resolver = "2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/fedibtc/manifold"
-version = "0.1.22"
+version = "0.1.24"
 
 [profile.dev]
 debug = false
@@ -199,6 +199,7 @@ peerbadge-schemas = { path = ".nix-deps/peerbadge-sdk/crates/schemas" }
 # depends on `fedimint-gateway-client` without its default `tor` feature, and
 # every other Fedimint crate has an empty/absent default set, so disabling
 # defaults uniformly matches the pre-centralization behavior of all consumers.
+fedimint-aead = { version = "0.13.1", default-features = false }
 fedimint-api-client = { version = ">=0.11.2, <0.14", default-features = false }
 fedimint-bip39 = { version = "0.13.1", default-features = false }
 fedimint-bitcoind = { version = "0.13.1", default-features = false }
@@ -306,12 +307,15 @@ netwatch = { git = "https://github.com/fedibtc/net-tools", rev = "0b4a63b847fd66
 # full inbox when relays are disabled, as in Fedimint API clients; it then leaks
 # every unanswered disco ping (fedibtc/iroh `roboman/iroh-fedimint-0.35-fedi1`),
 # and the fix for an rtt actor that keeps every closed connection's allocation
-# (fedibtc/iroh `roboman/iroh-fedimint-0.35-rtt-actor-leak`).
+# (fedibtc/iroh `roboman/iroh-fedimint-0.35-rtt-actor-leak`), plus a public
+# `Endpoint::create_server_config` that takes a transport config, which
+# Fedimint uses to give each new API connection the current iroh timeouts
+# (fedibtc/iroh `roboman/iroh-fedimint-0.35-fedi2`).
 # `iroh-base` and `iroh-relay` come from the same checkout because git
 # `iroh-fedimint` uses them by path.
-iroh-base = { git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-fedimint-0.35-rtt-actor-leak" }
-iroh-fedimint = { git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-fedimint-0.35-rtt-actor-leak" }
-iroh-relay = { git = "https://github.com/fedibtc/iroh", branch = "roboman/iroh-fedimint-0.35-rtt-actor-leak" }
+iroh-base = { git = "https://github.com/fedibtc/iroh", rev = "7230eeb61eda248aecb9250b3a0bd81849ce527d" }
+iroh-fedimint = { git = "https://github.com/fedibtc/iroh", rev = "7230eeb61eda248aecb9250b3a0bd81849ce527d" }
+iroh-relay = { git = "https://github.com/fedibtc/iroh", rev = "7230eeb61eda248aecb9250b3a0bd81849ce527d" }
 # iroh 1.4.1 (MG endpoint, Fedimint) with bounded waits in the relay actor
 # (fedibtc/iroh `roboman/relay-actor-bounded-waits-1.4.1`). Without it, a relay
 # that goes silent while an idle relay connection closes wedges the relay

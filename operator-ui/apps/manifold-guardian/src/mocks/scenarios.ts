@@ -68,7 +68,7 @@ const onboarding = (
   service_pubkey: '02a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9',
   service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
   nostr,
-  // As in development and staging; the production scenario turns it off.
+  // As in development and staging; the '-production' scenarios turn it off.
   badgeless_mg: true,
   fman_version
 });
@@ -248,6 +248,7 @@ const base = (): Pick<
   | 'maxSeats'
   | 'cpuMaxSeats'
   | 'diskMaxSeats'
+  | 'unlockMaxSeats'
   | 'monthlyDataBudget'
   | 'seatMonthlyDataGb'
   | 'readyForNewSeats'
@@ -265,6 +266,9 @@ const base = (): Pick<
   cpuMaxSeats: null,
   // As in local end-to-end tests, which do not measure the data filesystem.
   diskMaxSeats: null,
+  // A host that has run long enough to unlock more seats than any other
+  // limit allows.
+  unlockMaxSeats: 12,
   // An MG set up before the question, as every upgrade from 0.1.15 is.
   monthlyDataBudget: 'not_set',
   // The built-in default while the publication states no figure.
@@ -338,7 +342,7 @@ const lightningPayout = (
   request_id: string,
   scope: PayoutScope,
   balanceMsat: number,
-  state: 'succeeded' | 'failed_or_refunded',
+  state: 'succeeded' | 'failed_or_refunded' | 'unknown',
   agoMs: number
 ): LightningPayoutStatus => {
   const sent = walletStatus(balanceMsat).economically_sweepable_recipient_msat ?? 0;
@@ -513,14 +517,14 @@ const builders = {
     // so there is no latest release to compare against yet.
     onboarding: onboarding({ state: 'checking' }, version({ latest: null }))
   }),
-  // Production: no badgeless path, so a missing approval is a problem to report.
+  // A completed relay read found no approval: the host runs without a badge.
   'awaiting-authorization': () => ({
     ...base(),
     relayAuthorization: 'absent',
     seats: [],
     paymentFederations: [],
     price: null,
-    onboarding: { ...onboarding(), badgeless_mg: false }
+    onboarding: onboarding()
   }),
   'setup-awaiting-authorization': () => ({
     ...base(),
@@ -534,7 +538,7 @@ const builders = {
       minimum_max_seats: 0
     }
   }),
-  // Production, before bring-your-own guardians ships: no badgeless path.
+  // A network where the bring-your-own-guardians flag is off: no badgeless path.
   'setup-awaiting-authorization-production': () => ({
     ...base(),
     seats: [],
@@ -560,16 +564,15 @@ const builders = {
       minimum_max_seats: 0
     }
   }),
-  // No stored authorization and no relay read since startup, in production: an
-  // operator who has not asked for a read yet. It is not advertised, and the
-  // Overview says so. The badgeless counterpart is 'badgeless-ready'.
+  // No stored authorization and no relay read since startup: an operator who
+  // has not asked for a read yet, so the host runs without a badge.
   'authorization-checking': () => ({
     ...base(),
     relayAuthorization: 'absent',
     seats: [],
     paymentFederations: [],
     price: null,
-    onboarding: { ...onboarding({ state: 'checking' }), badgeless_mg: false }
+    onboarding: onboarding({ state: 'checking' })
   }),
   // The relay refused the read. Distinct from an absent authorization: the fleet
   // may or may not be authorized, and the operator is the one who can act.
@@ -591,8 +594,8 @@ const builders = {
     price: null,
     onboarding: authorized
   }),
-  // Production with a badge: the host is approved, and the network offers no
-  // guardian codes.
+  // A badged host where the bring-your-own-guardians flag is off: no guardian
+  // codes.
   'authorization-observed-production': () => ({
     ...base(),
     seats: [],
@@ -648,6 +651,16 @@ const builders = {
     ],
     price: SEAT_PRICE_MSAT,
     onboarding: authorized,
+    seatGrants: issuedGrants()
+  }),
+  // The same codes after the bring-your-own-guardians flag turned off: the
+  // unused ones stay to view and revoke, and no new one can be created.
+  'guardian-codes-list-production': () => ({
+    ...base(),
+    seats: [grantSeat()],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: { ...authorized, badgeless_mg: false },
     seatGrants: issuedGrants()
   }),
   // Every seat this host can take is taken: a code still issues, but no FA can
@@ -974,6 +987,15 @@ const builders = {
     onboarding: authorized,
     diskMaxSeats: 6
   }),
+  'unlock-limited': () => ({
+    ...base(),
+    maxSeats: null,
+    seats: [],
+    paymentFederations: [],
+    price: SEAT_PRICE_MSAT,
+    onboarding: authorized,
+    unlockMaxSeats: 3
+  }),
   'uptime-low': () => ({
     ...base(),
     seats: [],
@@ -1110,6 +1132,18 @@ const builders = {
       ]
     };
   },
+  'lightning-payout-stopped': () => ({
+    ...earningsWorld(),
+    payouts: [
+      lightningPayout(
+        'mock-lightning-payout-stopped',
+        paymentScope(FEDERATION_A),
+        150_000_000,
+        'unknown',
+        HOUR_MS
+      )
+    ]
+  }),
   'ecash-payouts-disabled': () => ({
     ...earningsWorld(),
     ecashPayouts: 'disabled',
@@ -1171,7 +1205,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup']
   },
   'awaiting-authorization': {
-    desc: 'Onboarded, but no holder has authorized it yet — the QR step is still waiting.',
+    desc: 'Onboarded, and a relay read found no authorization: the host runs without a badge.',
     affects: ['setup', 'authorization', 'backup', 'overview']
   },
   'setup-awaiting-authorization': {
@@ -1179,7 +1213,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup']
   },
   'setup-awaiting-authorization-production': {
-    desc: 'Production network at the authorization step. Setup offers no way to continue without a badge.',
+    desc: 'Authorization step where the bring-your-own-guardians flag is off, as in production until Fedi publishes it. Setup offers no way to continue without a badge.',
     affects: ['setup']
   },
   'setup-initial-offer': {
@@ -1187,7 +1221,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup']
   },
   'authorization-checking': {
-    desc: 'No stored authorization and no relay read since startup, as on a host set up without a badge. The Overview raises the not-approved item.',
+    desc: 'No stored authorization and no relay read since startup, as on a host set up without a badge.',
     affects: ['setup', 'authorization', 'overview']
   },
   'authorization-relay-error': {
@@ -1199,7 +1233,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup', 'authorization', 'backup', 'overview']
   },
   'authorization-observed-production': {
-    desc: 'Production network, host approved. Nothing mentions guardian codes, which production does not offer.',
+    desc: 'Host approved where the bring-your-own-guardians flag is off. Nothing mentions guardian codes.',
     affects: ['authorization', 'overview']
   },
   'authorization-read-error': {
@@ -1229,6 +1263,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   'guardian-codes-list': {
     desc: 'Badged host with one sold seat and four guardian codes: two unused, one used for a running seat, one revoked.',
     affects: ['guardian-codes', 'seats']
+  },
+  'guardian-codes-list-production': {
+    desc: 'The guardian-codes-list codes after the bring-your-own-guardians flag turned off. Unused codes stay to view and revoke; Create is hidden.',
+    affects: ['guardian-codes', 'overview']
   },
   'guardian-codes-no-free-seats': {
     desc: 'The guardian code list on a host whose seat limit is reached; a new code cannot be used until a seat frees up.',
@@ -1312,6 +1350,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     desc: "This host's data disk holds 6 seats at the setup-payment policy's disk per seat (a 512 GB drive at the default 80 GB), below memory's 9. The operator limit is automatic.",
     affects: ['offer']
   },
+  'unlock-limited': {
+    desc: "A new host that has unlocked 3 seats so far, below memory's 9; more unlock week by week. The operator limit is automatic.",
+    affects: ['offer']
+  },
   'ordering-latency-high': {
     desc: "Every prerequisite passes, but this host's guardians have taken 6.2 seconds on average over the last 6 hours to get their own consensus items ordered, above the 5-second maximum, so the daemon has stopped advertising and quoting new seats. Running seats and uptime are not affected.",
     affects: ['overview', 'health']
@@ -1330,6 +1372,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   },
   'ecash-payout-open': {
     desc: 'The earnings world plus one ecash token waiting to be redeemed, and a History of closed payouts: one sent and one failed over Lightning, one ecash redeemed and one returned to its balance.',
+    affects: ['payouts']
+  },
+  'lightning-payout-stopped': {
+    desc: 'The earnings world plus one Lightning payout the client stopped without a readable result (unknown, no state machine left): it shows as needing attention, and its receipt asks the operator to check the destination before withdrawing again.',
     affects: ['payouts']
   },
   'ecash-payouts-disabled': {
