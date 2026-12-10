@@ -11,6 +11,7 @@ async-trait.workspace = true
 base64 = "0.22"
 chacha20poly1305 = "0.10"
 ciborium = { workspace = true }
+fa-client = { path = "../../fa-client" }
 fedi-decentralized-domain = { path = "../../domain" }
 fedi-decentralized-manifold-environment = { path = "../../manifold-environment" }
 fedi-decentralized-nostr = { path = "../../nostr" }

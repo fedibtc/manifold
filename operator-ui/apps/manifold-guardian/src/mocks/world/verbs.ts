@@ -541,6 +541,18 @@ const showSeatReadiness: Verb<'ShowSeatReadiness'> = () => {
   };
 };
 
+// The daemon reads it hourly, so a price the mock serves was read ten
+// minutes before.
+const showGoingSeatPrice: Verb<'ShowGoingSeatPrice'> = () => {
+  const price = getState().goingSeatPrice;
+  return {
+    going_seat_price: price && {
+      ...price,
+      checked_at: Math.floor(Date.now() / 1000) - 10 * 60
+    }
+  };
+};
+
 // The durable ceiling never moves below seats that are still active,
 // mirroring Db::set_max_seats and its error text.
 const setCapacity: Verb<'SetCapacity'> = ({ max_seats }) => {
@@ -851,6 +863,7 @@ const fleetHandlers: VerbTable<Exclude<AdminRequestName, OnboardingVerbName>> = 
   SetPrice: setPrice,
   ShowCapacity: showCapacity,
   ShowSeatReadiness: showSeatReadiness,
+  ShowGoingSeatPrice: showGoingSeatPrice,
   SetCapacity: setCapacity,
   SetDataBudget: setDataBudget,
   ListPaymentFederations: listPaymentFederations,

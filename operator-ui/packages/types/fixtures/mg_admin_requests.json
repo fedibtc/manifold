@@ -112,6 +112,7 @@
     }
   },
   "ShowCapacity": "ShowCapacity",
+  "ShowGoingSeatPrice": "ShowGoingSeatPrice",
   "ShowMnemonic": "ShowMnemonic",
   "ShowPlans": "ShowPlans",
   "ShowSeatReadiness": "ShowSeatReadiness",

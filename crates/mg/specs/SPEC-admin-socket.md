@@ -140,6 +140,19 @@ the fleet.
   seconds of unbroken up slots until the gate passes that window (zero when it
   passes), computed by the daemon from the same moving averages so the UI
   holds no copy of the formula.
+- `ShowGoingSeatPrice` returns `{ going_seat_price }`: what other guardians
+  ask for a seat, as `{ price_msats, guardians, checked_at }`, or null. The
+  price is the lower median of the `InfiniteBestEffort` prices in the
+  advertisements an FA could select beside this host (the smallest
+  Fedi-verified federation size, this release's Fedimint minor line), each with
+  a badge that verifies, counting a badge holder once at their lowest price
+  and never this MG ([ARCH-fa-client-discovery-selection](../../fa-client/specs/ARCH-fa-client-discovery-selection.md#advertised-prices)).
+  Sale prices are not public, so advertised prices are the evidence. It is null
+  below three guardians, before a read completes, and once the read behind it
+  is more than two hours old, the longest an advertisement stays fresh. Only an
+  MG without a Holder authorization reads it, hourly and in memory: the
+  dashboard shows it only there, and a badged fleet would otherwise verify
+  every other guardian's badge every hour. A badged MG answers null.
 - `SetCapacity` replaces the durable maximum. It is refused below the number
   of active (not decommissioned) seats. `null` is automatic: the runtime
   limits of [REQ-seat-capacity-default](REQ-seat-capacity-default.md) decide.

@@ -25,7 +25,8 @@ describe('SeatAvailability', () => {
       guardianCodes: true,
       canCreate: true,
       badgeless: false,
-      unusedCodes: undefined
+      unusedCodes: undefined,
+      estimate: null
     });
 
     expect(rowNames()).toEqual(['Fedi-verified selection', 'Guardian codes']);
@@ -40,7 +41,8 @@ describe('SeatAvailability', () => {
       guardianCodes: true,
       canCreate: true,
       badgeless: true,
-      unusedCodes: undefined
+      unusedCodes: undefined,
+      estimate: null
     });
 
     expect(rowNames()).toEqual(['Guardian codes', 'Fedi-verified selection']);
@@ -64,7 +66,8 @@ describe('SeatAvailability', () => {
       guardianCodes: false,
       canCreate: false,
       badgeless: false,
-      unusedCodes: undefined
+      unusedCodes: undefined,
+      estimate: null
     });
 
     expect(screen.getByText('Fedi-verified selection')).toBeTruthy();
@@ -80,7 +83,8 @@ describe('SeatAvailability', () => {
       guardianCodes: false,
       canCreate: false,
       badgeless: false,
-      unusedCodes: undefined
+      unusedCodes: undefined,
+      estimate: null
     });
 
     expect(screen.getByRole('link', { name: 'Change price and seats' })).toBeTruthy();
@@ -94,7 +98,8 @@ describe('SeatAvailability', () => {
       guardianCodes: true,
       canCreate: true,
       badgeless: true,
-      unusedCodes: 1
+      unusedCodes: 1,
+      estimate: null
     });
     expect(screen.getByText('Free setup · 1 unused code')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Manage guardian codes' }).getAttribute('href')).toBe(
@@ -107,7 +112,8 @@ describe('SeatAvailability', () => {
       guardianCodes: true,
       canCreate: true,
       badgeless: false,
-      unusedCodes: 0
+      unusedCodes: 0,
+      estimate: null
     });
     expect(screen.getByText('Free setup · 0 unused codes')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Create a guardian code' }).getAttribute('href')).toBe(
@@ -123,10 +129,45 @@ describe('SeatAvailability', () => {
       guardianCodes: true,
       canCreate: false,
       badgeless: false,
-      unusedCodes: 1
+      unusedCodes: 1,
+      estimate: null
     });
     expect(screen.getByText('Guardian codes')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Manage guardian codes' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Create a guardian code' })).toBeNull();
+  });
+
+  it('should show what the open seats could earn at the going price, with its basis', () => {
+    renderCard({
+      priceMsat: null,
+      guardianCodes: true,
+      canCreate: true,
+      badgeless: true,
+      unusedCodes: 0,
+      estimate: { totalMsat: 75_000_000, openSeats: 3, priceMsat: 25_000_000, guardians: 7 }
+    });
+
+    expect(
+      screen.getByText('Your 3 open seats could earn about 75,000 sats at the going price.')
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Going price: 25,000 sats a seat, the median of what 7 Fedi-verified guardians ask.'
+      )
+    ).toBeTruthy();
+    expect(screen.getByText('Needs a Trusted badge from a Fedi signer.')).toBeTruthy();
+  });
+
+  it('should show no estimate without one', () => {
+    renderCard({
+      priceMsat: null,
+      guardianCodes: true,
+      canCreate: true,
+      badgeless: true,
+      unusedCodes: 0,
+      estimate: null
+    });
+
+    expect(screen.queryByText(/going price/i)).toBeNull();
   });
 });

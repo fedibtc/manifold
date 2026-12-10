@@ -35,7 +35,7 @@ use fedimint_core::Amount;
 use mg_core::admin::{self, AdminError, AdminErrorKind, AdminRequest};
 use mg_core::backup_worker::BackupScanOutcome;
 use mg_core::db::{GuardianLinkDelivery, GuardianLinkRecord};
-use mg_core::directory::{DirectoryPresence, OnboardingStatus};
+use mg_core::directory::{DirectoryPresence, GoingSeatPrice, OnboardingStatus};
 use mg_core::facts::SeatGrantRedemption;
 use mg_core::facts::{CompletionCallbackReason, CompletionCallbackStatus};
 use mg_core::fleet::PaymentFederationStatus;
@@ -82,6 +82,7 @@ pub const FIXTURE_NAMES: &[&str] = &[
     "mg_admin_error",
     "mg_plans",
     "mg_seat_readiness",
+    "mg_going_seat_price",
     "mg_payment_federations",
     "mg_payout_destination",
     "mg_payout_job",
@@ -125,6 +126,16 @@ pub fn fixture_json() -> Vec<(&'static str, String)> {
         (ERROR_KINDS_FIXTURE, error_kinds_fixture()),
         ("mg_admin_error", admin_error_fixture()),
         ("mg_plans", plans_fixture()),
+        (
+            "mg_going_seat_price",
+            admin::going_seat_price_json(
+                GoingSeatPrice::from_prices(
+                    vec![40_000_000, 50_000_000, 75_000_000],
+                    1_760_000_000,
+                ),
+                1_760_000_600,
+            ),
+        ),
         (
             "mg_seat_readiness",
             admin::seat_readiness_json(
@@ -439,7 +450,8 @@ fn after(request: &AdminRequest) -> Option<AdminRequest> {
         },
         AdminRequest::SetPrice { .. } => AdminRequest::ShowCapacity,
         AdminRequest::ShowCapacity => AdminRequest::ShowSeatReadiness,
-        AdminRequest::ShowSeatReadiness => AdminRequest::SetCapacity { max_seats: Some(4) },
+        AdminRequest::ShowSeatReadiness => AdminRequest::ShowGoingSeatPrice,
+        AdminRequest::ShowGoingSeatPrice => AdminRequest::SetCapacity { max_seats: Some(4) },
         AdminRequest::SetCapacity { .. } => AdminRequest::SetDataBudget {
             monthly_data_budget:
                 fedi_decentralized_service_manifold_guardian::MonthlyDataBudget::Gb(
@@ -534,6 +546,7 @@ pub fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::SetPrice { .. } => "SetPrice",
         AdminRequest::ShowCapacity => "ShowCapacity",
         AdminRequest::ShowSeatReadiness => "ShowSeatReadiness",
+        AdminRequest::ShowGoingSeatPrice => "ShowGoingSeatPrice",
         AdminRequest::SetCapacity { .. } => "SetCapacity",
         AdminRequest::SetDataBudget { .. } => "SetDataBudget",
         AdminRequest::ListPaymentFederations => "ListPaymentFederations",
@@ -1227,6 +1240,7 @@ pub fn onboarding_fixture() -> Value {
                 checked_at: Some(1_760_000_000),
             },
             latest_mg_version: Some(mg_version("0.2.0")),
+            going_seat_price: None,
         },
         &mg_version("0.1.0"),
         true,

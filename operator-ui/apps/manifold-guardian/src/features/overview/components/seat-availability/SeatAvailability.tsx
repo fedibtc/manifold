@@ -1,5 +1,7 @@
 import { SectionCard } from '@operator-ui/common-ui';
 import { Link } from 'react-router-dom';
+import type { SeatEarningsEstimate } from '@/features/overview/utils/seatEarnings';
+import { formatSats } from '@/shared/utils/format';
 import { describeOffer } from '@/shared/utils/offerPrice';
 import styles from './SeatAvailability.module.css';
 
@@ -13,7 +15,18 @@ interface SeatAvailabilityProps {
   badgeless: boolean;
   /** Absent while the guardian code list has not answered. */
   unusedCodes: number | undefined;
+  /** What a host without a badge could earn from its open seats at the
+   *  going price; null when there is nothing to estimate. */
+  estimate: SeatEarningsEstimate | null;
 }
+
+const seatsWord = (seats: number) => (seats === 1 ? 'seat' : 'seats');
+
+const describeEstimate = ({ totalMsat, openSeats }: SeatEarningsEstimate) =>
+  `Your ${openSeats} open ${seatsWord(openSeats)} could earn about ${formatSats(totalMsat)} at the going price.`;
+
+const describeGoingPrice = ({ priceMsat, guardians }: SeatEarningsEstimate) =>
+  `Going price: ${formatSats(priceMsat)} a seat, the median of what ${guardians} Fedi-verified guardians ask.`;
 
 const describeCodes = (unusedCodes: number | undefined) =>
   unusedCodes === undefined
@@ -29,7 +42,8 @@ export const SeatAvailability = ({
   guardianCodes,
   canCreate,
   badgeless,
-  unusedCodes
+  unusedCodes,
+  estimate
 }: SeatAvailabilityProps) => {
   const codes = guardianCodes ? (
     <div className={styles.row}>
@@ -55,6 +69,13 @@ export const SeatAvailability = ({
         <span className={styles.name}>Fedi-verified selection</span>
 
         <span className={styles.benefit}>Get found by new federations and earn from seats.</span>
+        {estimate ? (
+          <>
+            <span className={styles.estimate}>{describeEstimate(estimate)}</span>
+
+            <span className={styles.detail}>{describeGoingPrice(estimate)}</span>
+          </>
+        ) : null}
 
         <span className={styles.detail}>Needs a Trusted badge from a Fedi signer.</span>
       </div>

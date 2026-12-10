@@ -364,6 +364,21 @@ export interface ShowSeatReadinessResponse {
   ready_for_new_seats: boolean;
   report: ReadinessReport | null;
 }
+/** What other guardians currently ask for a seat: the lower median of the
+ *  seat prices advertised by guardians whose badge verifies, one per badge
+ *  holder. Null while the daemon has no read that stands, while fewer than
+ *  three guardians advertise, and on a host with a badge, which does not read
+ *  it. */
+export interface GoingSeatPrice {
+  price_msats: number;
+  /** How many guardians' prices the median is taken over. */
+  guardians: number;
+  /** Unix seconds of the read behind it. */
+  checked_at: number;
+}
+export interface ShowGoingSeatPriceResponse {
+  going_seat_price: GoingSeatPrice | null;
+}
 export type SetCapacityResponse = CapacityResponse;
 export type SetDataBudgetResponse = CapacityResponse;
 export interface ConfigureInitialOfferResponse extends ShowPlansResponse {
@@ -638,6 +653,7 @@ export interface AdminResponseByName {
   SetPrice: SetPriceResponse;
   ShowCapacity: ShowCapacityResponse;
   ShowSeatReadiness: ShowSeatReadinessResponse;
+  ShowGoingSeatPrice: ShowGoingSeatPriceResponse;
   SetCapacity: SetCapacityResponse;
   SetDataBudget: SetDataBudgetResponse;
   ListPaymentFederations: ListPaymentFederationsResponse;

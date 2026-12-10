@@ -18,6 +18,10 @@
   @apply text-sm text-ink;
 }
 
+.estimate {
+  @apply text-sm font-medium text-ink;
+}
+
 .detail {
   @apply uCaption;
 }
