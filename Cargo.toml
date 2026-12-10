@@ -32,6 +32,7 @@ members = [
   "crates/mg/fedimint",
   "crates/mg/meta-fields",
   "crates/mg/nostr",
+  "crates/mg/seats-host",
   "crates/mg/telemetry",
   "crates/nostr",
   "crates/nostr-clients",
@@ -56,7 +57,7 @@ resolver = "2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/fedibtc/manifold"
-version = "0.1.22"
+version = "0.1.24"
 
 [profile.dev]
 debug = false
@@ -198,6 +199,7 @@ peerbadge-schemas = { path = ".nix-deps/peerbadge-sdk/crates/schemas" }
 # depends on `fedimint-gateway-client` without its default `tor` feature, and
 # every other Fedimint crate has an empty/absent default set, so disabling
 # defaults uniformly matches the pre-centralization behavior of all consumers.
+fedimint-aead = { version = "0.13.1", default-features = false }
 fedimint-api-client = { version = ">=0.11.2, <0.14", default-features = false }
 fedimint-bip39 = { version = "0.13.1", default-features = false }
 fedimint-bitcoind = { version = "0.13.1", default-features = false }
@@ -288,6 +290,7 @@ fedimint-rocksdb = { path = ".nix-deps/fedimint/fedimint-rocksdb" }
 fedimint-server = { path = ".nix-deps/fedimint/fedimint-server" }
 fedimint-server-bitcoin-rpc = { path = ".nix-deps/fedimint/fedimint-server-bitcoin-rpc" }
 fedimint-server-core = { path = ".nix-deps/fedimint/fedimint-server-core" }
+fedimint-server-ui = { path = ".nix-deps/fedimint/fedimint-server-ui" }
 fedimint-tbs = { path = ".nix-deps/fedimint/crypto/tbs" }
 fedimint-tpe = { path = ".nix-deps/fedimint/crypto/tpe" }
 fedimint-util-error = { path = ".nix-deps/fedimint/fedimint-util-error" }
@@ -303,14 +306,17 @@ netwatch = { git = "https://github.com/fedibtc/net-tools", rev = "0b4a63b847fd66
 # tokio worker), with the fix for a magicsock actor that deadlocks on its own
 # full inbox when relays are disabled, as in Fedimint API clients; it then leaks
 # every unanswered disco ping (fedibtc/iroh `fedi/iroh-fedimint-0.35-fedi1`),
-# the fix for an rtt actor that keeps every closed connection's allocation
-# (fedibtc/iroh `fedi/iroh-fedimint-0.35-rtt-actor-leak`), and the
-# post-quantum hybrid key exchange (fedibtc/iroh#4).
+# and the fix for an rtt actor that keeps every closed connection's allocation
+# (fedibtc/iroh `fedi/iroh-fedimint-0.35-rtt-actor-leak`), plus a public
+# `Endpoint::create_server_config` that takes a transport config, which
+# Fedimint uses to give each new API connection the current iroh timeouts
+# (fedibtc/iroh `fedi/iroh-fedimint-0.35-fedi2`), and the post-quantum hybrid
+# key exchange (fedibtc/iroh#8).
 # `iroh-base` and `iroh-relay` come from the same checkout because git
 # `iroh-fedimint` uses them by path.
-iroh-base = { git = "https://github.com/fedibtc/iroh", rev = "c9d72918f82413f5cf6a478306f08419b166aaa7" }
-iroh-fedimint = { git = "https://github.com/fedibtc/iroh", rev = "c9d72918f82413f5cf6a478306f08419b166aaa7" }
-iroh-relay = { git = "https://github.com/fedibtc/iroh", rev = "c9d72918f82413f5cf6a478306f08419b166aaa7" }
+iroh-base = { git = "https://github.com/fedibtc/iroh", rev = "66320eac5d0c4d4f66b03d5e8d980b2971115341" }
+iroh-fedimint = { git = "https://github.com/fedibtc/iroh", rev = "66320eac5d0c4d4f66b03d5e8d980b2971115341" }
+iroh-relay = { git = "https://github.com/fedibtc/iroh", rev = "66320eac5d0c4d4f66b03d5e8d980b2971115341" }
 # iroh 1.4.1 (MG endpoint, Fedimint) with bounded waits in the relay actor
 # (fedibtc/iroh `fedi/relay-actor-bounded-waits-1.4.1`). Without it, a relay
 # that goes silent while an idle relay connection closes wedges the relay

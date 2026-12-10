@@ -3,6 +3,7 @@ mod discovery;
 mod federation_stats;
 mod maintenance;
 mod recovery_policy;
+mod seat_grant_transfer;
 mod seat_grants;
 mod seat_purchase;
 mod selection;
@@ -55,6 +56,8 @@ fn guardian_fee_account(byte: u8) -> Account {
 #[derive(Clone)]
 struct TestFaFeeAccountProvider {
     account: Option<Account>,
+    /// Lookups that still answer as if the formed federation were loading.
+    lookups_before_joined: Arc<AtomicUsize>,
     requested_federations: Arc<Mutex<Vec<FedimintFederationId>>>,
 }
 
@@ -62,6 +65,7 @@ impl TestFaFeeAccountProvider {
     fn new(account: Account) -> Self {
         Self {
             account: Some(account),
+            lookups_before_joined: Arc::new(AtomicUsize::new(0)),
             requested_federations: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -69,6 +73,17 @@ impl TestFaFeeAccountProvider {
     fn unavailable() -> Self {
         Self {
             account: None,
+            lookups_before_joined: Arc::new(AtomicUsize::new(0)),
+            requested_federations: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// A consumer that is still joining the formed federation for the first
+    /// `lookups` lookups.
+    fn joined_after(account: Option<Account>, lookups: usize) -> Self {
+        Self {
+            account,
+            lookups_before_joined: Arc::new(AtomicUsize::new(lookups)),
             requested_federations: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -96,6 +111,17 @@ impl FaFeeAccountProvider for TestFaFeeAccountProvider {
             .lock()
             .expect("test lock")
             .push(*federation_id);
+        if self
+            .lookups_before_joined
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Err(FaFeeAccountError::not_joined_yet(
+                "test formed federation is still loading",
+            ));
+        }
         self.account
             .clone()
             .ok_or_else(|| FaFeeAccountError::new("test FA fee account unavailable"))
@@ -5035,6 +5061,25 @@ async fn open_client_with_store_and_registry(
     config: MgConfig,
     registry: TestRegistry,
 ) -> TestClient {
+    open_client_with_store_registry_and_fee_account(
+        store,
+        payments,
+        state,
+        config,
+        registry,
+        TestFaFeeAccountProvider::default(),
+    )
+    .await
+}
+
+async fn open_client_with_store_registry_and_fee_account(
+    store: db::FaStore,
+    payments: TestPayments,
+    state: Arc<MgState>,
+    config: MgConfig,
+    registry: TestRegistry,
+    fa_fee_account_provider: TestFaFeeAccountProvider,
+) -> TestClient {
     let status = store.load_status(TestIdentity::fa_id()).await.unwrap();
     store.load_guardian_transfer_watch().await;
     let (progress, _) = tokio::sync::watch::channel(status);
@@ -5050,7 +5095,7 @@ async fn open_client_with_store_and_registry(
                     config,
                 }),
                 consensus_reader: TestConsensusReader::new(state),
-                fa_fee_account_provider: Arc::new(TestFaFeeAccountProvider::default()),
+                fa_fee_account_provider: Arc::new(fa_fee_account_provider),
             },
             progress,
             run_guard: Arc::new(tokio::sync::Mutex::new(())),
@@ -8248,6 +8293,119 @@ async fn unavailable_fa_fee_account_fails_before_any_guardian_vote() {
             .expect("test lock")
             .is_empty(),
         "an unavailable consumer account must fail before any guardian vote"
+    );
+}
+
+#[tokio::test]
+async fn formation_waits_for_the_consumer_to_join_the_formed_federation() {
+    // The consumer starts joining the formed federation at DKG completion,
+    // in parallel with this run, so the first lookups can find it loading.
+    let (payments, _) = TestPayments::new();
+    let mg_state = Arc::new(MgState::default());
+    let fa_account = guardian_fee_account(30);
+    let provider = TestFaFeeAccountProvider::joined_after(Some(fa_account.clone()), 3);
+    let client = open_client_with_fee_account(
+        MemDatabase::new().into_database(),
+        payments,
+        mg_state.clone(),
+        MgConfig::given_away(),
+        provider.clone(),
+    )
+    .await;
+
+    client
+        .create_at(intent(), locators(), options())
+        .await
+        .unwrap();
+
+    assert!(matches!(client.status(), FaStatus::Formed(_)));
+    assert_eq!(provider.requested_federations().len(), 4);
+    let submissions = mg_state.fee_submissions.lock().expect("test lock");
+    assert_eq!(submissions.len(), usize::from(MIN_FEDERATION_SIZE));
+    let fa_account = serde_json::to_value(&fa_account).unwrap();
+    for (_, recipients) in submissions.values() {
+        let value: serde_json::Value = serde_json::from_str(recipients).unwrap();
+        assert!(
+            value["recipients"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["account"] == fa_account),
+            "every vote pays the account the consumer resolved once joined"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_join_of_the_formed_federation_keeps_the_driver_lease() {
+    // With the default request timeout the lease must be renewed every 90
+    // seconds; the join here takes about 150.
+    let started = tokio::time::Instant::now();
+    let clock = Arc::new(move || 10_000 + started.elapsed().as_secs());
+    let store = db::FaStore::new_with_lease_clock(MemDatabase::new().into_database(), clock);
+    let (payments, _) = TestPayments::new();
+    let mg_state = Arc::new(MgState::default());
+    let provider = TestFaFeeAccountProvider::joined_after(Some(guardian_fee_account(30)), 150);
+    let client = open_client_with_store_registry_and_fee_account(
+        store,
+        payments,
+        mg_state.clone(),
+        MgConfig::given_away(),
+        TestRegistry::default(),
+        provider.clone(),
+    )
+    .await;
+    let options = FormationRunOptions::new(crate::FormationRunOptionsConfig {
+        poll_interval: Duration::from_secs(1),
+        run_timeout: Duration::from_secs(600),
+        ..Default::default()
+    })
+    .unwrap();
+
+    client
+        .create_at(intent(), locators(), options)
+        .await
+        .unwrap();
+
+    assert!(matches!(client.status(), FaStatus::Formed(_)));
+    assert_eq!(provider.requested_federations().len(), 151);
+    assert!(started.elapsed() > options.lease_renewal_duration());
+}
+
+#[tokio::test]
+async fn a_formed_federation_that_never_finishes_joining_leaves_formation_retryable() {
+    let (payments, _) = TestPayments::new();
+    let mg_state = Arc::new(MgState::default());
+    let provider = TestFaFeeAccountProvider::joined_after(None, usize::MAX);
+    let client = open_client_with_fee_account(
+        MemDatabase::new().into_database(),
+        payments,
+        mg_state.clone(),
+        MgConfig::given_away(),
+        provider,
+    )
+    .await;
+
+    let error = client
+        .create_at(intent(), locators(), options())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, FaError::Timeout(_)), "{error:?}");
+    assert_eq!(
+        formation(&client.status()).last_error,
+        Some(crate::FormationFailure {
+            code: FaErrorCode::Timeout,
+            disposition: crate::FailureDisposition::Retryable,
+        })
+    );
+    assert!(
+        mg_state
+            .fee_submissions
+            .lock()
+            .expect("test lock")
+            .is_empty(),
+        "no guardian votes before the FA fee account resolves"
     );
 }
 

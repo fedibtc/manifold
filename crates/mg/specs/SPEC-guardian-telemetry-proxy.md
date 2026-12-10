@@ -98,7 +98,18 @@ request timeouts are two and ten seconds. Responses are streamed into a hard
 with envelope headroom.
 
 `list_safe_event_journals` returns the global MG journal followed by every
-known retained seat journal. Each journal has a persisted UUIDv7 incarnation,
+known retained seat journal. `list_safe_event_journals_v2` returns the same
+journals followed by the seats host journal once a seats host has written it;
+the seats host journal stays listed after the MG returns to a process per seat.
+`list_safe_event_journals` never lists a journal kind added after it, because
+deployed collectors reject the whole list on a kind they cannot decode; a
+collector that calls `list_safe_event_journals_v2` falls back to
+`list_safe_event_journals` when an MG answers it as an unknown method. Such a
+collector decodes each `list_safe_event_journals_v2` entry on its own and leaves
+out an entry whose journal it cannot decode, warning only when the entry's kind
+is one it knows, so an MG can add a journal kind to
+`list_safe_event_journals_v2` without a new method and without failing older
+collectors' whole listing. Each journal has a persisted UUIDv7 incarnation,
 stable across ordinary restart and segment rotation and regenerated when that
 journal's storage is recreated or replaced. Consumers compare the complete
 incarnation value for identity; its embedded timestamp has no ordering authority.

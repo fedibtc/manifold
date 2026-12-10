@@ -56,9 +56,11 @@ pub use fedi_decentralized_services::domain::{
 };
 pub use fedi_decentralized_services::{ServiceError, ServiceErrorCode, ServiceResult};
 pub use guardian_link::{
-    DEVICE_LABEL_MAX_CHARS, GUARDIAN_LINK_ALPN, GuardianLinkError, GuardianLinkInvite,
-    GuardianLinkResult, GuardianLinkService, GuardianLinkServiceClient, GuardianLinkServiceServer,
-    InvalidGuardianLinkInvite, LinkDeviceRequest, LinkDeviceResponse, LinkSecret,
+    ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, DEVICE_LABEL_MAX_CHARS,
+    GUARDIAN_LINK_ALPN, GUARDIAN_LINK_MAX_RESPONSE_BYTES, GetSocialRecoveryVideoRequest,
+    GetSocialRecoveryVideoResponse, GuardianLinkError, GuardianLinkInvite, GuardianLinkResult,
+    GuardianLinkService, GuardianLinkServiceClient, GuardianLinkServiceServer,
+    InvalidGuardianLinkInvite, LinkDeviceRequest, LinkDeviceResponse, LinkSecret, SocialRecoveryId,
 };
 pub use locator::{
     InvalidEndpointAddrPair, Locator, MANIFOLD_GUARDIAN_ALPN, MG_E2E_ENDPOINT_ADDRS_ENV,

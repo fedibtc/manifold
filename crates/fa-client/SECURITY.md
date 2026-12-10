@@ -313,6 +313,14 @@ or an earlier opening is refused before any purchase or transfer row. Re-check
 this when the approval gains or loses a field, or when the start reads guardians from a
 different source than the preview.
 
+A replacement from a guardian code has no approval: the start takes the code
+itself and previews it again under its run, against the guardians it has then,
+so the same custody and service-key checks hold at the start. Without a badge
+the custody check covers the MG identity only, which is within what the
+operators delegated by sharing their codes. The start refuses a code in a
+verified federation and an approval in a code-based one, so neither path can
+add a guardian of the other kind.
+
 The FA backup does not name an open transfer, so FA recovery does not keep
 transfer custody. A stopped source exports the guardian to any grant of the
 same FA. An FA restored before the vote does not know the first destination,

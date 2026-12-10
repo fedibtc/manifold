@@ -22,6 +22,8 @@ import { mockStore } from '@/mocks/store';
  *  (staged + locked + idle), so it is not stored. */
 export interface MockGuardianFees {
   federation_id: FederationId;
+  /** Null for a federation whose metadata names none. */
+  federation_name: string | null;
   remittance_account: string;
   staged_msat: number;
   locked_msat: number;
@@ -98,6 +100,8 @@ export interface MockState {
   /** The disk seat limit, null while the daemon has not measured its data
    *  filesystem. Read by `ShowCapacity`. */
   diskMaxSeats: number | null;
+  /** The seats the daemon has unlocked so far. Read by `ShowCapacity`. */
+  unlockMaxSeats: number;
   /** The operator's monthly data answer (`offer_state.monthly_data_budget`):
    *  written by `ConfigureInitialOffer` and `SetDataBudget`, `not_set` on an
    *  MG set up before the question. */

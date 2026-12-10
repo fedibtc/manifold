@@ -21,7 +21,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use fedi_decentralized_domain::MgVersion;
 use fedi_decentralized_service_manifold_guardian::{
-    FederationId, MgName, MonthlyDataBudget, Plan, SeatHealth, SeatId,
+    FederationId, FederationName, MgName, MonthlyDataBudget, Plan, SeatHealth, SeatId,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -630,7 +630,12 @@ pub(crate) async fn dispatch(
         | AdminRequest::MarkSupportRead { .. }) => support.answer(request).await,
         AdminRequest::GuardianFees { seat_id, limit } => {
             let status = fleet.guardian_fee_status(&seat_id).await?;
-            let policy = fleet.guardian_fee_policy(&seat_id).await;
+            // An unreadable metadata read is the policy's error to report; the
+            // name is then unknown, which the dashboard shows as the id.
+            let (federation_name, policy) = match fleet.guardian_fee_meta(&seat_id).await {
+                Ok(meta) => (meta.federation_name, meta.policy),
+                Err(error) => (None, Err(error)),
+            };
             let remittances = fleet
                 .guardian_fee_remittances(&seat_id, limit.unwrap_or(20))
                 .await?;
@@ -638,6 +643,7 @@ pub(crate) async fn dispatch(
             Ok(guardian_fees_json(
                 &seat_id,
                 &status,
+                federation_name.as_ref(),
                 fleet.guardian_fee_account(&seat_id)?,
                 wallet,
                 fleet.guardian_fee_total_remitted(&seat_id).await?.msats,
@@ -698,7 +704,7 @@ fn fleet_status_json(fleet: &Fleet, directory: &DirectoryPresence) -> Value {
         &env!("CARGO_PKG_VERSION")
             .parse::<MgVersion>()
             .expect("workspace package version is valid SemVer"),
-        fleet.config().manifold_environment.badgeless_mg(),
+        fleet.badgeless_mg(),
     )
 }
 
@@ -716,7 +722,7 @@ pub fn plans_json(plans: Vec<Plan>) -> Value {
 /// string. `cpu_max_seats` is `null` while the publication sets no per-seat
 /// CPU budget, and `cpu_benchmark`, the measured CPU capacity, before the
 /// first measurement. `disk_max_seats` is `null` while the data filesystem is
-/// not measured.
+/// not measured. `unlock_max_seats` is the seats unlocked so far.
 pub(crate) fn capacity_json(snapshot: &crate::fleet::AvailabilitySnapshot) -> Value {
     let limits = &snapshot.limits;
     json!({
@@ -730,6 +736,7 @@ pub(crate) fn capacity_json(snapshot: &crate::fleet::AvailabilitySnapshot) -> Va
             "single_core_iterations_per_sec": cpu.single_core_iterations_per_sec,
         })),
         "disk_max_seats": limits.disk_max_seats,
+        "unlock_max_seats": limits.unlock_max_seats,
         "monthly_data_budget": limits.monthly_data_budget,
         "seat_monthly_data_gb": limits.policy_seat_monthly_data_gb,
         "data_max_seats": limits.data_max_seats(),
@@ -875,9 +882,11 @@ pub fn reenroll_telemetry_json() -> Value {
     json!({ "telemetry_reenrollment": "scheduled" })
 }
 
+#[allow(clippy::too_many_arguments)] // one argument per response field group
 pub fn guardian_fees_json(
     seat_id: &SeatId,
     status: &FederationFeeStatus,
+    federation_name: Option<&FederationName>,
     remittance_account: String,
     wallet: crate::payout_wire::WalletDrainStatusWire,
     lifetime_remitted_msat: u64,
@@ -909,6 +918,7 @@ pub fn guardian_fees_json(
     json!({
         "seat_id": seat_id,
         "federation_id": status.federation_id.to_string(),
+        "federation_name": federation_name,
         "remittance_account": remittance_account,
         "collectable_msat": status.collectable().msats,
         "staged_msat": status.staged.msats,
@@ -1010,9 +1020,10 @@ pub fn onboarding_json(
         "service_pubkey": service_pubkey,
         "service_nostr_pubkey": directory.service_nostr_pubkey.to_string(),
         "nostr": status,
-        // Whether this environment lets an MG run without a badge
-        // (`ManifoldEnvironment::badgeless_mg`). The dashboard shows the
-        // badgeless setup path and states only when it does.
+        // Whether this network offers bring-your-own guardians: the published
+        // feature-policy flag, or the environment default
+        // (`ManifoldEnvironment::badgeless_mg`). The dashboard offers the skip
+        // and, to a host with a badge, guardian codes only when it does.
         "badgeless_mg": badgeless_mg,
         "fman_version": {
             "current": current_mg_version.to_string(),

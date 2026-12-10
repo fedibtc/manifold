@@ -18,6 +18,7 @@
 
 mod active_wallets;
 mod import;
+mod social_recovery;
 mod transfer;
 mod transfer_binding;
 
@@ -38,6 +39,7 @@ use fedi_decentralized_service_manifold_guardian::{
     FormationSeatBinding, GuardianCode, GuardianTelemetrySeatState, InviteCode, MetaConsensusBase,
     MetaFieldKey, MetaFieldValue, Plan, SeatHealth, SeatId, ServiceStatus,
 };
+use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
 use fedimint_core::base32::{self, FEDIMINT_PREFIX};
 use fedimint_core::config::ClientConfig;
 use fedimint_core::core::{ModuleInstanceId, ModuleKind};
@@ -58,7 +60,7 @@ use crate::facts::{CompletionCallbackStatus, DkgCodeSet, SeatFacts, SeatPorts};
 use crate::fedimint_api::{FedimintApi, FedimintApiError};
 use crate::fedimint_stats::{GuardianReadings, fedimint_stats};
 use crate::fedimintd_features::Features;
-use crate::guardian_fee::{AccountId, FeePolicy};
+use crate::guardian_fee::{AccountId, GuardianFeeMeta};
 use crate::identity::SeatKeys;
 use crate::push_callback::{CompletionHookWake, ValidatedDkgCompletionCallback};
 use crate::seat_process::{
@@ -319,7 +321,11 @@ struct SeatLoop {
     meta_admission: Option<(MetaConsensusBase, MetaTargetDigest)>,
     completion_hooks: CompletionHookWake,
     transfer_wake: crate::transfer_worker::TransferWake,
-    process_spawner: SeatProcessSpawner,
+    /// How children start; `None` while the fleet switches its seat
+    /// runtime ([`crate::fleet::Fleet::switch_seat_runtime`]).
+    process_spawner: watch::Receiver<Option<SeatProcessSpawner>>,
+    /// A child is due once the switch ends.
+    awaiting_spawner: bool,
     child: ProcessSlot,
     child_started: Option<tokio::time::Instant>,
     respawn_at: Option<tokio::time::Instant>,
@@ -473,7 +479,8 @@ pub(crate) struct SeatRuntimeDependencies {
     /// Fleet-wide durable completion-hook reconciler.
     pub(crate) completion_hooks: CompletionHookWake,
     pub(crate) transfer_wake: crate::transfer_worker::TransferWake,
-    pub(crate) process_spawner: SeatProcessSpawner,
+    /// How children start; `None` while the fleet switches its seat runtime.
+    pub(crate) process_spawner: watch::Receiver<Option<SeatProcessSpawner>>,
     /// The runtime switches the child should run with
     /// ([`crate::fedimintd_features`]).
     pub(crate) fedimintd_features: watch::Receiver<Features>,
@@ -556,10 +563,18 @@ enum SeatCommand {
     FedimintStats {
         reply: oneshot::Sender<Result<FedimintStats, SeatVerbError>>,
     },
-    GuardianFeePolicy {
+    SocialRecoveryDocument {
+        id: RecoveryId,
+        reply: oneshot::Sender<Result<Option<VerificationDocument>, SeatVerbError>>,
+    },
+    ApproveSocialRecovery {
+        id: RecoveryId,
+        reply: oneshot::Sender<Result<(), SeatVerbError>>,
+    },
+    GuardianFeeMeta {
         our_account_id: AccountId,
         guardian_verification_fee_account: Option<Account>,
-        reply: oneshot::Sender<Result<FeePolicy, SeatVerbError>>,
+        reply: oneshot::Sender<Result<GuardianFeeMeta, SeatVerbError>>,
     },
     Decommission {
         reply: oneshot::Sender<anyhow::Result<bool>>,
@@ -567,6 +582,40 @@ enum SeatCommand {
     Shutdown {
         reply: oneshot::Sender<()>,
     },
+    /// Stop the child for a seat runtime switch; it starts again once the
+    /// fleet publishes the new spawner.
+    StopForSwitch {
+        reply: oneshot::Sender<Result<(), SwitchRefused>>,
+    },
+}
+
+/// Why a seat cannot stop for a seat runtime switch now.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SwitchRefused {
+    /// Its distributed key generation runs; stopping would fail it.
+    #[error("the seat's DKG is running")]
+    Dkg,
+    /// The seat waits for a transferred guardian, whose child the transfer
+    /// worker starts.
+    #[error("a guardian transfer is in progress")]
+    Transfer,
+    #[error("the child could not be stopped: {0:#}")]
+    Stop(anyhow::Error),
+    /// The seat's loop ended, or did not answer in time.
+    #[error("the seat did not answer")]
+    Unanswered,
+}
+
+impl SwitchRefused {
+    /// A fixed name of the reason, safe to share.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Dkg => "dkg",
+            Self::Transfer => "transfer",
+            Self::Stop(_) => "stop_failed",
+            Self::Unanswered => "unanswered",
+        }
+    }
 }
 
 /// What one running seat can prove about the federation it is a guardian of.
@@ -683,6 +732,7 @@ impl Seat {
                 completion_hooks,
                 transfer_wake,
                 process_spawner,
+                awaiting_spawner: false,
                 child: ProcessSlot::Empty,
                 child_started: None,
                 respawn_at: None,
@@ -797,6 +847,19 @@ impl Seat {
         }
         let _ = self.request(|reply| SeatCommand::Shutdown { reply }).await;
         self.commands.closed().await;
+    }
+
+    /// Stop the child for a seat runtime switch
+    /// ([`SeatCommand::StopForSwitch`]). A decommissioned seat runs nothing.
+    pub(crate) async fn stop_for_switch(&self) -> Result<(), SwitchRefused> {
+        match self
+            .request(|reply| SeatCommand::StopForSwitch { reply })
+            .await
+        {
+            Ok(result) => result,
+            Err(_) if self.is_decommissioned() => Ok(()),
+            Err(_) => Err(SwitchRefused::Unanswered),
+        }
     }
 
     pub(crate) async fn dkg_code(
@@ -973,13 +1036,14 @@ impl Seat {
             .await
     }
 
-    /// Read guardian-fee policy through this seat's own fedimintd.
-    pub(crate) async fn guardian_fee_policy(
+    /// Read the federation's name and guardian-fee policy through this seat's
+    /// own fedimintd.
+    pub(crate) async fn guardian_fee_meta(
         &self,
         our_account_id: AccountId,
         guardian_verification_fee_account: Option<Account>,
-    ) -> Result<FeePolicy, SeatVerbError> {
-        self.verb_request(|reply| SeatCommand::GuardianFeePolicy {
+    ) -> Result<GuardianFeeMeta, SeatVerbError> {
+        self.verb_request(|reply| SeatCommand::GuardianFeeMeta {
             our_account_id,
             guardian_verification_fee_account,
             reply,
@@ -1199,6 +1263,7 @@ impl SeatLoop {
                 safe_to_share = true,
                 seat_id = %self.facts.seat_id,
                 aleph_idle_round_delay_ms = features.aleph_idle_round_delay_ms,
+                iroh_legacy_timeouts = features.iroh_legacy_timeouts,
                 walletv2_legacy_vote_delay = features.walletv2_legacy_vote_delay,
                 p2p_sequential_frame_reads = features.p2p_sequential_frame_reads,
                 "seat fedimintd features set"
@@ -1339,6 +1404,13 @@ impl SeatLoop {
                     self.watchdog_tick().await;
                     continue;
                 }
+                changed = self.process_spawner.changed(), if self.awaiting_spawner => {
+                    if changed.is_ok() && self.process_spawner.borrow_and_update().is_some() {
+                        self.awaiting_spawner = false;
+                        self.respawn_at = Some(tokio::time::Instant::now());
+                    }
+                    continue;
+                }
                 changed = self.fedimintd_features.changed(), if self.fedimintd_features.has_changed().is_ok() => {
                     if changed.is_ok() {
                         self.send_fedimintd_features().await;
@@ -1450,13 +1522,21 @@ impl SeatLoop {
                     let result = self.fedimint_stats().await;
                     let _ = reply.send(result);
                 }
-                SeatCommand::GuardianFeePolicy {
+                SeatCommand::SocialRecoveryDocument { id, reply } => {
+                    let result = self.social_recovery_document(id).await;
+                    let _ = reply.send(result);
+                }
+                SeatCommand::ApproveSocialRecovery { id, reply } => {
+                    let result = self.approve_social_recovery(id).await;
+                    let _ = reply.send(result);
+                }
+                SeatCommand::GuardianFeeMeta {
                     our_account_id,
                     guardian_verification_fee_account,
                     reply,
                 } => {
                     let result = self
-                        .guardian_fee_policy(
+                        .guardian_fee_meta(
                             our_account_id,
                             guardian_verification_fee_account.as_ref(),
                         )
@@ -1473,6 +1553,9 @@ impl SeatLoop {
                         // behind durable decommission and signals completion.
                         return;
                     }
+                }
+                SeatCommand::StopForSwitch { reply } => {
+                    let _ = reply.send(self.stop_for_switch().await);
                 }
                 SeatCommand::Shutdown { reply } => {
                     if let Err(error) = self.stop_child().await {
@@ -1623,6 +1706,31 @@ impl SeatLoop {
         self.set_process_slot(slot);
     }
 
+    /// Stop the child for a seat runtime switch, and start it again once
+    /// the fleet publishes the new spawner. A seat whose DKG runs refuses,
+    /// as stopping would fail the ceremony; so does a destination seat
+    /// waiting for a transferred guardian, whose child the transfer worker
+    /// starts. A source whose guardian left (`Transferred` or `Removed`)
+    /// has no child and never starts one, so it stops at once. A source
+    /// still asking its guardian to stop at a session boundary stops like
+    /// any seat: the stop is not that boundary, so the restarted guardian
+    /// is asked again ([`SPEC-guardian-transfer`](../../specs/SPEC-guardian-transfer.md)).
+    async fn stop_for_switch(&mut self) -> Result<(), SwitchRefused> {
+        if matches!(self.child, ProcessSlot::DkgAcknowledged { .. }) {
+            return Err(SwitchRefused::Dkg);
+        }
+        if self.state.borrow().transfer_phase == Some(TransferPhase::Waiting) {
+            return Err(SwitchRefused::Transfer);
+        }
+        let wanted = self.child.is_live() || self.respawn_at.is_some() || self.awaiting_spawner;
+        self.stop_child().await.map_err(SwitchRefused::Stop)?;
+        self.respawn_at = None;
+        self.awaiting_spawner = wanted;
+        // Mark the current spawner seen, so the next one wakes the loop.
+        self.process_spawner.borrow_and_update();
+        Ok(())
+    }
+
     async fn stop_child(&mut self) -> anyhow::Result<()> {
         self.respawn_at = None;
         let child = std::mem::replace(&mut self.child, ProcessSlot::Empty);
@@ -1665,9 +1773,13 @@ impl SeatLoop {
                 "child replacement requires a proved empty process slot"
             )));
         }
+        let Some(spawner) = self.process_spawner.borrow().clone() else {
+            return Err(SeatVerbError::internal(anyhow!(
+                "the seat runtime is switching; the child starts after it"
+            )));
+        };
         let features = self.fedimintd_features.borrow().clone();
-        let mut child = self
-            .process_spawner
+        let mut child = spawner
             .start(
                 &self.process,
                 self.facts.seat_id.clone(),
@@ -1730,6 +1842,12 @@ impl SeatLoop {
     fn schedule_respawn(&mut self) {
         if self.state.borrow().transfer_status().is_some() {
             self.respawn_at = None;
+            return;
+        }
+        if self.process_spawner.borrow().is_none() {
+            // The switch's end starts it, without backoff.
+            self.respawn_at = None;
+            self.awaiting_spawner = true;
             return;
         }
         if self.respawn_at.is_some() || matches!(self.child, ProcessSlot::ExitUnproven) {
@@ -2583,21 +2701,33 @@ impl SeatLoop {
     }
 
     /// Read the consensus meta-map from our own guardian, never from config
-    /// metadata or a joined federation wallet client.
-    async fn guardian_fee_policy(
+    /// metadata or a joined federation wallet client. One read answers both
+    /// facts; a policy that does not parse leaves the name readable.
+    async fn guardian_fee_meta(
         &mut self,
         our_account_id: AccountId,
         guardian_verification_fee_account: Option<&Account>,
-    ) -> Result<FeePolicy, SeatVerbError> {
+    ) -> Result<GuardianFeeMeta, SeatVerbError> {
         let (client, config) = self.running_client_config().await?;
         let (_, fields) = consensus_meta_fields(&client, &config).await?;
-        let live_policy_matches = self.validate_live_guardian_fee_policy(
-            &fields,
-            &config,
-            guardian_verification_fee_account,
-        )?;
-        crate::guardian_fee::fee_policy_from_meta(&fields, our_account_id, live_policy_matches)
-            .map_err(SeatVerbError::internal)
+        let policy = self
+            .validate_live_guardian_fee_policy(&fields, &config, guardian_verification_fee_account)
+            .and_then(|live_policy_matches| {
+                crate::guardian_fee::fee_policy_from_meta(
+                    &fields,
+                    our_account_id,
+                    live_policy_matches,
+                )
+                .map_err(SeatVerbError::internal)
+            })
+            .map_err(anyhow::Error::new);
+        Ok(GuardianFeeMeta {
+            federation_name: crate::guardian_fee::federation_name_from_meta(
+                &fields,
+                &config.global.meta,
+            ),
+            policy,
+        })
     }
 
     /// The seat's final client config, refusing the pre-consensus phases the

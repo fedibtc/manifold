@@ -62,16 +62,21 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             seat_memory_budget_mib_v2: None,
             seat_memory_budget_mib_v3: None,
             max_seats_per_mg_v2: None,
+            seat_unlock_start_seats: None,
+            seat_unlock_per_week: None,
             max_pressure_percent: None,
             guardian_transfer_v2: None,
             guardian_link: None,
+            badgeless_mg: None,
             aleph_idle_round_delay_ms: None,
             iroh_legacy_timeouts: None,
             walletv2_legacy_vote_delay: None,
             p2p_sequential_frame_reads: None,
+            seat_runtime: None,
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
+            rollout: None,
         },
     })
     .expect("test content serializes")
@@ -265,16 +270,21 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 seat_memory_budget_mib_v2: None,
                 seat_memory_budget_mib_v3: None,
                 max_seats_per_mg_v2: None,
+                seat_unlock_start_seats: None,
+                seat_unlock_per_week: None,
                 max_pressure_percent: None,
                 guardian_transfer_v2: None,
                 guardian_link: None,
+                badgeless_mg: None,
                 aleph_idle_round_delay_ms: None,
                 iroh_legacy_timeouts: None,
                 walletv2_legacy_vote_delay: None,
                 p2p_sequential_frame_reads: None,
+                seat_runtime: None,
                 ecash_payouts_disabled: None,
                 min_mg_version: None,
                 recommended_min_mg_version: None,
+                rollout: None,
             },
         })
         .unwrap();
@@ -716,6 +726,70 @@ fn max_seats_per_mg_comes_from_v2_only_and_both_fields_are_bounded() {
     }
 }
 
+/// Absent figures take the defaults, each on its own; 0 is a real figure, not
+/// absence, and both are bounded by the per-MG seat maximum.
+#[test]
+fn seat_unlock_defaults_each_figure_apart_and_is_bounded() {
+    let unlock = |fields: &str| parse_with_fields(fields).unwrap().features().seat_unlock();
+    let unlock_of = |start_seats, per_week| SeatUnlock {
+        start_seats,
+        per_week,
+    };
+    assert_eq!(unlock(""), unlock_of(3, 3));
+    assert_eq!(unlock(r#","seat_unlock_per_week":0"#), unlock_of(3, 0));
+    assert_eq!(unlock(r#","seat_unlock_start_seats":0"#), unlock_of(0, 3));
+    assert_eq!(
+        unlock(r#","seat_unlock_start_seats":5,"seat_unlock_per_week":7"#),
+        unlock_of(5, 7)
+    );
+    let most = SETUP_PAYMENT_MAX_SEATS_PER_MG;
+    assert_eq!(
+        unlock(&format!(
+            r#","seat_unlock_start_seats":{most},"seat_unlock_per_week":{most}"#
+        )),
+        unlock_of(most, most)
+    );
+    for field in ["seat_unlock_start_seats", "seat_unlock_per_week"] {
+        assert_eq!(
+            parse_with_fields(&format!(r#","{field}":{}"#, most + 1)),
+            Err(SetupPaymentFederationsContentError::SeatUnlockTooHigh),
+            "{field}"
+        );
+        assert_eq!(
+            parse_with_fields(&format!(r#","{field}":-1"#)),
+            Err(SetupPaymentFederationsContentError::MalformedContent),
+            "{field}"
+        );
+    }
+}
+
+/// The start adds to the seats running when the clock started, so an MG
+/// that upgrades with seats can still sell, and each whole week adds the
+/// rate.
+#[test]
+fn seat_unlock_grows_from_the_larger_of_the_start_and_the_base() {
+    let unlock = SeatUnlock {
+        start_seats: 3,
+        per_week: 2,
+    };
+    assert_eq!(unlock.max_seats(0, 0), 3);
+    assert_eq!(unlock.max_seats(1, 0), 4);
+    assert_eq!(unlock.max_seats(7, 0), 10);
+    assert_eq!(unlock.max_seats(0, 1), 5);
+    assert_eq!(unlock.max_seats(7, 4), 18);
+    let frozen = SeatUnlock {
+        start_seats: 3,
+        per_week: 0,
+    };
+    assert_eq!(frozen.max_seats(0, 1_000), 3);
+    assert_eq!(frozen.max_seats(5, 1_000), 8);
+    let most = SeatUnlock {
+        start_seats: 256,
+        per_week: 256,
+    };
+    assert_eq!(most.max_seats(u32::MAX, u64::MAX), u32::MAX);
+}
+
 #[test]
 fn omitted_max_pressure_defaults_per_window_and_must_be_bounded() {
     let raw = |field: &str| {
@@ -817,9 +891,44 @@ fn unset_seat_limits_stay_off_the_wire() {
     assert!(!encoded.contains("seat_cpu_iterations_per_sec"));
     assert!(!encoded.contains("seat_monthly_data_gb"));
     assert!(!encoded.contains("max_seats_per_mg"));
+    assert!(!encoded.contains("seat_unlock"));
     assert!(!encoded.contains("guardian_transfer_v2"));
     assert!(!encoded.contains("min_mg_version"));
     assert!(!encoded.contains("recommended_min_mg_version"));
+    assert!(!encoded.contains("rollout"));
+}
+
+/// Schedules reach the admitted policy; an invalid one rejects the whole
+/// event, as any other malformed field does.
+#[test]
+fn rollout_is_optional_and_an_invalid_schedule_rejects_the_event() {
+    let feature = crate::RolloutFeature::new("seat_runtime").unwrap();
+    assert_eq!(
+        parse_with_fields("")
+            .unwrap()
+            .features()
+            .rollout()
+            .iter()
+            .len(),
+        0
+    );
+    let admitted =
+        parse_with_fields(r#","rollout":{"seat_runtime":[[1000,0],[2000,50]]}"#).unwrap();
+    let schedule = admitted.features().rollout().get(&feature).unwrap();
+    assert!((schedule.percent_at(1_500) - 25.0).abs() < 1e-9);
+    for invalid in [
+        r#","rollout":{"seat_runtime":[[2000,0],[1000,50]]}"#,
+        r#","rollout":{"seat_runtime":[[1000,0]],"seat_runtime":[[1000,9]]}"#,
+        r#","rollout":{"Seat":[[1000,0]]}"#,
+        r#","rollout":{"seat_runtime":[[1000,101]]}"#,
+        r#","rollout":[]"#,
+    ] {
+        assert_eq!(
+            parse_with_fields(invalid),
+            Err(SetupPaymentFederationsContentError::MalformedContent),
+            "{invalid}"
+        );
+    }
 }
 
 /// A minimum is optional (absent or null), compares by SemVer precedence, may not exceed the latest
@@ -1026,6 +1135,46 @@ fn fedimintd_kill_switches_are_off_unless_the_policy_turns_each_on() {
 }
 
 #[test]
+fn seats_run_per_process_unless_the_policy_names_a_known_runtime() {
+    let runtime = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+            )
+            .as_bytes(),
+        )
+        .map(|set| set.features().seat_runtime())
+    };
+    assert_eq!(runtime(""), Ok(SeatRuntime::PerProcess));
+    assert_eq!(
+        runtime(r#","seat_runtime":"per_process""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process""#),
+        Ok(SeatRuntime::SingleProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process_shared_db""#),
+        Ok(SeatRuntime::SingleProcessSharedDb)
+    );
+    // A runtime a later release adds must not make this one refuse the
+    // policy, nor run anything but separate processes.
+    assert_eq!(
+        runtime(r#","seat_runtime":"single_process_shared_db_v2""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":"SingleProcess""#),
+        Ok(SeatRuntime::PerProcess)
+    );
+    assert_eq!(
+        runtime(r#","seat_runtime":true"#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
+#[test]
 fn ecash_payouts_are_on_unless_the_policy_disables_them() {
     let legacy = |field: &str| {
         AdmittedSetupPaymentFederations::parse(
@@ -1082,6 +1231,34 @@ fn guardian_link_is_absent_unless_the_policy_sets_it() {
     assert_eq!(
         admitted(r#","guardian_link":"yes""#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
+#[test]
+fn badgeless_mg_is_absent_unless_the_policy_sets_it() {
+    let raw = |field: &str| {
+        format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+        )
+    };
+    let flag = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(raw(field).as_bytes())
+            .map(|admitted| admitted.features().badgeless_mg())
+    };
+    assert_eq!(flag(""), Ok(None));
+    assert_eq!(flag(r#","badgeless_mg":false"#), Ok(Some(false)));
+    assert_eq!(flag(r#","badgeless_mg":true"#), Ok(Some(true)));
+    assert_eq!(
+        flag(r#","badgeless_mg":"yes""#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+    // Absent stays absent when a publisher writes the policy back out, so an
+    // environment default is never frozen into a publication.
+    let content: SetupPaymentFederationsContent = serde_json::from_str(&raw("")).unwrap();
+    assert!(
+        !serde_json::to_string(&content)
+            .unwrap()
+            .contains("badgeless_mg")
     );
 }
 

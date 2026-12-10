@@ -7,6 +7,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
 use fedimint_api_client::api::{DynGlobalApi, FederationApiExt as _, FederationError, ServerError};
 use fedimint_connectors::ConnectorRegistry;
 use fedimint_core::backup::BackupStatistics;
@@ -201,6 +202,41 @@ impl FedimintApi {
             self.api.clone().with_module(walletv2_id).request_admin(
                 WALLETV2_VOLUME_STATS_ENDPOINT,
                 ApiRequestErased::default(),
+                self.auth.clone(),
+            ),
+        )
+        .await
+    }
+
+    /// The verification document of a member's social recovery, if this
+    /// guardian's `fedi-social` module holds that recovery.
+    pub async fn social_recovery_document(
+        &self,
+        fedi_social_id: ModuleInstanceId,
+        id: RecoveryId,
+    ) -> Result<Option<VerificationDocument>, FedimintApiError> {
+        self.request(
+            "get_verification",
+            self.api.clone().with_module(fedi_social_id).request_admin(
+                "get_verification",
+                ApiRequestErased::new(id),
+                self.auth.clone(),
+            ),
+        )
+        .await
+    }
+
+    /// Store this guardian's decryption share for a member's social recovery.
+    pub async fn approve_social_recovery(
+        &self,
+        fedi_social_id: ModuleInstanceId,
+        id: RecoveryId,
+    ) -> Result<(), FedimintApiError> {
+        self.request(
+            "approve_recovery",
+            self.api.clone().with_module(fedi_social_id).request_admin(
+                "approve_recovery",
+                ApiRequestErased::new(id),
                 self.auth.clone(),
             ),
         )

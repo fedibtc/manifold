@@ -101,35 +101,6 @@ it('should handle no data with an empty, all-clear model', () => {
   expect(model.attention).toEqual([]);
 });
 
-it('should raise an attention item when no approval has been observed', () => {
-  const model = deriveOverview({ nostrState: 'not_observed' });
-
-  const item = model.attention.find((entry) => entry.key === 'authorization-not-observed');
-  expect(item?.title).toBe('This host is not approved yet');
-  expect(item?.path).toBe('/authorization');
-});
-
-// The daemon used to answer one state for both "nobody has authorized this" and
-// "the relay has not been read", so this item could only report what was not
-// known. `not_observed` is a completed read, so the item says what is true.
-it('should state plainly that the fleet is not approved', () => {
-  const model = deriveOverview({ nostrState: 'not_observed' });
-
-  const item = model.attention.find((entry) => entry.key === 'authorization-not-observed');
-  expect(item?.detail).toMatch(/Open Guardian badge/i);
-  expect(item?.detail).not.toMatch(/still be reading/i);
-});
-
-// `checking` means nothing is stored and no read has run since startup. The
-// daemon reads only when asked, so a host set up without a badge stays here; it
-// is not advertised, and saying "Advertised and healthy" would be false.
-it('should report a host with no stored approval and no read as not approved', () => {
-  const model = deriveOverview({ nostrState: 'checking' });
-
-  expect(model.attention.map((entry) => entry.key)).toContain('authorization-not-observed');
-  expect(model.headline).toBe('Needs your attention');
-});
-
 // A host set up without a badge stays without an authorization for good: that
 // is its normal state, and it takes seats through guardian codes.
 it('should not ask a host set up without a badge to get approved', () => {
@@ -149,7 +120,6 @@ it('should raise a distinct item when the relay could not be read', () => {
 
   const keys = model.attention.map((entry) => entry.key);
   expect(keys).toContain('authorization-relay-error');
-  expect(keys).not.toContain('authorization-not-observed');
 });
 
 it('should raise nothing once the authorization is observed', () => {

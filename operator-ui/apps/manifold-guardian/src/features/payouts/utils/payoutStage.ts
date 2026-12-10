@@ -27,7 +27,11 @@ export const payoutStage = (payout: PayoutJobStatusResponse): PayoutStage => {
       case 'pending':
         return { open: true, label: 'Paying', tone: 'info' };
       case 'unknown':
-        return { open: true, label: "Can't check right now", tone: 'neutral' };
+        // Stopped without an outcome the daemon can read: nothing will
+        // change on its own, so it is not in progress any more.
+        return payout.payout.has_active_state_machines
+          ? { open: true, label: "Can't check right now", tone: 'neutral' }
+          : { open: false, label: 'Needs attention', tone: 'warn' };
       case 'succeeded':
         return { open: false, label: 'Sent', tone: 'neutral' };
       case 'failed_or_refunded':

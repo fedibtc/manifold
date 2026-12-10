@@ -281,10 +281,16 @@ export interface OnboardingResponse {
   service_pubkey: string;
   service_nostr_pubkey: string;
   nostr: OnboardingNostrStatus;
-  // Whether this network lets the host run without a badge. Off in production
-  // until bring-your-own guardians ships; the dashboard offers the badgeless
-  // path only when it is on.
+  // Whether this network offers bring-your-own guardians: the published
+  // feature-policy flag, or the environment default (on in development and
+  // staging, off in production). It decides whether setup offers the skip and
+  // whether a badged host gets guardian codes; a host already running without
+  // a badge keeps them either way.
   badgeless_mg: boolean;
+  // At the holder_authorization stage only: whether the daemon accepts the
+  // skip, because `badgeless_mg` is on or a restored seat came from a guardian
+  // code. The setup wizard offers the skip exactly when this is true.
+  holder_authorization_skippable?: boolean;
   fman_version: MgVersionReport;
 }
 
@@ -324,7 +330,8 @@ export type MonthlyDataBudget = 'not_set' | 'unlimited' | `${number}`;
  *  operator cap. `cpu_max_seats` is null while the setup-payment policy sets
  *  no per-seat CPU budget, and `disk_max_seats` while the daemon has not
  *  measured its data filesystem (local end-to-end tests, or a failed
- *  measurement). `cpu_benchmark` is the host's CPU capacity,
+ *  measurement). `unlock_max_seats` is the seats the daemon has unlocked so
+ *  far: new hosts unlock seats week by week. `cpu_benchmark` is the host's CPU capacity,
  *  measured at start; null only where the daemon skips the benchmark (local
  *  end-to-end tests). `data_max_seats` is the GB of `monthly_data_budget`
  *  divided by `seat_monthly_data_gb` (the publication's, or its default of
@@ -336,6 +343,7 @@ export interface CapacityResponse {
   cpu_max_seats: number | null;
   cpu_benchmark: CpuBenchmark | null;
   disk_max_seats: number | null;
+  unlock_max_seats: number;
   monthly_data_budget: MonthlyDataBudget;
   seat_monthly_data_gb: number;
   data_max_seats: number | null;
@@ -548,6 +556,9 @@ export interface MarkSupportReadResponse {
 export interface GuardianFeesResponse {
   seat_id: SeatId;
   federation_id: FederationId;
+  // The name the federation's metadata gives itself. Null when it gives none,
+  // or when the metadata could not be read — `policy.policy_error` then says why.
+  federation_name: string | null;
   remittance_account: string;
   // What a collection would take now; the staged/locked/idle split is where it sits.
   collectable_msat: number;

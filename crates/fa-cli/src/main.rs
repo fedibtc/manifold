@@ -186,6 +186,9 @@ enum TransferCommand {
     /// Replace a guardian that a replacement check finds eligible now: buy a
     /// seat on a fresh MG and start to move the guardian onto it.
     Replace(Box<TransferStartArgs>),
+    /// Replace a guardian of a code-based federation that a replacement
+    /// check finds eligible now with the guardian a code gives, free.
+    ReplaceFromCode(Box<TransferFromCodeArgs>),
     /// Drive the open guardian transfer, including an interrupted purchase,
     /// until it completes or closes, or the run timeout passes. Prints the
     /// transfer as it stands then.
@@ -210,6 +213,22 @@ struct TransferStartArgs {
     completion_callback_idempotency_key: Option<String>,
     #[command(flatten)]
     payment: ResumeArgs,
+}
+
+#[derive(Debug, ClapArgs)]
+struct TransferFromCodeArgs {
+    /// Seat index of the guardian to move.
+    #[arg(long)]
+    seat_index: u16,
+    /// Guardian code from the operator of the new MG.
+    #[arg(long = "guardian-code", value_name = "CODE")]
+    guardian_code: String,
+    /// Secure 0600 file containing the push-gateway hook URL bearer.
+    #[arg(long, requires = "completion_callback_idempotency_key")]
+    completion_callback_url_file: Option<PathBuf>,
+    /// Stable push-gateway deduplication key paired with the callback URL.
+    #[arg(long, requires = "completion_callback_url_file")]
+    completion_callback_idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1634,6 +1653,42 @@ async fn run_inner(
                     endpoint.close().await;
                     output.guardian_transfer(Some(&result?), format)?;
                 }
+                TransferCommand::ReplaceFromCode(start) => {
+                    let completion_callback = start
+                        .completion_callback_url_file
+                        .as_ref()
+                        .zip(start.completion_callback_idempotency_key.as_ref())
+                        .map(|(callback_url_file, idempotency_key)| {
+                            DkgCompletionCallback::new(DkgCompletionCallbackInput {
+                                callback_url: read_completion_callback_url(callback_url_file)?,
+                                idempotency_key: idempotency_key.clone(),
+                            })
+                            .map_err(anyhow::Error::from)
+                        })
+                        .transpose()?;
+                    let (client, endpoint) =
+                        open_existing(&ResumeArgs::none(), None, clients).await?;
+                    let result = async {
+                        client.resume().await?;
+                        let check = client.check_replacement_candidates().await?;
+                        let receipt = check
+                            .receipt(start.seat_index)
+                            .context("the guardian is not eligible for replacement")?
+                            .clone();
+                        anyhow::Ok(
+                            client
+                                .request_guardian_replacement_from_seat_grant(
+                                    &receipt,
+                                    &start.guardian_code,
+                                    completion_callback,
+                                )
+                                .await?,
+                        )
+                    }
+                    .await;
+                    endpoint.close().await;
+                    output.guardian_transfer(Some(&result?), format)?;
+                }
                 TransferCommand::Run(run) => {
                     let (client, endpoint) = open_existing(&run, wallet_secret, clients).await?;
                     let transfer = drive_guardian_transfer(&client, run_timeout).await;
@@ -2405,7 +2460,10 @@ impl WalletRootSecret {
             | Command::Maintenance(_)
             | Command::Liquidity(_)
             | Command::Transfer(TransferArgs {
-                command: TransferCommand::Preview | TransferCommand::Status,
+                command:
+                    TransferCommand::Preview
+                    | TransferCommand::ReplaceFromCode(_)
+                    | TransferCommand::Status,
                 ..
             })
             | Command::Decommission
@@ -4802,6 +4860,42 @@ mod replacement_command_tests {
         assert_eq!((start.seat_index, start.max_msats), (2, 0));
         assert!(
             AppArgs::try_parse_from(["fa-cli", "transfer", "replace", "--max-msats", "0"]).is_err()
+        );
+    }
+
+    #[test]
+    fn transfer_replace_from_code_takes_a_code_and_no_wallet() {
+        let args = AppArgs::try_parse_from([
+            "fa-cli",
+            "transfer",
+            "replace-from-code",
+            "--seat-index",
+            "1",
+            "--guardian-code",
+            "manifold:seat-grant?v=1",
+        ])
+        .unwrap();
+        assert!(WalletRootSecret::read_for(&args).unwrap().is_none());
+        let Command::Transfer(TransferArgs {
+            command: TransferCommand::ReplaceFromCode(start),
+            ..
+        }) = args.command
+        else {
+            panic!("transfer replace-from-code parses as a replacement from a code");
+        };
+        assert_eq!(
+            (start.seat_index, start.guardian_code.as_str()),
+            (1, "manifold:seat-grant?v=1")
+        );
+        assert!(
+            AppArgs::try_parse_from([
+                "fa-cli",
+                "transfer",
+                "replace-from-code",
+                "--seat-index",
+                "1"
+            ])
+            .is_err()
         );
     }
 

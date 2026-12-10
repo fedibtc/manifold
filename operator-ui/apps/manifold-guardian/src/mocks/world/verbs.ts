@@ -129,6 +129,7 @@ const guardianFees: Verb<'GuardianFees'> = ({ seat_id, limit }) => {
   return {
     seat_id,
     federation_id: ledger.federation_id,
+    federation_name: ledger.federation_name,
     remittance_account: ledger.remittance_account,
     collectable_msat: ledger.staged_msat + ledger.locked_msat + ledger.idle_msat,
     staged_msat: ledger.staged_msat,
@@ -432,8 +433,14 @@ const onboarding: Verb<'Onboarding'> = () => {
       state.onboarding = { ...state.onboarding, runtime: 'ready' };
     }
   }
-  return state.onboarding;
+  return state.onboarding.stage === 'holder_authorization'
+    ? { ...state.onboarding, holder_authorization_skippable: holderAuthorizationSkippable() }
+    : state.onboarding;
 };
+
+/** The daemon also allows the skip for a restored seat from a guardian code;
+ *  the mock restores none, so the flag alone decides. */
+const holderAuthorizationSkippable = (): boolean => getState().onboarding.badgeless_mg;
 
 // A fixed instant for the "last read" line the refresh stamps, for the same
 // reason the scenarios pin theirs: a moving clock makes screen assertions flaky.
@@ -489,7 +496,14 @@ const dataMaxSeats = (budget: MonthlyDataBudget, perSeat: number): number | null
   budget === 'not_set' || budget === 'unlimited' ? null : Math.floor(Number(budget) / perSeat);
 
 const capacity = () => {
-  const { maxSeats, cpuMaxSeats, diskMaxSeats, monthlyDataBudget, seatMonthlyDataGb } = getState();
+  const {
+    maxSeats,
+    cpuMaxSeats,
+    diskMaxSeats,
+    unlockMaxSeats,
+    monthlyDataBudget,
+    seatMonthlyDataGb
+  } = getState();
   const dataLimit = dataMaxSeats(monthlyDataBudget, seatMonthlyDataGb);
   const limit = Math.min(
     maxSeats ?? Infinity,
@@ -497,6 +511,7 @@ const capacity = () => {
     MOCK_POLICY_MAX_SEATS,
     cpuMaxSeats ?? Infinity,
     diskMaxSeats ?? Infinity,
+    unlockMaxSeats,
     dataLimit ?? Infinity
   );
   return {
@@ -506,6 +521,7 @@ const capacity = () => {
     cpu_max_seats: cpuMaxSeats,
     cpu_benchmark: MOCK_CPU_BENCHMARK,
     disk_max_seats: diskMaxSeats,
+    unlock_max_seats: unlockMaxSeats,
     monthly_data_budget: monthlyDataBudget,
     seat_monthly_data_gb: seatMonthlyDataGb,
     data_max_seats: dataLimit,
@@ -757,7 +773,7 @@ const onboardFromBackup: Verb<'OnboardFromBackup'> = ({
  *  as the daemon's does. */
 const skipHolderAuthorization: Verb<'SkipHolderAuthorization'> = () => {
   const state = getState();
-  if (!state.onboarding.badgeless_mg) {
+  if (!holderAuthorizationSkippable()) {
     throw new Error(
       'this network does not support setting up a Manifold Fedimint Guardian without a badge yet'
     );

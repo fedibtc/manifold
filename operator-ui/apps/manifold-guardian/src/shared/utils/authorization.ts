@@ -1,4 +1,4 @@
-import type { OnboardingResponse } from '@operator-ui/types';
+import type { ListSeatGrantsResponse, OnboardingResponse } from '@operator-ui/types';
 
 /**
  * The one place the QR's content is decided.
@@ -18,17 +18,34 @@ export const isAuthorized = (onboarding: OnboardingResponse | undefined): boolea
   onboarding?.nostr.state === 'authorization_observed';
 
 /**
- * Whether this network offers guardian codes, and with them badgeless setup.
- * This is about the network, not the host: a badged host in production has a
- * badge and still no guardian codes.
- */
-export const guardianCodesAvailable = (onboarding: OnboardingResponse | undefined): boolean =>
-  onboarding?.badgeless_mg === true;
-
-/**
  * Whether this host runs without a badge. An MG is badgeless exactly while it
- * retains no authorization (SPEC-admin-socket), and only where the network
- * offers badgeless setup; elsewhere a missing authorization is a problem to fix.
+ * retains no authorization once past the badge step (SPEC-admin-socket): that
+ * step advances without one only through the skip. Unknown until onboarding
+ * answers.
  */
 export const isBadgeless = (onboarding: OnboardingResponse | undefined): boolean =>
-  guardianCodesAvailable(onboarding) && !isAuthorized(onboarding);
+  onboarding !== undefined &&
+  onboarding.stage !== 'holder_authorization' &&
+  !isAuthorized(onboarding);
+
+/**
+ * Whether this network offers bring-your-own guardians (`badgeless_mg`, the
+ * published feature flag or the environment default). New guardian codes are
+ * offered only where it does, to a badged host and a host without a badge
+ * alike.
+ */
+export const guardianCodesOffered = (onboarding: OnboardingResponse | undefined): boolean =>
+  onboarding?.badgeless_mg === true;
+
+export const hasUnusedGuardianCodes = (grants: ListSeatGrantsResponse | undefined): boolean =>
+  grants?.grants.some((grant) => grant.status.state === 'unused') ?? false;
+
+/**
+ * Whether the Guardian codes page and nav exist: where new codes are offered,
+ * or while this host still holds unused codes, so turning the flag off never
+ * leaves a live code that the operator cannot see or revoke.
+ */
+export const guardianCodesShown = (
+  onboarding: OnboardingResponse | undefined,
+  grants: ListSeatGrantsResponse | undefined
+): boolean => guardianCodesOffered(onboarding) || hasUnusedGuardianCodes(grants);
