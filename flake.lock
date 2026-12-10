@@ -906,7 +906,7 @@
       },
       "original": {
         "owner": "fedibtc",
-        "ref": "roboman/fedimintd-guardian-library-metrics-fedi3.3",
+        "ref": "fedi/fedimintd-guardian-library-metrics-fedi3.3",
         "repo": "fedimint",
         "type": "github"
       }
