@@ -299,7 +299,7 @@ iroh = { git = "https://github.com/fedibtc/iroh", rev = "a5b069896b2f320a50b71cb
 iroh-base = { git = "https://github.com/fedibtc/iroh", rev = "a5b069896b2f320a50b71cb0e77ba67457aa253f" }
 iroh-relay = { git = "https://github.com/fedibtc/iroh", rev = "a5b069896b2f320a50b71cb0e77ba67457aa253f" }
 # iroh 1.4.1 (MG endpoint, Fedimint) with bounded waits in the relay actor
-# (fedibtc/iroh `roboman/relay-actor-bounded-waits-1.4.1`). Without it, a relay
+# (fedibtc/iroh `fedi/relay-actor-bounded-waits-1.4.1`). Without it, a relay
 # that goes silent while an idle relay connection closes wedges the relay
 # actor: the endpoint never reaches a relay again until restart.
 # n0-computer/iroh#4476 tracks the upstream bug. `iroh` uses the other crates
