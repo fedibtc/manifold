@@ -11,9 +11,12 @@
 //! bound. Loopback connections are not counted: the namespace counters leave
 //! out loopback too.
 //!
-//! The daemon also reports the bytes its own Iroh endpoint moved on relay and
-//! on direct paths, and the kind of its Bitcoin backend, with the network
-//! class of a Bitcoin Core node's host.
+//! The daemon also reports the bytes and datagrams its own Iroh endpoint moved
+//! on relay and on direct paths, with the address discovery bytes among the
+//! direct ones; the same for the endpoints of its Fedimint API clients, with
+//! how their DNS lookups ended; and the kind of its Bitcoin backend, with the
+//! network class of a Bitcoin Core node's host. The datagram counts give the
+//! IP and UDP header overhead that the payload bytes leave out.
 //!
 //! Counters are cumulative from the process start. A consumer derives rates
 //! from the deltas between two samples.
@@ -195,12 +198,16 @@ pub(crate) fn spawn(role: Role) {
 }
 
 fn report(role: &Role, tcp: &TcpTotals) {
-    let (iroh, bitcoin_backend) = match role {
+    let (iroh, clients, bitcoin_backend) = match role {
         Role::Daemon {
             endpoint,
             bitcoin_backend,
-        } => (Some(IrohTraffic::of(endpoint)), Some(*bitcoin_backend)),
-        Role::Fedimintd => (None, None),
+        } => (
+            Some(IrohTraffic::of(endpoint)),
+            Some(ClientIrohTraffic::of(&fedimint_metrics::REGISTRY.gather())),
+            Some(*bitcoin_backend),
+        ),
+        Role::Fedimintd => (None, None, None),
     };
     tracing::info!(
         safe_to_share = true,
@@ -217,6 +224,27 @@ fn report(role: &Role, tcp: &TcpTotals) {
         iroh_relay_tx_bytes = iroh.as_ref().map(|iroh| iroh.relay.tx),
         iroh_direct_rx_bytes = iroh.as_ref().map(|iroh| iroh.direct.rx),
         iroh_direct_tx_bytes = iroh.as_ref().map(|iroh| iroh.direct.tx),
+        iroh_relay_rx_datagrams = iroh.as_ref().map(|iroh| iroh.relay_datagrams.rx),
+        iroh_relay_tx_datagrams = iroh.as_ref().map(|iroh| iroh.relay_datagrams.tx),
+        iroh_direct_rx_datagrams = iroh.as_ref().map(|iroh| iroh.direct_datagrams.rx),
+        iroh_direct_tx_datagrams = iroh.as_ref().map(|iroh| iroh.direct_datagrams.tx),
+        iroh_qad_rx_bytes = iroh.as_ref().map(|iroh| iroh.qad.rx),
+        iroh_qad_tx_bytes = iroh.as_ref().map(|iroh| iroh.qad.tx),
+        client_iroh_relay_rx_bytes = clients.as_ref().map(|c| c.relay.rx),
+        client_iroh_relay_tx_bytes = clients.as_ref().map(|c| c.relay.tx),
+        client_iroh_direct_rx_bytes = clients.as_ref().map(|c| c.direct.rx),
+        client_iroh_direct_tx_bytes = clients.as_ref().map(|c| c.direct.tx),
+        client_iroh_relay_rx_datagrams = clients.as_ref().map(|c| c.relay_datagrams.rx),
+        client_iroh_relay_tx_datagrams = clients.as_ref().map(|c| c.relay_datagrams.tx),
+        client_iroh_direct_rx_datagrams = clients.as_ref().map(|c| c.direct_datagrams.rx),
+        client_iroh_direct_tx_datagrams = clients.as_ref().map(|c| c.direct_datagrams.tx),
+        client_iroh_qad_rx_bytes = clients.as_ref().map(|c| c.qad.rx),
+        client_iroh_qad_tx_bytes = clients.as_ref().map(|c| c.qad.tx),
+        client_dns_lookups_ok = clients.as_ref().map(|c| c.dns.ok),
+        client_dns_lookups_nxdomain = clients.as_ref().map(|c| c.dns.nxdomain),
+        client_dns_lookups_timeout = clients.as_ref().map(|c| c.dns.timeout),
+        client_dns_lookups_error = clients.as_ref().map(|c| c.dns.error),
+        client_dns_lookups_cancelled = clients.as_ref().map(|c| c.dns.cancelled),
         bitcoin_backend = bitcoin_backend.map(BitcoinBackendKind::as_str),
         bitcoind_host = bitcoin_backend.and_then(BitcoinBackendKind::bitcoind_host),
         "process network sample"
@@ -229,17 +257,41 @@ struct Bytes {
     tx: u64,
 }
 
-/// The UDP payload bytes of the daemon's own Iroh endpoint, all
-/// connections together, by path.
+/// The UDP payload bytes and datagrams of the daemon's own Iroh endpoint,
+/// all connections together, by path.
 struct IrohTraffic {
     relay: Bytes,
     direct: Bytes,
+    /// Datagram counts, for the IP and UDP header overhead.
+    relay_datagrams: Bytes,
+    direct_datagrams: Bytes,
+    /// Address discovery with relays, also in `direct`.
+    qad: Bytes,
 }
 
 impl IrohTraffic {
     fn of(endpoint: &iroh::Endpoint) -> Self {
         let socket = &endpoint.metrics().socket;
+        let net_report = &endpoint.metrics().net_report;
         Self {
+            relay_datagrams: Bytes {
+                rx: socket.recv_datagrams_relay.get(),
+                tx: socket.send_datagrams_relay.get(),
+            },
+            direct_datagrams: Bytes {
+                rx: socket
+                    .recv_datagrams_ipv4
+                    .get()
+                    .saturating_add(socket.recv_datagrams_ipv6.get()),
+                tx: socket
+                    .send_datagrams_ipv4
+                    .get()
+                    .saturating_add(socket.send_datagrams_ipv6.get()),
+            },
+            qad: Bytes {
+                rx: net_report.qad_recv_bytes.get(),
+                tx: net_report.qad_send_bytes.get(),
+            },
             relay: Bytes {
                 rx: socket.recv_data_relay.get(),
                 tx: socket.send_relay.get(),
@@ -255,6 +307,102 @@ impl IrohTraffic {
                     .saturating_add(socket.send_ipv6.get()),
             },
         }
+    }
+}
+
+/// What the Iroh endpoints of the daemon's Fedimint API clients moved, all
+/// together, and how their DNS lookups ended, as the Fedimint fork exports
+/// them into its process-wide registry.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ClientIrohTraffic {
+    relay: Bytes,
+    direct: Bytes,
+    relay_datagrams: Bytes,
+    direct_datagrams: Bytes,
+    qad: Bytes,
+    dns: DnsLookups,
+}
+
+/// Lookups, not queries on the wire: the resolver caches and retries.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DnsLookups {
+    ok: u64,
+    nxdomain: u64,
+    timeout: u64,
+    error: u64,
+    /// The endpoint stopped waiting first.
+    cancelled: u64,
+}
+
+impl ClientIrohTraffic {
+    fn of(families: &[fedimint_metrics::prometheus::proto::MetricFamily]) -> Self {
+        let mut traffic = Self::default();
+        for family in families {
+            for metric in family.get_metric() {
+                let label = |name: &str| {
+                    metric
+                        .get_label()
+                        .iter()
+                        .find(|label| label.name() == name)
+                        .map(|label| label.value())
+                };
+                if !matches!(label("endpoint"), Some("client" | "client_v0")) {
+                    continue;
+                }
+                // Counters below 2^53 are exact in an `f64`.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let value = metric.get_counter().value() as u64;
+                let path = label("path");
+                let counted = match family.name() {
+                    "fm_iroh_endpoint_bytes_total" => {
+                        by_path(path, &mut traffic.relay, &mut traffic.direct)
+                    }
+                    "fm_iroh_endpoint_datagrams_total" => by_path(
+                        path,
+                        &mut traffic.relay_datagrams,
+                        &mut traffic.direct_datagrams,
+                    ),
+                    "fm_iroh_endpoint_qad_bytes_total" => Some(&mut traffic.qad),
+                    "fm_iroh_endpoint_dns_lookups_total" => {
+                        let dns = &mut traffic.dns;
+                        let result = match label("result") {
+                            Some("ok") => &mut dns.ok,
+                            Some("nxdomain") => &mut dns.nxdomain,
+                            Some("timeout") => &mut dns.timeout,
+                            Some("error") => &mut dns.error,
+                            Some("cancelled") => &mut dns.cancelled,
+                            _ => continue,
+                        };
+                        *result = result.saturating_add(value);
+                        continue;
+                    }
+                    _ => None,
+                };
+                let Some(counted) = counted else {
+                    continue;
+                };
+                let direction = match label("direction") {
+                    Some("incoming") => &mut counted.rx,
+                    Some("outgoing") => &mut counted.tx,
+                    _ => continue,
+                };
+                *direction = direction.saturating_add(value);
+            }
+        }
+        traffic
+    }
+}
+
+/// The relay or the direct counter of a series' `path`.
+fn by_path<'a>(
+    path: Option<&str>,
+    relay: &'a mut Bytes,
+    direct: &'a mut Bytes,
+) -> Option<&'a mut Bytes> {
+    match path {
+        Some("relay") => Some(relay),
+        Some("ipv4" | "ipv6") => Some(direct),
+        _ => None,
     }
 }
 
@@ -488,7 +636,10 @@ mod tests {
     use std::io::{Read as _, Write as _};
     use std::os::fd::AsRawFd as _;
 
-    use super::{BitcoinBackendKind, Bytes, HostClass, TcpCounts, TcpInfo, TcpSocket};
+    use super::{
+        BitcoinBackendKind, Bytes, ClientIrohTraffic, DnsLookups, HostClass, TcpCounts, TcpInfo,
+        TcpSocket,
+    };
 
     #[test]
     fn classifies_peer_addresses() {
@@ -626,5 +777,98 @@ mod tests {
         let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         udp.connect(listener.local_addr().unwrap()).unwrap();
         assert!(TcpSocket::read(udp.as_raw_fd()).is_none(), "not TCP");
+    }
+
+    #[tokio::test]
+    async fn sums_the_api_client_endpoints_only() {
+        use fedimint_connectors::iroh_metrics::{IrohEndpointMetrics, IrohEndpointRole};
+        use fedimint_metrics::prometheus::Registry;
+
+        // Named like the process-wide registry the daemon reads.
+        let registry = Registry::new_custom(Some("fm".into()), None).unwrap();
+        let metrics = IrohEndpointMetrics::register(&registry).unwrap();
+        let bind = || async {
+            iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .alpns(vec![b"test".to_vec()])
+                .bind()
+                .await
+                .unwrap()
+        };
+        let (client, server, other) = (bind().await, bind().await, bind().await);
+        metrics.add_v1(IrohEndpointRole::Client, &client);
+        // Another role's traffic is not the clients'.
+        metrics.add_v1(IrohEndpointRole::P2p, &server);
+        metrics.add_v1(IrohEndpointRole::Api, &other);
+
+        let accept = tokio::spawn({
+            let server = server.clone();
+            async move {
+                let conn = server.accept().await.unwrap().await.unwrap();
+                let mut recv = conn.accept_uni().await.unwrap();
+                recv.read_to_end(1 << 20).await.unwrap();
+                conn.close(0u8.into(), b"done");
+            }
+        });
+        let conn = client.connect(server.addr(), b"test").await.unwrap();
+        let mut send = conn.open_uni().await.unwrap();
+        send.write_all(&[7; 100_000]).await.unwrap();
+        send.finish().unwrap();
+        accept.await.unwrap();
+        conn.closed().await;
+
+        let traffic = ClientIrohTraffic::of(&registry.gather());
+        let socket = &client.metrics().socket;
+        assert!(traffic.direct.tx >= 100_000);
+        assert_eq!(
+            traffic.direct,
+            Bytes {
+                rx: socket.recv_data_ipv4.get() + socket.recv_data_ipv6.get(),
+                tx: socket.send_ipv4.get() + socket.send_ipv6.get(),
+            }
+        );
+        assert_eq!(
+            traffic.direct_datagrams,
+            Bytes {
+                rx: socket.recv_datagrams_ipv4.get() + socket.recv_datagrams_ipv6.get(),
+                tx: socket.send_datagrams_ipv4.get() + socket.send_datagrams_ipv6.get(),
+            }
+        );
+        assert!(traffic.direct_datagrams.rx > 0 && traffic.direct_datagrams.tx > 0);
+        assert_eq!(traffic.relay, Bytes::default());
+        assert_eq!(traffic.dns, DnsLookups::default());
+    }
+
+    #[test]
+    fn reads_client_dns_lookups_by_result() {
+        use fedimint_metrics::prometheus::{IntCounterVec, Opts, Registry};
+
+        let registry = Registry::new_custom(Some("fm".into()), None).unwrap();
+        let lookups = IntCounterVec::new(
+            Opts::new("iroh_endpoint_dns_lookups_total", "lookups"),
+            &["endpoint", "result"],
+        )
+        .unwrap();
+        registry.register(Box::new(lookups.clone())).unwrap();
+        for (endpoint, result, count) in [
+            ("client", "ok", 1),
+            ("client_v0", "ok", 2),
+            ("client", "nxdomain", 3),
+            ("client", "timeout", 4),
+            ("client", "error", 5),
+            ("client", "cancelled", 6),
+            ("p2p", "timeout", 100),
+        ] {
+            lookups.with_label_values(&[endpoint, result]).inc_by(count);
+        }
+        assert_eq!(
+            ClientIrohTraffic::of(&registry.gather()).dns,
+            DnsLookups {
+                ok: 3,
+                nxdomain: 3,
+                timeout: 4,
+                error: 5,
+                cancelled: 6,
+            }
+        );
     }
 }

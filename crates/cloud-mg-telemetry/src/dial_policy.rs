@@ -25,6 +25,7 @@ pub(crate) async fn bind_relay_only() -> Result<Endpoint, BindError> {
     let relay_mode = default_relay_mode();
     let relays = relay_mode.relay_map();
     Endpoint::builder(presets::Minimal)
+        .crypto_provider(Arc::new(fedimint_core::rustls::crypto_provider()))
         .clear_ip_transports()
         .relay_mode(relay_mode)
         .address_lookup(OwnRelaysOnlyBuilder::new(

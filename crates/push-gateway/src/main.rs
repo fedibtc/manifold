@@ -12,7 +12,8 @@ mod tests;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Prefers the post-quantum hybrid key exchange.
+    let _ = fedimint_core::rustls::crypto_provider().install_default();
     match PushGatewayCommand::parse() {
         PushGatewayCommand::Serve(args) => serve(args).await,
         PushGatewayCommand::Outbox(command) => run_outbox_command(command).await,

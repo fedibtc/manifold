@@ -297,7 +297,7 @@ impl MetricsPolicy {
 
 #[doc(hidden)]
 pub fn checked_source_manifest_matches_policy() -> bool {
-    let manifest = include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi3.tsv")
+    let manifest = include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi5.tsv")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
@@ -338,6 +338,9 @@ const DEFAULT_ADMITTED_SOURCE_FAMILIES: &[&str] = &[
     "iroh_api_connections_active",
     "iroh_api_request_duration_seconds",
     "iroh_endpoint_bytes_total",
+    "iroh_endpoint_datagrams_total",
+    "iroh_endpoint_dns_lookups_total",
+    "iroh_endpoint_qad_bytes_total",
     "jsonrpc_api_request_duration_seconds",
     "jsonrpc_api_request_response_code_total",
     "ln_canceled_outgoing_contract_total",
@@ -534,6 +537,12 @@ fn shape(name: &str, method_ready: bool) -> Result<Shape, MetricsPolicyError> {
             "iroh_endpoint_bytes_total",
             &["endpoint", "path", "direction"],
         ),
+        (
+            "iroh_endpoint_datagrams_total",
+            &["endpoint", "path", "direction"],
+        ),
+        ("iroh_endpoint_qad_bytes_total", &["endpoint", "direction"]),
+        ("iroh_endpoint_dns_lookups_total", &["endpoint", "result"]),
     ];
     const HISTOGRAMS: &[(&str, &[&str])] = &[
         ("backup_write_size_bytes", &[]),
@@ -656,14 +665,24 @@ fn validate_labels(
             "timeframe" => matches!(value.as_str(), "1d" | "1w" | "1m" | "3m" | "all_time"),
             "direction" => matches!(value.as_str(), "incoming" | "outgoing"),
             "outcome" => matches!(value.as_str(), "claim" | "refund" | "cancel"),
-            "path" if shape.family == "iroh_endpoint_bytes_total" => {
+            "path"
+                if matches!(
+                    shape.family,
+                    "iroh_endpoint_bytes_total" | "iroh_endpoint_datagrams_total"
+                ) =>
+            {
                 matches!(value.as_str(), "relay" | "ipv4" | "ipv6")
             }
             "path" => matches!(
                 value.as_str(),
                 "own_signatures" | "peer_outcome_after_signing" | "peer_outcome_while_ordering"
             ),
-            "endpoint" => matches!(value.as_str(), "p2p" | "api" | "api_v0"),
+            // `client` and `client_v0` are the endpoints of an API client in
+            // the same process, such as one a guardian uses to reach a peer.
+            "endpoint" => matches!(
+                value.as_str(),
+                "p2p" | "api" | "api_v0" | "client" | "client_v0"
+            ),
             "module_id" => value == "65535",
             // Every module kind an MG forms a federation with. `meta` is the
             // bundled `fedimint-meta-server` module and `fedi-social` the
@@ -697,6 +716,10 @@ fn validate_labels(
             ),
             "method" => canonical_api_method(value),
             "name" => value == "server",
+            "result" if shape.family == "iroh_endpoint_dns_lookups_total" => matches!(
+                value.as_str(),
+                "ok" | "nxdomain" | "timeout" | "error" | "cancelled"
+            ),
             "result" => matches!(value.as_str(), "success" | "error"),
             "code" => matches!(
                 value.as_str(),

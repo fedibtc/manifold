@@ -9,8 +9,8 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`420bf77791f8cc3c1069742b41fe90a181af6787` (tag `v0.13.1-fedi3`). The machine-checked
-[`fedimint-metrics-v0.13.1-fedi3.tsv`](./fedimint-metrics-v0.13.1-fedi3.tsv)
+`d3d41a3716b558143a363a9c254f7b4349cd4507` (tag `v0.13.1-fedi5`). The machine-checked
+[`fedimint-metrics-v0.13.1-fedi5.tsv`](./fedimint-metrics-v0.13.1-fedi5.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or
 that source registration set drifts. Compared with fedi13, the fedi15 source
@@ -47,7 +47,20 @@ frames from a peer concurrently, behind a runtime kill switch; it registers no m
 0.13.1-fedi3 registers `iroh_endpoint_bytes_total`: the UDP payload bytes each guardian
 Iroh endpoint (`p2p`, `api`, `api_v0`) moved on its relay and on direct IPv4 and IPv6
 paths, read from Iroh's own endpoint counters, and makes client-only Iroh endpoints
-refuse incoming connections. The existing
+refuse incoming connections. 0.13.1-fedi4 makes guardian Iroh endpoints prefer the
+post-quantum hybrid key exchange; it registers no metrics. 0.13.1-fedi5 moves
+that collector into `fedimint-connectors`, adds the endpoints of an API client in the same process
+(`client`, `client_v0`), and registers `iroh_endpoint_datagrams_total` (UDP
+datagrams per endpoint, path and direction), `iroh_endpoint_qad_bytes_total`
+(the address discovery bytes with relays, a subset of the direct-path bytes)
+and `iroh_endpoint_dns_lookups_total` (the DNS lookups each endpoint asked
+for, by result; not wire queries). It also changes behaviour beyond
+telemetry: guardian P2P QUIC connections ask peers to acknowledge every 32nd
+packet or after at most 300 ms (which the QUIC stack caps at the larger of the
+round trip and 25 ms) instead of every other packet; walletv2 guardians scan the
+mempool only while clients ask for pending receives; and its iroh 1.4.1 runs a
+net report every 270-300 s instead of every 30 s, which Manifold's workspace
+`iroh-1` patch applies to every iroh 1.x endpoint it builds. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
@@ -63,7 +76,7 @@ register no Prometheus metric families of their own. "Including SPv2" and
 Cargo-selected `fedibtc/stability-pool` and `fedixyz/fedi` server sources, not
 that they can be omitted from future review.
 
-The bundled Fedimint release label is `0.13.1-fedi3`, while `fedimintd` emits its
+The bundled Fedimint release label is `0.13.1-fedi5`, while `fedimintd` emits its
 Cargo package version `0.13.1` in `app_start_ts{version=...}`. That
 reviewed baseline selects the current safe shapes; it is not a collector
 target-version requirement. The collector accepts bounded release metadata from
@@ -93,7 +106,9 @@ All names below receive the registry's `fm_` prefix.
 | peer transport | `peer_messages_dropped_total` | counter | `self_id`, `peer_id`, each an at-most-five-byte value parseable as `u16`; bounded producer-owned operational dimensions, not collector-verified config membership; `direction` is exactly `incoming` or `outgoing`. Messages dropped because the outgoing queue to the peer, or the incoming queue from it, was full; a count, not payload |
 | peer transport | `peer_send_duration_seconds` | histogram | `self_id`, `peer_id`, each an at-most-five-byte value parseable as `u16`; bounded producer-owned operational dimensions, not collector-verified config membership. Time one message to the peer took to send, buckets 1 ms to 60 s (the send timeout) |
 | peer transport | `peer_transport_bytes_total` | counter | `self_id`, `peer_id`, each an at-most-five-byte value parseable as `u16`; bounded producer-owned operational dimensions, not collector-verified config membership; `direction` is exactly `incoming` or `outgoing`. UDP bytes of the peer connection: a traffic volume between guardians that already know each other, not payload |
-| iroh endpoints | `iroh_endpoint_bytes_total` | counter | `endpoint` is exactly `p2p`, `api` or `api_v0`; `path` exactly `relay`, `ipv4` or `ipv6`; `direction` exactly `incoming` or `outgoing`. UDP payload bytes of each guardian Iroh endpoint, all connections together: a traffic volume, no peer, client or address |
+| iroh endpoints | `iroh_endpoint_bytes_total`, `iroh_endpoint_datagrams_total` | counter | `endpoint` is exactly `p2p`, `api`, `api_v0`, `client` or `client_v0`; `path` exactly `relay`, `ipv4` or `ipv6`; `direction` exactly `incoming` or `outgoing`. UDP payload bytes and datagrams of each Iroh endpoint role in the process, all connections together: a traffic volume, no peer, client or address |
+| iroh endpoints | `iroh_endpoint_qad_bytes_total` | counter | `endpoint` as above; `direction` exactly `incoming` or `outgoing`. UDP payload bytes of the endpoints' address discovery connections to relays: a traffic volume, no relay or address |
+| iroh endpoints | `iroh_endpoint_dns_lookups_total` | counter | `endpoint` as above; `result` exactly `ok`, `nxdomain`, `timeout`, `error` or `cancelled`. Counts of the DNS lookups the endpoints asked for: no host name, answer or resolver |
 | peer transport | `peer_transport_lost_packets_total`, `peer_transport_congestion_events_total` | counter | `self_id`, `peer_id`, each an at-most-five-byte value parseable as `u16`; bounded producer-owned operational dimensions, not collector-verified config membership. Transport health counts of the peer connection |
 | peer transport | `peer_transport_congestion_window_bytes`, `peer_transport_rtt_seconds` | gauge | `self_id`, `peer_id`, each an at-most-five-byte value parseable as `u16`; bounded producer-owned operational dimensions, not collector-verified config membership. Current congestion window and round-trip estimate of a connected peer; the series disappears on disconnect. RTT reflects network distance between guardians, which the guardians already observe |
 | APIs | `iroh_api_connections_active` | gauge | none |

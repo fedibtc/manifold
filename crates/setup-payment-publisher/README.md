@@ -68,13 +68,14 @@ To turn on the MG's mobile notifications (guardian link), set `"guardian_link": 
 file; set `false` to hide it again. If you omit the flag, each environment's
 default applies: on in development and staging, off in production.
 
-The bundled fedimintd's switches are optional and off when omitted
+The bundled fedimintd's switches are optional
 ([SPEC-setup-payment-federations](../../specs/SPEC-setup-payment-federations.md)):
 `"aleph_idle_round_delay_ms"` (1 to 900) slows idle consensus rounds,
-the kill switches `"iroh_legacy_timeouts": true` and
-`"walletv2_legacy_vote_delay": true` restore fedimint 0.12 behaviour, and
+`"iroh_legacy_timeouts"` keeps fedimint 0.12's iroh timeouts and is on when
+omitted from MG 0.1.23, so `false` restores 0.13's, the kill switch
+`"walletv2_legacy_vote_delay": true` restores fedimint 0.12 behaviour, and
 `"p2p_sequential_frame_reads": true` makes seats read one p2p message from a
-peer at a time again.
+peer at a time again. The last two are off when omitted.
 
 To stop MGs from starting new ecash payouts, set `"ecash_payouts_disabled": true`
 in the policy file; set `false` or omit the field to allow them again. A running
