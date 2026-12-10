@@ -605,10 +605,12 @@ impl Inner {
             }
         };
         let _ = self.relays.set(nostr.clone());
+        // Its own task: it parses every guardian's advertisement, so a fault
+        // there must not stop this MG's own publication and policy loops.
+        tokio::spawn(run_going_seat_price_reads(self.clone(), nostr.clone()));
         tokio::join!(
             run_advertisements(self.clone(), host, nostr.clone()),
             support::run_inbox(self.clone(), nostr.clone()),
-            run_going_seat_price_reads(self.clone(), nostr.clone()),
             run_setup_payment_refreshes(self, setup_payment_store, nostr),
         );
     }
