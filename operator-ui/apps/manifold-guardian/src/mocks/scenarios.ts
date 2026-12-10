@@ -109,6 +109,7 @@ const READY: MockState['seatReadiness'] = {
 
 const fees = (overrides: Partial<MockGuardianFees> = {}): MockGuardianFees => ({
   federation_id: FEDERATION_A,
+  federation_name: 'Riverside Savings Circle',
   remittance_account: '{"id":"acct1mockguardianfeeaccount"}',
   staged_msat: 0,
   locked_msat: 0,
@@ -442,6 +443,9 @@ const earningsWorld = (): MockState => ({
       },
       fees: fees({
         federation_id: FEDERATION_B,
+        // A federation whose metadata gives no name: its fee rows fall back to
+        // the federation id.
+        federation_name: null,
         staged_msat: 2_000_000,
         idle_msat: 500_000,
         collected_ecash_msat: 0,

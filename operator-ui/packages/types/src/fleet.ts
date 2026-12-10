@@ -556,6 +556,9 @@ export interface MarkSupportReadResponse {
 export interface GuardianFeesResponse {
   seat_id: SeatId;
   federation_id: FederationId;
+  // The name the federation's metadata gives itself. Null when it gives none,
+  // or when the metadata could not be read — `policy.policy_error` then says why.
+  federation_name: string | null;
   remittance_account: string;
   // What a collection would take now; the staged/locked/idle split is where it sits.
   collectable_msat: number;

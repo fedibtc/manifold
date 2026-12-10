@@ -27,10 +27,12 @@ const windowSum = (remittances: GuardianFeesResponse['remittances']): number =>
 const fees = (
   seat_id: string,
   remittances: GuardianFeesResponse['remittances'],
-  lifetimeRemittedMsat: number = windowSum(remittances)
+  lifetimeRemittedMsat: number = windowSum(remittances),
+  overrides: Partial<GuardianFeesResponse> = {}
 ): GuardianFeesResponse => ({
   seat_id,
   federation_id: 'fed1abc',
+  federation_name: null,
   remittance_account: '{}',
   lifetime_remitted_msat: lifetimeRemittedMsat,
   collectable_msat: 0,
@@ -46,13 +48,15 @@ const fees = (
     our_weight: 1,
     total_weight: 4
   },
-  remittances
+  remittances,
+  ...overrides
 });
 
 it('should report zero across the board with no seats and no fees', () => {
   expect(deriveEarnings({})).toEqual({
     totalMsat: 0,
     seatSalesMsat: 0,
+    guardianFeesNotPaidOutMsat: 0,
     guardianFeesMsat: 0,
     days: []
   });
@@ -219,5 +223,93 @@ it('should not count a seat from a guardian code as a sale', () => {
   });
 
   expect(model.seatSalesMsat).toBe(50_000_000);
-  expect(model.days.flatMap((day) => day.events.map((event) => event.detail))).toEqual(['sold']);
+  expect(model.days.flatMap((day) => day.events.map((event) => event.key))).toEqual([
+    'seat-sale:sold'
+  ]);
+});
+
+// Two seats in two federations. The old detail line was the seat id, so a test
+// keyed on seat ids could not tell a row's federation from its seat; here the
+// seat ids and federation ids differ, and each row must carry its own pair.
+it('should attribute each guardian fee to the federation of the seat it was paid to', () => {
+  const at = Math.floor(DAY_TWO / 1000);
+  const model = deriveEarnings({
+    guardianFees: [
+      fees('seat-a', [{ amount_msat: 6_000_000, txid: 'tx-a', remitted_at_unix: at }], 6_000_000, {
+        federation_id: 'fed-river',
+        federation_name: 'Riverside Savings Circle'
+      }),
+      fees(
+        'seat-b',
+        [{ amount_msat: 2_500_000, txid: 'tx-b', remitted_at_unix: at - 60 }],
+        2_500_000,
+        { federation_id: 'fed-hill', federation_name: null }
+      )
+    ]
+  });
+
+  expect(model.days[0].events).toEqual([
+    {
+      key: 'guardian-fee:tx-a',
+      kind: 'guardian-fee',
+      federationId: 'fed-river',
+      federationName: 'Riverside Savings Circle',
+      amountMsat: 6_000_000,
+      atMs: at * 1000
+    },
+    {
+      key: 'guardian-fee:tx-b',
+      kind: 'guardian-fee',
+      federationId: 'fed-hill',
+      federationName: null,
+      amountMsat: 2_500_000,
+      atMs: (at - 60) * 1000
+    }
+  ]);
+});
+
+// A new fee lands in the seat's fee pool, never in a payment federation, so a
+// figure read off the payment wallets stays put when one arrives. The amount
+// waiting to be paid out must count the pool and the collected ecash of every
+// seat — and nothing from the remittance window or the lifetime figure, which
+// include money already swept out.
+it('should count guardian fees not paid out from each seat pool and collected ecash', () => {
+  const model = deriveEarnings({
+    guardianFees: [
+      fees('seat-a', [{ amount_msat: 6_000_000, txid: 'tx-a' }], 41_500_000, {
+        collectable_msat: 16_000_000,
+        wallet: walletStatus(8_000_000)
+      }),
+      fees('seat-b', [], 2_500_000, { collectable_msat: 2_500_000, wallet: walletStatus(0) })
+    ]
+  });
+
+  expect(model.guardianFeesNotPaidOutMsat).toBe(26_500_000);
+});
+
+it('should move the not-paid-out figure when a fee arrives in the pool', () => {
+  const before = deriveEarnings({
+    guardianFees: [fees('seat-a', [], 0, { collectable_msat: 1_000_000 })]
+  });
+  const after = deriveEarnings({
+    guardianFees: [
+      fees('seat-a', [{ amount_msat: 4_000_000, txid: 'tx-new' }], 4_000_000, {
+        collectable_msat: 5_000_000
+      })
+    ]
+  });
+
+  expect(before.guardianFeesNotPaidOutMsat).toBe(1_000_000);
+  expect(after.guardianFeesNotPaidOutMsat).toBe(5_000_000);
+});
+
+it('should leave guardian fees not paid out unknown when a seat wallet is unreadable', () => {
+  const model = deriveEarnings({
+    guardianFees: [
+      fees('seat-a', [], 0, { collectable_msat: 1_000_000 }),
+      fees('seat-b', [], 0, { collectable_msat: 2_000_000, wallet: walletStatus(null) })
+    ]
+  });
+
+  expect(model.guardianFeesNotPaidOutMsat).toBeNull();
 });

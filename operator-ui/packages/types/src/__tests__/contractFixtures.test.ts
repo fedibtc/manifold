@@ -782,6 +782,7 @@ const mgMarkSupportReadMirror = { unread: 0 } satisfies MarkSupportReadResponse;
 const mgGuardianFeesMirror = {
   seat_id: SEAT_ID,
   federation_id: '2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a',
+  federation_name: 'Riverside Savings Circle',
   remittance_account: REMITTANCE_ACCOUNT,
   collectable_msat: 2_250_000,
   staged_msat: 1_500_000,
@@ -831,6 +832,7 @@ const mgGuardianFeesMirror = {
 
 const mgGuardianFeesPolicyErrorMirror = {
   ...mgGuardianFeesMirror,
+  federation_name: null,
   policy: { policy_error: 'malformed live guardian-fee metadata' }
 } satisfies GuardianFeesResponse;
 

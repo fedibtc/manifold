@@ -1,6 +1,6 @@
 import type { GuardianFeesResponse } from '@operator-ui/types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, vi } from 'vitest';
 import { walletStatus } from '@/mocks/wallet-status';
@@ -24,6 +24,7 @@ const guardianFeesResponse = (
 ): GuardianFeesResponse => ({
   seat_id: 'seat1',
   federation_id: 'fed1',
+  federation_name: null,
   remittance_account: '{}',
   collectable_msat: 0,
   staged_msat: 0,
@@ -400,7 +401,7 @@ it('should show an em dash, not zero, when every fee lookup failed', async () =>
 
 it('should show an em dash, not a partial sum, when one federation balance is unreadable', async () => {
   // The daemon reports unreadable available ecash as null in the wallet projection.
-  // Adding that in as a zero would state a fleet balance under "Held in federations" that the
+  // Adding that in as a zero would state a seat-sale balance under "Not paid out yet" that the
   // fleet cannot vouch for — and the Wallet screen would show a different figure
   // for the same wallets.
   vi.spyOn(adminCallModule, 'adminCall').mockImplementation((request) => {
@@ -501,6 +502,39 @@ it('should read the all-time tile from the lifetime figure, not the remittance w
   // The window's own sum, 16,000,000 msat, still shows on the timeline as recent
   // activity — but the total it used to produce appears nowhere.
   expect(screen.queryByText('66,000 sats')).not.toBeInTheDocument();
+});
+
+// The fault behind the old "Held in federations" tile: it read only the payment
+// wallets, where seat sales land. A guardian fee lands in the seat's fee pool,
+// so the one figure stayed at 12 sats however many fees arrived. The fees not
+// paid out yet — pool plus collected ecash — get their own row, and neither the
+// lifetime figure (which counts swept fees) nor the seat-sale balance stands in
+// for it.
+it('should show guardian fees not paid out beside an unchanged seat-sale balance', async () => {
+  mockAdminCallWithFees(() =>
+    Promise.resolve(
+      guardianFeesResponse({
+        collectable_msat: 3_000_000,
+        wallet: walletStatus(1_000_000),
+        lifetime_remitted_msat: 9_000_000
+      })
+    )
+  );
+  renderPage();
+
+  const guardianFees = (
+    await screen.findByText("Fees from federation members, held in each seat's fee account.")
+  ).parentElement?.parentElement as HTMLElement;
+  await waitFor(() => within(guardianFees).getByText('4,000 sats'));
+
+  const seatSales = screen.getByText('Buyer payments, held in your payment federations.')
+    .parentElement?.parentElement as HTMLElement;
+  within(seatSales).getByText('12 sats');
+  screen.getByText('9,000 sats');
+  expect(screen.getByRole('link', { name: 'Withdraw guardian fees' })).toHaveAttribute(
+    'href',
+    '/payouts'
+  );
 });
 
 it('should render the signed-off earnings presentation unchanged once populated', async () => {

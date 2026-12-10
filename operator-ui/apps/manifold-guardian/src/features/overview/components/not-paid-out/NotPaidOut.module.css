@@ -1,0 +1,27 @@
+.root {
+  @apply uActionRowList;
+}
+
+.row {
+  @apply uActionRow;
+}
+
+.text {
+  @apply uStack1;
+}
+
+.name {
+  @apply uActionRowName;
+}
+
+.detail {
+  @apply uCaption;
+}
+
+.value {
+  @apply uActionRowValue;
+}
+
+.link {
+  @apply uAlertRowAction;
+}

@@ -53,9 +53,9 @@ export const GuardianCodeList = ({ grants, onShow, onRevoke }: GuardianCodeListP
                 Show code
               </Button>
 
-              <Button variant="secondary" size="small" onClick={() => onRevoke(grant)}>
+              <button type="button" className={styles.revoke} onClick={() => onRevoke(grant)}>
                 Revoke
-              </Button>
+              </button>
             </span>
           );
         }

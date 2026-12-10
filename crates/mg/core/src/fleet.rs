@@ -33,8 +33,8 @@ use fedi_decentralized_service_manifold_guardian::{
 use tokio::sync::{Notify, Semaphore};
 
 use crate::guardian_fee::{
-    AccountId, Collected, FederationFeeStatus, FeePolicy, GuardianFeeAccountKey, GuardianFeeVault,
-    Remittance,
+    AccountId, Collected, FederationFeeStatus, FeePolicy, GuardianFeeAccountKey, GuardianFeeMeta,
+    GuardianFeeVault, Remittance,
 };
 use crate::wallet::EcashPayoutWorker;
 use crate::wallet::{ClaimOutcome, EcashClaimWorker, EcashWallet, Msats, VerifiedLockedPayment};
@@ -1670,10 +1670,17 @@ impl Fleet {
     /// What this seat's federation metadata currently says about guardian
     /// fees, and whether this MG is still a named recipient.
     pub async fn guardian_fee_policy(&self, seat_id: &SeatId) -> anyhow::Result<FeePolicy> {
+        self.guardian_fee_meta(seat_id).await?.policy
+    }
+
+    /// The federation's name beside its guardian-fee policy, from one read of
+    /// its metadata. The read itself failing is the outer error; a policy
+    /// that does not parse leaves the name readable.
+    pub async fn guardian_fee_meta(&self, seat_id: &SeatId) -> anyhow::Result<GuardianFeeMeta> {
         let seat = self
             .seat_by_id(seat_id)
             .ok_or_else(|| anyhow!("unknown seat"))?;
-        seat.guardian_fee_policy(
+        seat.guardian_fee_meta(
             self.guardian_fee_account_id(seat_id),
             self.config.guardian_verification_fee_account.clone(),
         )

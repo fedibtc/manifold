@@ -10,15 +10,16 @@ const bucket: EarningsDayModel = {
     {
       key: 'seat-sale:seat-01',
       kind: 'seat-sale',
+      seatId: 'seat-01',
       amountMsat: 50_000_000,
-      detail: 'seat-01',
       atMs: 1_753_000_000_000
     },
     {
       key: 'guardian-fee:tx1',
       kind: 'guardian-fee',
+      federationId: 'fed-01',
+      federationName: 'Riverside Savings Circle',
       amountMsat: 4_000_000,
-      detail: 'seat-01',
       atMs: 1_753_000_000_000
     }
   ]

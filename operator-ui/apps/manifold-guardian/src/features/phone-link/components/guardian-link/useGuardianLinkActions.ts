@@ -23,11 +23,17 @@ export const useGuardianLinkActions = (linkedAt: number | undefined, terminal: b
     revoke.reset();
     test.reset();
   };
+  // The page starts an offer from an effect that depends on handleCreate, so it
+  // must keep its identity across renders. The mutation results are new objects
+  // each render; their mutate and reset functions are stable.
+  const { mutate: createOffer } = create;
+  const { reset: resetRevoke } = revoke;
+  const { reset: resetTest } = test;
   const handleCreate = useCallback(() => {
-    revoke.reset();
-    test.reset();
-    create.mutate();
-  }, [create.mutate, revoke.reset, test.reset]);
+    resetRevoke();
+    resetTest();
+    createOffer();
+  }, [createOffer, resetRevoke, resetTest]);
   const handleRevoke = () => {
     // Revocation closes the offer AND forgets the phone, even while relinking.
     resetResults();
