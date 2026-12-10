@@ -632,10 +632,21 @@ pub(super) fn mg_ad_reporting(
     version: &str,
     api: AdvertisedApi,
 ) -> nostr_sdk::Event {
+    mg_ad_claiming(index, price_msats, version, api, &discovery::issuer_keys(0))
+}
+
+/// An advertisement whose badge claims `issuer`.
+pub(super) fn mg_ad_claiming(
+    index: usize,
+    price_msats: u64,
+    version: &str,
+    api: AdvertisedApi,
+    issuer: &Keys,
+) -> nostr_sdk::Event {
     let mg = mg_keys(index);
     let payload = selection::issuer_payload_for_version_and_service_key_at(
         &mg,
-        &discovery::issuer_keys(0),
+        issuer,
         price_msats,
         version,
         manager_key(index).x_only_public_key().0,
@@ -857,6 +868,68 @@ async fn a_guardian_holder_cannot_receive_a_guardian_through_another_mg() {
         .await
         .unwrap();
     assert_eq!(preview.seat().candidate().mg_id(), test_mg_id(other));
+}
+
+/// Every current seat counts toward its issuer's cap, read from the seat's
+/// own advertisement: the MG that would give an issuer a third of seven
+/// seats is passed over while another issuer's MG fits.
+#[tokio::test]
+async fn the_preview_counts_current_seats_toward_the_issuer_cap() {
+    let (same, other) = (19, 20);
+    let (_database, _payments, _payment_state, _mg_state, client) = formed_paid_client().await;
+    let crowded = discovery::issuer_keys(0);
+    let candidates = [
+        mg_ad_claiming(
+            same,
+            PAYMENT_AMOUNT_MSATS,
+            FEDIMINTD_VERSION_0_1,
+            AdvertisedApi::V2(Some(GUARDIAN_TRANSFER_V2_API_VERSION)),
+            &crowded,
+        ),
+        mg_ad_claiming(
+            other,
+            PAYMENT_AMOUNT_MSATS,
+            FEDIMINTD_VERSION_0_1,
+            AdvertisedApi::V2(Some(GUARDIAN_TRANSFER_V2_API_VERSION)),
+            &discovery::issuer_keys(1),
+        ),
+    ];
+    let preview = async |current_seats: &[usize]| {
+        let mut events = candidates.to_vec();
+        events.extend(
+            current_seats
+                .iter()
+                .map(|&index| mg_ad(index, PAYMENT_AMOUNT_MSATS, FEDIMINTD_VERSION_0_1)),
+        );
+        *client
+            .inner
+            .ports
+            .registry
+            .advertisements
+            .lock()
+            .expect("test lock") = events;
+        client
+            .preview_transfer_destination_with_verifier(
+                crate::MgDiscoveryOptions::default(),
+                &HolderVerifier(BTreeMap::new()),
+            )
+            .await
+            .unwrap()
+            .seat()
+            .candidate()
+            .mg_id()
+    };
+
+    // Two current seats advertise under the crowded issuer.
+    for _ in 0..24 {
+        assert_eq!(preview(&[0, 1]).await, test_mg_id(other));
+    }
+    // With none advertising, the draw reaches both.
+    let mut drawn = BTreeSet::new();
+    for _ in 0..24 {
+        drawn.insert(preview(&[]).await);
+    }
+    assert!(drawn.contains(&test_mg_id(same)));
 }
 
 /// A destination that cannot take part in a transfer costs its seat in the

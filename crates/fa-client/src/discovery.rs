@@ -7,8 +7,8 @@
 //! advertised iroh endpoint and self-attested commitment-signing service
 //! pubkey. Relay-backed PeerBadge verification deliberately does not run
 //! here: it is the most expensive admission stage, so it runs lazily, in
-//! selection order, inside `selection` — only candidates the ranked
-//! round-robin walk actually reaches cost verifier round trips. A candidate
+//! selection order, inside `selection` — only candidates the selection
+//! walk actually draws cost verifier round trips. A candidate
 //! returned by discovery therefore carries *claims*, not trust conclusions;
 //! the sealed [`crate::VerifiedCandidate`] type only exists on the far side
 //! of the selection walk. Discovery performs no durable writes, takes no
@@ -187,10 +187,10 @@ pub struct EligibleMgCandidate {
     /// Issuer identity claimed by the first embedded envelope's credential.
     ///
     /// Untrusted publisher-controlled content, read locally without verifier
-    /// round trips. Selection uses it only to bucket candidates; the
+    /// round trips. Selection uses it only for the per-issuer seat cap; the
     /// selection walk then requires the verified badge issuer to equal this
     /// claim, so a false claim costs the candidate its seat rather than
-    /// misplacing a verified one.
+    /// counting a verified one against the wrong issuer.
     pub(crate) claimed_issuer: PublicKey,
 
     /// Embedded envelopes, verified lazily during the selection walk.
@@ -324,8 +324,8 @@ pub enum AdvertisementRejection {
     /// A verified badge authorizes a subject other than the event author.
     SubjectMismatch,
 
-    /// A verified badge names an issuer other than the advertisement's
-    /// claimed bucketing issuer.
+    /// A verified badge names an issuer other than the issuer the
+    /// advertisement claims, which the selection walk's issuer cap counts.
     ClaimedIssuerMismatch,
 
     /// This verified MG author advertises a commitment-signing service key
@@ -747,7 +747,7 @@ fn admit_eligible_advertisement(
     let (offer, advertised_price_msats, locator, fedimintd_dkg_version) =
         admit_eligible_payload(requirements, offer, now, deadline)?;
     // An advertisement with no envelope can never verify during selection,
-    // and the claimed issuer used for bucketing comes from the first
+    // and the claimed issuer the selection cap counts comes from the first
     // envelope, so the empty case is rejected here where it is free.
     let claimed_issuer = offer
         .holder_authorizations

@@ -1,9 +1,9 @@
-//! Ranked MG seat selection with lazy PeerBadge verification.
+//! Randomized MG seat selection with lazy PeerBadge verification.
 //!
 //! Selection reduces discovery's statically admitted candidate pool to a
-//! verified seat set for one formation intent: bucket the pool by claimed
-//! issuance key (the region proxy), rank each bucket by advertised setup
-//! fee, then fill seats round-robin across buckets.
+//! verified seat set for one formation intent: it draws candidates at random
+//! among those that keep the set within a price budget and a per-issuer seat
+//! cap, so federations formed close together get different guardians.
 //! The expensive relay-backed PeerBadge verification runs *inside* this
 //! walk, in selection order, so only candidates the walk actually reaches
 //! cost verifier round trips; a candidate whose badge fails to verify, to
@@ -15,12 +15,10 @@
 //! non-duplicate candidate is additionally probed for live availability —
 //! the same four-check predicate quoting applies — so a stale advertisement
 //! costs its author the seat here instead of invalidating the sealed
-//! approval at quote time. The heuristic and its rationale are recorded in
-//! `specs/ARCH-fa-client-discovery-selection.md`
-//! (resurrecting PR #72); the admission order it extends is
+//! approval at quote time. The rules and their rationale are recorded in
 //! `specs/ARCH-fa-client-discovery-selection.md`.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use fedi_decentralized_domain::{HolderAuthorizationEnvelope, TrustScoreBadgeV1};
@@ -38,6 +36,9 @@ use fedi_decentralized_service_manifold_guardian::{
 use fedimint_core::runtime::{Instant, sleep_until};
 use futures::future::{Either, select};
 use nostr_sdk::PublicKey;
+use rand::rngs::StdRng;
+use rand::seq::SliceRandom as _;
+use rand::{Rng, SeedableRng as _};
 
 use crate::discovery::{
     AdvertisementRejection, EligibleMgCandidate, MG_ADVERTISEMENT_MAX_HOLDER_AUTHORIZATIONS,
@@ -61,8 +62,8 @@ pub const MG_SELECTION_PREVIEW_VALIDITY: Duration = Duration::from_secs(5 * 60);
 /// Per-candidate budget for one live availability probe inside the walk.
 ///
 /// Bounded separately from the walk's absolute deadline so a single
-/// unresponsive MG degrades to a typed per-candidate rejection and its
-/// bucket continues, instead of silently consuming the remaining preview
+/// unresponsive MG degrades to a typed per-candidate rejection and the
+/// walk continues, instead of silently consuming the remaining preview
 /// budget and failing the whole preview.
 pub const MG_SELECTION_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -427,7 +428,7 @@ pub struct MgSelectionPreview {
     /// Immutable trust configuration used to verify every selected seat.
     verifier_provenance: PeerBadgeVerifierProvenance,
 
-    /// Verified seats in selection (round-robin) order; exactly the
+    /// Verified seats in the order the walk drew them; exactly the
     /// requested federation size.
     seats: Vec<SelectedMgSeat>,
 
@@ -882,7 +883,7 @@ where
     ///
     /// This is a read-only query: it writes no durable state, takes no
     /// driver lease, reserves no seat, and publishes no status. It runs the
-    /// bounded enumeration, static admission, and the ranked round-robin
+    /// bounded enumeration, static admission, and the randomized
     /// selection walk with lazy badge verification, and returns the selected
     /// seats, the aggregate advertised estimate, and an honest
     /// seen/eligible/selected rejection summary. The result is
@@ -934,6 +935,7 @@ where
             deadline,
             now,
             || fedimint_core::time::duration_since_epoch().as_secs(),
+            &mut StdRng::from_entropy(),
         )
         .await
     }
@@ -975,6 +977,7 @@ where
             deadline,
             now,
             || fedimint_core::time::duration_since_epoch().as_secs(),
+            &mut StdRng::from_entropy(),
         )
         .await
     }
@@ -994,6 +997,7 @@ pub(crate) async fn preview_mg_selection_until(
     deadline: Instant,
     now: u64,
     completed_at: impl FnOnce() -> u64,
+    rng: &mut impl Rng,
 ) -> FaResult<MgSelectionPreview> {
     if !(Instant::now() < deadline) {
         return Err(FaError::SelectionPreviewTimeout);
@@ -1008,6 +1012,7 @@ pub(crate) async fn preview_mg_selection_until(
         deadline,
         now,
         completed_at,
+        rng,
     );
     futures::pin_mut!(deadline_timer, preview);
     match select(deadline_timer, preview).await {
@@ -1033,6 +1038,7 @@ pub(crate) fn preview_result_before_deadline(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn preview_mg_selection_with(
     registry: &impl FaNostrClient,
     verifier: &impl SelectionBadgeVerifier,
@@ -1042,6 +1048,7 @@ pub(crate) async fn preview_mg_selection_with(
     deadline: Instant,
     now: u64,
     completed_at: impl FnOnce() -> u64,
+    rng: &mut impl Rng,
 ) -> FaResult<MgSelectionPreview> {
     let requirements = MgCandidateRequirements {
         federation_size: request.federation_size,
@@ -1071,8 +1078,10 @@ pub(crate) async fn preview_mg_selection_with(
             request.federation_size,
             BTreeMap::new(),
             BTreeSet::new(),
+            BTreeMap::new(),
             deadline,
             &mut cohort_rejected,
+            rng,
         )
         .await;
         largest_partial = largest_partial.max(seats.len());
@@ -1137,6 +1146,7 @@ pub(crate) async fn preview_mg_replacements_with(
     deadline: Instant,
     now: u64,
     completed_at: impl FnOnce() -> u64,
+    rng: &mut impl Rng,
 ) -> FaResult<MgReplacementPreview> {
     let discovery_requirements = MgCandidateRequirements {
         federation_size: request.federation_size,
@@ -1144,6 +1154,8 @@ pub(crate) async fn preview_mg_replacements_with(
     };
     let mut discovery =
         discover_mg_candidates_with(registry, &discovery_requirements, deadline, now).await?;
+    let retained_issuer_seats =
+        retained_issuer_seats(&discovery.candidates, &retained_service_pubkeys);
     discovery
         .candidates
         .retain(|candidate| !excluded.contains(&candidate.mg_id));
@@ -1160,8 +1172,10 @@ pub(crate) async fn preview_mg_replacements_with(
         FederationSize(requested),
         retained_service_pubkeys,
         retained_holders,
+        retained_issuer_seats,
         deadline,
         &mut discovery.rejected,
+        rng,
     )
     .await;
     if seats.len() != usize::from(requested) {
@@ -1304,6 +1318,7 @@ pub(crate) async fn preview_transfer_destination_with(
     deadline: Instant,
     now: u64,
     completed_at: impl FnOnce() -> u64,
+    rng: &mut impl Rng,
 ) -> FaResult<TransferDestinationPreview> {
     // Only MGs on the federation's DKG line can host one of its guardians.
     let discovery_requirements = MgCandidateRequirements {
@@ -1317,6 +1332,10 @@ pub(crate) async fn preview_transfer_destination_with(
         dkg_line(&fedimintd_dkg_version)?,
         PlanPreference::default(),
     )?;
+    // The guardian that moves is not chosen yet, so every current seat
+    // counts toward its issuer's cap.
+    let retained_issuer_seats =
+        retained_issuer_seats(&discovery.candidates, &retained_service_pubkeys);
     discovery.candidates.retain(|candidate| {
         !excluded.contains(&candidate.mg_id)
             && candidate.fedimintd_dkg_version == fedimintd_dkg_version
@@ -1351,8 +1370,10 @@ pub(crate) async fn preview_transfer_destination_with(
         FederationSize(1),
         retained_service_pubkeys,
         retained_holders,
+        retained_issuer_seats,
         deadline,
         &mut discovery.rejected,
+        rng,
     )
     .await
     .pop()
@@ -1376,26 +1397,233 @@ pub(crate) async fn preview_transfer_destination_with(
     })
 }
 
-/// Fill seats round-robin across claimed-issuer buckets, verifying lazily.
+/// Most seats one claimed issuer may hold in a federation of
+/// `federation_size` before selection has to loosen the cap: the number of
+/// faulty guardians the federation tolerates, `(n - 1) / 3`, and at least one.
+fn issuer_seat_cap(federation_size: FederationSize) -> usize {
+    (usize::from(federation_size.0).saturating_sub(1) / 3).max(1)
+}
+
+/// Seats each claimed issuer holds among the `retained` MGs of a federation.
 ///
-/// Buckets iterate in issuer-key order; within a bucket candidates rank by
-/// advertised price (cheapest first), then available slots (least-used
-/// first), then MG id. A bucket keeps its turn until it seats one
-/// verified candidate or runs out, so one unverifiable candidate cannot
-/// hand its bucket's diversity slot to another region. After badge
-/// verification and the duplicate-service-key check, a reached candidate is
-/// probed for live availability; a candidate whose probe fails or whose
-/// live response cannot serve the request is dropped with a typed rejection
-/// and its bucket continues, so a stale advertisement costs its author the
-/// seat instead of poisoning the sealed approval. The walk stops when
-/// the requested seat count is verified-filled, the pool is exhausted, or
-/// the deadline expires; the caller turns a shortfall into the typed
-/// partial-failure error. `selected_service_pubkeys` contains signing
-/// authorities already occupied by retained seats during replacement; initial
-/// selection supplies an empty map. `seats_to_fill` is the number of seats
-/// to fill, which during replacement is smaller than the request's
-/// federation size.
-/// `selected_holders` likewise reserves every known retained badge holder.
+/// The database stores no issuer, so each retained MG's issuer is the one
+/// its own advertisement claims in this discovery run. A retained MG without
+/// a current eligible advertisement counts toward no issuer.
+fn retained_issuer_seats(
+    candidates: &[EligibleMgCandidate],
+    retained_service_pubkeys: &BTreeMap<secp256k1::XOnlyPublicKey, PublicKey>,
+) -> BTreeMap<PublicKey, usize> {
+    let retained = retained_service_pubkeys.values().collect::<BTreeSet<_>>();
+    let mut issuer_seats = BTreeMap::new();
+    for candidate in candidates {
+        if retained.contains(&candidate.mg_id) {
+            *issuer_seats.entry(candidate.claimed_issuer).or_insert(0) += 1;
+        }
+    }
+    issuer_seats
+}
+
+/// Price budget and issuer cap of one randomized selection walk.
+///
+/// The walk fills `seats_to_fill` seats. Before each draw, [`Self::fitting`]
+/// names the pool candidates that can still complete a seat set within the
+/// budget and the cap; the walk draws one of them uniformly at random.
+#[derive(Debug)]
+pub(crate) struct SeatDraw {
+    seats_to_fill: usize,
+    /// Most the walk's seats may cost together, in millisatoshis: 1.5 times
+    /// the cheapest `seats_to_fill` candidates not yet rejected. Rejections
+    /// only remove candidates, so the budget only rises.
+    budget_msats: u128,
+    /// Most seats one claimed issuer may hold, retained seats included. It
+    /// rises by one whenever no candidate fits the budget under it.
+    issuer_cap: usize,
+    /// Seats each claimed issuer holds: retained seats and seats this walk
+    /// filled.
+    issuer_seats: BTreeMap<PublicKey, usize>,
+    /// Advertised prices of the seats this walk filled.
+    seated_msats: Vec<u64>,
+}
+
+impl SeatDraw {
+    pub(crate) fn new(
+        seats_to_fill: usize,
+        federation_size: FederationSize,
+        retained_issuer_seats: BTreeMap<PublicKey, usize>,
+    ) -> Self {
+        Self {
+            seats_to_fill,
+            budget_msats: 0,
+            issuer_cap: issuer_seat_cap(federation_size),
+            issuer_seats: retained_issuer_seats,
+            seated_msats: Vec::new(),
+        }
+    }
+
+    /// Current budget for the seats this walk fills, in millisatoshis.
+    #[cfg(test)]
+    pub(crate) fn budget_msats(&self) -> u128 {
+        self.budget_msats
+    }
+
+    /// Current per-issuer seat cap.
+    #[cfg(test)]
+    pub(crate) fn issuer_cap(&self) -> usize {
+        self.issuer_cap
+    }
+
+    /// Record a seat filled from a candidate with this price and issuer.
+    pub(crate) fn seat(&mut self, price_msats: u64, issuer: PublicKey) {
+        self.seated_msats.push(price_msats);
+        *self.issuer_seats.entry(issuer).or_insert(0) += 1;
+    }
+
+    /// Indices of the `pool` candidates, given as advertised price and
+    /// claimed issuer, that the walk may draw next.
+    ///
+    /// A candidate fits when it is under the issuer cap and the seats filled
+    /// so far, the candidate, and the cheapest completion of the remaining
+    /// seats from the rest of the pool under the cap cost at most the
+    /// budget. First the budget is raised to 1.5 times the cheapest set from
+    /// the filled seats and the pool, and to the filled seats plus their
+    /// cheapest completion if that is higher, so some candidate always fits
+    /// without the cap. Then the cap is raised one at a time until some
+    /// candidate fits. When the pool is smaller than the seats left to fill
+    /// the walk cannot complete, and every candidate fits, so the walk still
+    /// examines the whole pool and reports how many seats verified.
+    pub(crate) fn fitting(&mut self, pool: &[(u64, PublicKey)]) -> Vec<usize> {
+        let remaining = self.seats_to_fill - self.seated_msats.len();
+        if pool.len() < remaining {
+            return (0..pool.len()).collect();
+        }
+        let seated_msats = self
+            .seated_msats
+            .iter()
+            .map(|&price| u128::from(price))
+            .sum::<u128>();
+        let mut prices = self
+            .seated_msats
+            .iter()
+            .chain(pool.iter().map(|(price, _)| price))
+            .map(|&price| u128::from(price))
+            .collect::<Vec<_>>();
+        prices.sort_unstable();
+        let cheapest_set = prices[..self.seats_to_fill].iter().sum::<u128>();
+        let mut pool_prices = pool
+            .iter()
+            .map(|&(price, _)| u128::from(price))
+            .collect::<Vec<_>>();
+        pool_prices.sort_unstable();
+        let cheapest_completion = seated_msats + pool_prices[..remaining].iter().sum::<u128>();
+        self.budget_msats = self
+            .budget_msats
+            .max(cheapest_set * 3 / 2)
+            .max(cheapest_completion);
+
+        // At this cap every issuer has room for all remaining seats, so the
+        // cheapest completion the budget covers fits.
+        let uncapped = self.issuer_seats.values().copied().max().unwrap_or(0) + remaining;
+        for cap in self.issuer_cap..=uncapped.max(self.issuer_cap) {
+            let fitting = self.fitting_under_cap(pool, cap, seated_msats, remaining);
+            if !fitting.is_empty() {
+                self.issuer_cap = cap;
+                return fitting;
+            }
+        }
+        Vec::new()
+    }
+
+    /// Candidates that fit the current budget under `cap`.
+    ///
+    /// The cheapest completion under a per-issuer cap is the cheapest
+    /// `remaining - 1` candidates of the union of each issuer's cheapest
+    /// candidates up to its free seats (a partition matroid, so this is
+    /// exact). Taking candidate `x` uses one of its issuer's free seats: the
+    /// union loses `x` when `x` is among those cheapest, and otherwise the
+    /// issuer's last one.
+    fn fitting_under_cap(
+        &self,
+        pool: &[(u64, PublicKey)],
+        cap: usize,
+        seated_msats: u128,
+        remaining: usize,
+    ) -> Vec<usize> {
+        let free = |issuer: &PublicKey| {
+            cap.saturating_sub(self.issuer_seats.get(issuer).copied().unwrap_or(0))
+        };
+        let mut by_issuer = BTreeMap::<PublicKey, Vec<usize>>::new();
+        for (index, (_, issuer)) in pool.iter().enumerate() {
+            by_issuer.entry(*issuer).or_default().push(index);
+        }
+        let mut union = Vec::new();
+        for (issuer, members) in &mut by_issuer {
+            members.sort_by_key(|&index| pool[index].0);
+            union.extend(members.iter().take(free(issuer)).copied());
+        }
+        union.sort_by_key(|&index| pool[index].0);
+        let mut union_position = vec![None; pool.len()];
+        for (position, &index) in union.iter().enumerate() {
+            union_position[index] = Some(position);
+        }
+        let mut union_prefix_msats = Vec::with_capacity(union.len() + 1);
+        union_prefix_msats.push(0u128);
+        for &index in &union {
+            let last = *union_prefix_msats.last().expect("starts with zero");
+            union_prefix_msats.push(last + u128::from(pool[index].0));
+        }
+
+        let completion = remaining - 1;
+        if union.len() < remaining {
+            return Vec::new();
+        }
+        let mut fitting = Vec::new();
+        for (index, (price, issuer)) in pool.iter().enumerate() {
+            let free = free(issuer);
+            if free == 0 {
+                continue;
+            }
+            let removed = if union_position[index].is_some() {
+                index
+            } else {
+                by_issuer[issuer][free - 1]
+            };
+            let removed_position =
+                union_position[removed].expect("the removed one is in the union");
+            let completion_msats = if removed_position < completion {
+                union_prefix_msats[completion + 1] - u128::from(pool[removed].0)
+            } else {
+                union_prefix_msats[completion]
+            };
+            if seated_msats + u128::from(*price) + completion_msats <= self.budget_msats {
+                fitting.push(index);
+            }
+        }
+        fitting
+    }
+}
+
+/// Fill seats with candidates drawn at random within a price budget and a
+/// per-issuer cap, verifying lazily.
+///
+/// [`SeatDraw`] holds the rules: the budget is 1.5 times the cheapest set
+/// from the candidates not yet rejected, and a claimed issuer may hold at
+/// most `max(1, (n - 1) / 3)` seats of the federation of `n` the request
+/// names, `retained_issuer_seats` included, unless no set fits the budget
+/// under that cap. Each drawn candidate leaves the pool and runs the checks
+/// in order: badge verification bound to the advertisement author and to
+/// its claimed issuer, the duplicate service key, the duplicate badge
+/// holder, then the live availability probe. A candidate failing any of
+/// them is dropped with a typed rejection and the walk draws again, so a
+/// stale advertisement costs its author the seat instead of poisoning the
+/// sealed approval. The walk stops when the requested seat count is
+/// verified-filled, the pool is exhausted, or the deadline expires; the
+/// caller turns a shortfall into the typed partial-failure error.
+/// `seats_to_fill` is the number of seats to fill, which during replacement
+/// and transfer is smaller than the request's federation size.
+/// `selected_service_pubkeys` and `selected_holders` hold the service keys
+/// and badge holders of retained seats, which initial selection leaves
+/// empty.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn select_mg_seats(
     verifier: &impl SelectionBadgeVerifier,
     prober: &impl SelectionAvailabilityProber,
@@ -1405,118 +1633,90 @@ pub(crate) async fn select_mg_seats(
     seats_to_fill: FederationSize,
     mut selected_service_pubkeys: BTreeMap<secp256k1::XOnlyPublicKey, PublicKey>,
     mut selected_holders: BTreeSet<PublicKey>,
+    retained_issuer_seats: BTreeMap<PublicKey, usize>,
     deadline: Instant,
     rejected: &mut Vec<RejectedAdvertisement>,
+    rng: &mut impl Rng,
 ) -> Vec<SelectedMgSeat> {
-    let mut buckets: BTreeMap<PublicKey, Vec<EligibleMgCandidate>> = BTreeMap::new();
-    for candidate in candidates {
-        buckets
-            .entry(candidate.claimed_issuer)
-            .or_default()
-            .push(candidate);
-    }
-    let mut queues = buckets
-        .into_values()
-        .map(|mut bucket| {
-            bucket.sort_by(|first, second| {
-                first
-                    .advertised_price_msats
-                    .cmp(&second.advertised_price_msats)
-            });
-            VecDeque::from(bucket)
-        })
-        .collect::<Vec<_>>();
-
     let needed = usize::from(seats_to_fill.0);
+    let mut draw = SeatDraw::new(needed, request.federation_size, retained_issuer_seats);
+    let mut pool = candidates;
     let mut seats = Vec::new();
-    'walk: while seats.len() < needed && queues.iter().any(|queue| !queue.is_empty()) {
-        for queue in &mut queues {
-            while let Some(candidate) = queue.pop_front() {
-                match verify_bound_badge(verifier, &candidate, deadline).await {
-                    Ok(badge) => {
-                        if let Some(selected_mg) = selected_service_pubkeys
-                            .get(&candidate.locator.service_pubkey)
-                            .copied()
-                        {
-                            rejected.push(RejectedAdvertisement {
-                                author: candidate.mg_id,
-                                reason: AdvertisementRejection::DuplicateServicePubkey {
-                                    selected_mg,
-                                },
-                            });
-                            // The duplicate was reached and verified, but it
-                            // does not fill this bucket's turn. Keep walking
-                            // the same bucket so another region does not gain
-                            // a diversity slot from the collision.
-                            continue;
-                        }
-                        if selected_holders.contains(&badge.holder) {
-                            rejected.push(RejectedAdvertisement {
-                                author: candidate.mg_id,
-                                reason: AdvertisementRejection::DuplicateBadgeHolder,
-                            });
-                            continue;
-                        }
-                        // Probe after the duplicate check so a candidate that
-                        // can never seat is not dialed at all.
-                        if let Err(reason) = probe_reached_candidate(
-                            prober,
-                            &candidate,
-                            request,
-                            fedimintd_dkg_version,
-                            deadline,
-                        )
-                        .await
-                        {
-                            let expired = matches!(reason, AdvertisementRejection::DeadlineExpired);
-                            rejected.push(RejectedAdvertisement {
-                                author: candidate.mg_id,
-                                reason,
-                            });
-                            if expired {
-                                break 'walk;
-                            }
-                            // A live-unavailable candidate does not fill this
-                            // bucket's turn; its bucket continues.
-                            continue;
-                        }
-                        selected_service_pubkeys
-                            .insert(candidate.locator.service_pubkey, candidate.mg_id);
-                        selected_holders.insert(badge.holder);
-                        seats.push(SelectedMgSeat {
-                            candidate: VerifiedCandidate {
-                                mg_id: candidate.mg_id,
-                                api_endpoints: candidate.api_endpoints,
-                                locator: candidate.locator,
-                                advertised_price_msats: candidate.advertised_price_msats,
-                                availability: candidate.availability,
-                                issued_at: candidate.issued_at,
-                                expires_at: candidate.expires_at,
-                                badge,
-                            },
-                            provenance: SeatProvenance::FediAttested,
-                        });
-                        break;
-                    }
-                    Err(reason) => {
-                        // Only the candidate the deadline actually cut off is
-                        // a typed rejection; unexamined candidates were never
-                        // reached and stay out of the summary.
-                        let expired = matches!(reason, AdvertisementRejection::DeadlineExpired);
-                        rejected.push(RejectedAdvertisement {
-                            author: candidate.mg_id,
-                            reason,
-                        });
-                        if expired {
-                            break 'walk;
-                        }
-                    }
+    while seats.len() < needed {
+        let offers = pool
+            .iter()
+            .map(|candidate| (candidate.advertised_price_msats, candidate.claimed_issuer))
+            .collect::<Vec<_>>();
+        let Some(&index) = draw.fitting(&offers).choose(rng) else {
+            break;
+        };
+        let candidate = pool.swap_remove(index);
+        let badge = match verify_bound_badge(verifier, &candidate, deadline).await {
+            Ok(badge) => badge,
+            Err(reason) => {
+                // Only the candidate the deadline actually cut off is a typed
+                // rejection; undrawn candidates were never reached and stay
+                // out of the summary.
+                let expired = matches!(reason, AdvertisementRejection::DeadlineExpired);
+                rejected.push(RejectedAdvertisement {
+                    author: candidate.mg_id,
+                    reason,
+                });
+                if expired {
+                    break;
                 }
+                continue;
             }
-            if seats.len() == needed {
-                break 'walk;
-            }
+        };
+        if let Some(selected_mg) = selected_service_pubkeys
+            .get(&candidate.locator.service_pubkey)
+            .copied()
+        {
+            rejected.push(RejectedAdvertisement {
+                author: candidate.mg_id,
+                reason: AdvertisementRejection::DuplicateServicePubkey { selected_mg },
+            });
+            continue;
         }
+        if selected_holders.contains(&badge.holder) {
+            rejected.push(RejectedAdvertisement {
+                author: candidate.mg_id,
+                reason: AdvertisementRejection::DuplicateBadgeHolder,
+            });
+            continue;
+        }
+        // Probe after the duplicate checks so a candidate that can never seat
+        // is not dialed at all.
+        if let Err(reason) =
+            probe_reached_candidate(prober, &candidate, request, fedimintd_dkg_version, deadline)
+                .await
+        {
+            let expired = matches!(reason, AdvertisementRejection::DeadlineExpired);
+            rejected.push(RejectedAdvertisement {
+                author: candidate.mg_id,
+                reason,
+            });
+            if expired {
+                break;
+            }
+            continue;
+        }
+        selected_service_pubkeys.insert(candidate.locator.service_pubkey, candidate.mg_id);
+        selected_holders.insert(badge.holder);
+        draw.seat(candidate.advertised_price_msats, candidate.claimed_issuer);
+        seats.push(SelectedMgSeat {
+            candidate: VerifiedCandidate {
+                mg_id: candidate.mg_id,
+                api_endpoints: candidate.api_endpoints,
+                locator: candidate.locator,
+                advertised_price_msats: candidate.advertised_price_msats,
+                availability: candidate.availability,
+                issued_at: candidate.issued_at,
+                expires_at: candidate.expires_at,
+                badge,
+            },
+            provenance: SeatProvenance::FediAttested,
+        });
     }
     seats
 }
@@ -1526,9 +1726,9 @@ pub(crate) async fn select_mg_seats(
 /// The subject binding is the security point of registry selection: a valid
 /// badge stolen from another operator's advertisement names that operator's
 /// service key as its subject and must fail here. The claimed-issuer
-/// equality keeps the untrusted bucketing key honest: a candidate that
-/// claimed one region's issuer but verifies under another is dropped rather
-/// than seated in the wrong bucket. When no examined envelope seats the
+/// equality keeps the untrusted issuer claim the cap counts honest: a
+/// candidate that claimed one issuer but verifies under another is dropped
+/// rather than seated against the wrong issuer's cap. When no examined envelope seats the
 /// candidate, the reported reason is the first failure in examination
 /// order, except that a verified-but-issuer-mismatched badge is decisive
 /// and overrides earlier failures.
@@ -1552,7 +1752,7 @@ async fn verify_bound_badge(
                     first_failure.get_or_insert(AdvertisementRejection::SubjectMismatch);
                 } else if facts.issuer != candidate.claimed_issuer {
                     // A verified, author-bound badge under a different issuer
-                    // than the bucketing claim is the decisive reason this
+                    // than the claimed one is the decisive reason this
                     // candidate cannot seat; it overrides earlier envelopes'
                     // failures instead of being masked by them.
                     first_failure = Some(AdvertisementRejection::ClaimedIssuerMismatch);

@@ -231,20 +231,21 @@ advertisement publishes no capacity to spread picks by and any stable order
 would send every FA to the same MGs.
 The expensive relay-backed PeerBadge verification deliberately does not
 run over that pool: it runs lazily, in selection order, inside the
-selection walk, so only candidates the ranked walk reaches cost verifier
+selection walk, so only candidates the walk draws cost verifier
 round trips. Verification includes the canonical environment's minimum trust
 level, so a cryptographically authentic badge below that policy is rejected.
 Selection evaluates each Fedimint major/minor/vendor identity intersecting the
 FA range as a separate DKG cohort, chooses the cheapest complete cohort, and
 prefers the newer compatible line when complete cohorts have equal advertised
 totals. Patch and prerelease differences inside one identity may mix.
-The walk buckets eligible candidates by the advertisement's
-claimed issuance key (untrusted, read locally), ranks each bucket by
-advertised fee with the freshly randomized discovery order breaking ties, and
-fills seats round-robin across
-buckets, and verifies each reached candidate's badge with the returned
+The walk draws each seat at random among the candidates that keep the seat
+set within 1.5 times the cheapest set's advertised price and within a cap
+of `max(1, (n - 1) / 3)` seats per claimed issuance key (untrusted, read
+locally), loosening the cap only when no set fits the budget under it, so
+federations formed close together get different guardians. It verifies each
+drawn candidate's badge with the returned
 subject required to equal the authenticated event author and the verified
-issuer required to equal the untrusted bucketing claim
+issuer required to equal the untrusted issuer claim
 ([ARCH-fa-client-discovery-selection](./ARCH-fa-client-discovery-selection.md)). The
 subject-to-author binding is the security point deferred by the verifier
 contract
@@ -252,16 +253,16 @@ contract
 a valid badge presented on another identity's advertisement must fail. One
 commitment-signing `service_pubkey` may likewise occupy at most one selected
 seat: after badge verification, a later verified author sharing a selected
-key receives a typed rejection and its bucket continues to its next candidate.
+key receives a typed rejection and the walk draws again.
 Replacement walks begin with retained siblings' keys already occupied, and the
 same final-set uniqueness is checked atomically when the approved rows are
 applied. The same rule applies to verified badge holders, which are saved with
 new seats and checked again on recovery. Older saved seats without holder
 identities keep their existing behavior without a holder-uniqueness guarantee.
-Each reached, verified, non-duplicate candidate is then probed live
+Each drawn, verified, non-duplicate candidate is then probed live
 over the consumer's MG connector with the same availability predicate
 quoting applies; a probe failure or incompatible live response is a typed
-rejection, the bucket continues, and a stale advertisement is rejected before
+rejection, the walk draws again, and a stale advertisement is rejected before
 approval instead of invalidating a sealed selection at quote time
 ([ARCH-fa-client-discovery-selection](./ARCH-fa-client-discovery-selection.md)). Only the
 transport-less `MgSelectionQuery` (no `with_mg_connector`) walks on
@@ -1028,8 +1029,8 @@ seals a backup that restore would refuse.
 - `db` — Fedimint-database recovery facts, checkpoints, and the driver lease.
 - `discovery` — read-only MG advertisement discovery and static
   admission.
-- `selection` — ranked round-robin seat selection with lazy badge
-  verification, and the read-only selection preview.
+- `selection` — randomized seat selection under a price budget and issuer
+  cap with lazy badge verification, and the read-only selection preview.
 - `setup_payment_federations` — authenticated common-set refresh, durable
   high-water retention, and canonical selection.
 - `formation` — formation, durable aggregate reservation, exact recovery,
@@ -1056,7 +1057,8 @@ stage plus per-author replacement, the local candidate cap,
 deadline-expiry reporting, and the multi-candidate happy path. Selection
 tests substitute a deterministic badge-verification port and cover the
 subject-binding and claimed-issuer failures, the bounded envelope prefix,
-bucket ordering and the round-robin fill, lazy-verification call counts,
+the price budget, issuer cap, and random draw against an exhaustive search
+and randomized pools, lazy-verification call counts,
 deadline expiry, and the preview summary and typed shortfall; the
 selected-flow tests additionally cover preview expiry, explicit payer
 readiness, verified all-zero selected bootstrap without a publisher or wallet,
