@@ -11,6 +11,9 @@ vi.mock('@/features/support/api/hooks/use-support-chat/useSupportChat');
 vi.mock('@/features/phone-link/api/hooks/use-guardian-link/useGuardianLink', () => ({
   useGuardianLink: () => ({ data: { availability: 'ready', link: null, offer: null } })
 }));
+vi.mock('@/features/guardian-codes/api/hooks/use-seat-grants/useSeatGrants', () => ({
+  useSeatGrants: () => ({ data: { grants: [] } })
+}));
 
 const useOnboardingMock = vi.mocked(useOnboarding);
 

@@ -64,8 +64,13 @@ it('should leave the surface to the pathname once the wizard goes away', async (
   expect(gateSurface.getSnapshot()).toBeNull();
 });
 
+const approved = {
+  nostr: { state: 'authorization_observed', authorizations: 1, holders: [], checked_at: 1 }
+};
+
 it('should reopen an approved but unpriced fleet on the terms, not the price', async () => {
   vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue({
+    ...approved,
     stage: 'initial_offer',
     runtime: 'starting'
   });
@@ -78,6 +83,7 @@ it('should reopen an approved but unpriced fleet on the terms, not the price', a
 
 it('should stay on the unfinished stage even once the runtime reports ready', async () => {
   vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue({
+    ...approved,
     stage: 'initial_offer',
     runtime: 'ready'
   });
@@ -142,7 +148,7 @@ it('should show the starting screen once first-time setup completes', async () =
 // longer looks like a badgeless initial_offer, and the wizard used to flash the
 // badged "Set your price" form before the dashboard opened.
 it('should not flash the price form after a no-badge setup completes', async () => {
-  const badgeless = { badgeless_mg: true, nostr: { state: 'checking' } };
+  const badgeless = { nostr: { state: 'checking' } };
   const adminCall = vi
     .spyOn(adminCallModule, 'adminCall')
     .mockResolvedValue({ ...badgeless, stage: 'initial_offer', runtime: 'starting' });

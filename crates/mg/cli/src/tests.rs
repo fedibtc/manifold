@@ -240,3 +240,33 @@ fn a_data_budget_below_one_seat_warns_without_refusing() {
     // Responses without capacity, such as a price change, say nothing.
     assert_eq!(data_budget_warning(&serde_json::json!({"plans": []})), None);
 }
+
+/// A daemon from before ecash payouts ignores `method` and would pay over
+/// Lightning, so the CLI refuses an ecash sweep when the daemon cannot parse
+/// `ListPayouts`, which came with ecash payouts.
+#[test]
+fn an_ecash_sweep_needs_a_daemon_that_knows_ecash_payouts() {
+    let refused = ensure_ecash_payouts(Err(AdminError {
+        kind: AdminErrorKind::UnparsableRequest,
+        message: "unparsable admin request: unknown variant `ListPayouts`".to_owned(),
+    }))
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("predates ecash payouts"),
+        "{refused}"
+    );
+    ensure_ecash_payouts(Ok(serde_json::json!({ "payouts": [] }))).unwrap();
+
+    let sweep = |method| AdminRequest::SweepGuardianFees {
+        seat_id: SEAT_1.parse().unwrap(),
+        request_id: "r".parse().unwrap(),
+        method,
+    };
+    assert!(sends_ecash(&sweep(mg_core::wallet::PayoutRail::Ecash)));
+    assert!(!sends_ecash(&sweep(mg_core::wallet::PayoutRail::Lightning)));
+    assert!(sends_ecash(&AdminRequest::SweepPaymentFees {
+        federation_id: FederationId("f".repeat(64)),
+        request_id: "r".parse().unwrap(),
+        method: mg_core::wallet::PayoutRail::Ecash,
+    }));
+}

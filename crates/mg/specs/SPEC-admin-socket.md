@@ -4,9 +4,10 @@
 
 Payment-federation acceptance is the authenticated common setup-payment set; the
 admin surface only observes it. Removed payment scopes stay durable and lazily
-reopen on the first wallet query or payout after restart. Production still
-refuses the `holder_authorization` skip, and the dashboard offers guardian
-codes only where badgeless setup is on.
+reopen on the first wallet query or payout after restart. Production refuses
+the `holder_authorization` skip until Fedi publishes the `badgeless_mg`
+feature-policy flag, except for an MG restored with seats from guardian
+codes.
 
 ## Record justification
 
@@ -64,10 +65,24 @@ verified, subject-bound complete event is durably retained, or when the
 operator explicitly skips it with `SkipHolderAuthorization` to run without a
 badge ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
 The skip records nothing beyond the stage: an MG is badgeless exactly while it
-retains no authorization. It is refused where the Manifold environment does
-not offer badgeless setup (`ManifoldEnvironment::badgeless_mg`), and
-`Onboarding` reports that as `badgeless_mg`, so consumers offer the skip only
-where it can succeed.
+retains no authorization. It is allowed where the network offers
+bring-your-own guardians: the published `badgeless_mg` feature-policy flag,
+or without one the Manifold environment's default
+(`ManifoldEnvironment::badgeless_mg`). It is also allowed, whatever the flag,
+where a restored seat record carries a `seat_grant`: a recovered MG keeps
+serving the seats its guardian codes created, from the backup it already
+has. That exception issues nothing new. It is refused otherwise.
+Before a fleet exists the daemon reads
+that policy once per start from the profile relays, over the policy it
+retained, and retains nothing; a policy it cannot read leaves the default.
+`Onboarding` reports the flag as `badgeless_mg` and, at this stage only, the
+skip decision as `holder_authorization_skippable`, so consumers offer the
+skip exactly where it can succeed. A running fleet reports the flag from its
+live policy. The dashboard offers new guardian codes only where it is on,
+for a badged MG and an MG without a badge alike; with it off, the Guardian
+codes page and its nav item stay while unused codes remain, to view and
+revoke them. That gating is the dashboard's: the grant verbs never consult
+the flag.
 An MG without a badge publishes no advertisement and takes seats only through
 SeatGrants ([SPEC-seat-grant](./SPEC-seat-grant.md)); a later enrolled
 authorization makes it discoverable. An empty or failed fetch without a skip
@@ -135,7 +150,8 @@ the fleet.
   `"500"`), the data per seat (the publication's or its default), and the
   data limit they make (`null` without a GB budget). `cpu_max_seats` is
   `null` while the policy sets no per-seat CPU budget, and `disk_max_seats`
-  while the MG has not measured its data filesystem. A real change rotates the offer epoch,
+  while the MG has not measured its data filesystem. `unlock_max_seats` is
+  the seats the MG has unlocked so far. A real change rotates the offer epoch,
   invalidating outstanding quotes; a no-op does not.
 - `SetDataBudget` replaces the operator's monthly data answer: `"unlimited"`
   for an internet plan without a monthly data cap, or the GB this guardian
@@ -267,13 +283,17 @@ the fleet.
   anything else. `PayoutStatus` never starts work; it reports a pending job when
   no native commit exists. `AwaitPayout` also links, then requires and
   awaits the exact committed operation. Fedimint caches a payment's outcome
-  only when something drains its updates, so `PayoutStatus` drains them, for at
-  most 10 seconds, for a Lightning payout whose state machines have stopped
-  with no cached outcome; a payout nobody awaited otherwise reads `unknown`
-  forever. Both verbs use `request_id`, so a lost
+  only when something drains its updates, so `PayoutStatus` and `ListPayouts`
+  drain them, for at most 10 seconds, for a Lightning payout whose state
+  machines have stopped with no cached outcome; a payout nobody awaited
+  otherwise reads `unknown` forever. A cached outcome that reads `unknown` (an
+  unexpected error) is final and is not replayed. Both verbs use `request_id`, so a lost
   response is recovered without another invoice or outgoing payment. A job left
   started but unlinked by a release before ledger-named operation ids is
-  treated as never started.
+  treated as never started: if its payment did happen, a retry under that
+  request id pays what is left again, and the first payment is not in the
+  ledger. This is an approved exception to GATE-production-compatibility
+  (maintainer approval on 2026-11-30, recorded in fedibtc/manifold#398).
 - `ListSeats` returns durable summary facts for every accepted seat, including
   decommissioned records, sorted by creation time. Expired or otherwise
   refused quotes never create seats. Each summary carries a sanitized
@@ -345,6 +365,12 @@ the fleet.
   money that will never be sent. Because that metadata is mutable,
   `share_matches_policy: false` is how an operator sees an attempted omission or
   change to this guardian's fixed weight, distinct from an optional unset policy.
+  From the same metadata read it reports `federation_name`, so the operator
+  dashboard can name the federation a fee came from rather than show an id. The
+  consensus value wins; only when it is absent does the name fall back to the
+  one written into the client config at DKG, as members' clients do. It is
+  `null` when neither gives a non-blank string, or when the metadata could not
+  be read, in which case `policy.policy_error` says why.
 - `CollectGuardianFees` moves what was remitted into that seat's account out of
   the pool: idle balance is claimed directly and staged plus locked deposits go
   through an unlock, because neither module operation subsumes the other. It
@@ -373,7 +399,10 @@ the fleet.
   separate guardian-client scope; stability-pool staged, locked, and idle
   balances remain separate fields and are not ordinary ecash.
 - Both sweeps take an optional `method`: `lightning`, the default and what a
-  request without the field means, or `ecash`. An ecash sweep needs no payout
+  request without the field means, or `ecash`. A daemon from before ecash
+  payouts ignores the field and pays over Lightning, so the CLI sends
+  `ListPayouts` before an ecash sweep and refuses the sweep when the daemon
+  answers `unparsable_request`. An ecash sweep needs no payout
   destination and spends every note the scope's wallet holds into one bearer
   ecash token with the federation invite, through the pinned client's own
   out-of-band spend (mint v1 or mint v2, whichever is the wallet's primary

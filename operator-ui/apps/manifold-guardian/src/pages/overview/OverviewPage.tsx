@@ -2,6 +2,7 @@ import { Banner, StatCard } from '@operator-ui/common-ui';
 import { useSeatGrants } from '@/features/guardian-codes/api/hooks/use-seat-grants/useSeatGrants';
 import { AttentionList } from '@/features/overview/components/attention-list/AttentionList';
 import { EarningsTimeline } from '@/features/overview/components/earnings-timeline/EarningsTimeline';
+import { NotPaidOut } from '@/features/overview/components/not-paid-out/NotPaidOut';
 import { SeatAvailability } from '@/features/overview/components/seat-availability/SeatAvailability';
 import { useOverviewEarnings } from '@/features/overview/hooks/use-overview-earnings/useOverviewEarnings';
 import { deriveOverview, WALLET_RECOVERING } from '@/features/overview/utils/deriveOverview';
@@ -14,7 +15,11 @@ import { useSeats } from '@/shared/api/hooks/use-seats/useSeats';
 import { QuerySurface } from '@/shared/components/query-surface/QuerySurface';
 import { WhatsNew } from '@/shared/components/whats-new/WhatsNew';
 import { useQueryDisposition } from '@/shared/query/use-query-disposition/useQueryDisposition';
-import { guardianCodesAvailable, isAuthorized, isBadgeless } from '@/shared/utils/authorization';
+import {
+  guardianCodesOffered,
+  guardianCodesShown,
+  isBadgeless
+} from '@/shared/utils/authorization';
 import { formatSats } from '@/shared/utils/format';
 import { readOfferPriceMsat } from '@/shared/utils/offerPrice';
 import styles from './OverviewPage.module.css';
@@ -43,10 +48,11 @@ export const OverviewPage = () => {
 
   const plans = offer.data?.plans ?? [];
   const badgeless = isBadgeless(onboarding.data);
-  const guardianCodes = guardianCodesAvailable(onboarding.data);
   // Outside the disposition too: the count is one line of the availability
-  // card, not a figure the page cannot render without.
-  const seatGrants = useSeatGrants(guardianCodes);
+  // card, not a figure the page cannot render without. With the flag off it
+  // also decides whether the row shows.
+  const seatGrants = useSeatGrants(onboarding.data !== undefined);
+  const guardianCodes = guardianCodesShown(onboarding.data, seatGrants.data);
   const unusedCodes = seatGrants.data?.grants.filter(
     (grant) => grant.status.state === 'unused'
   ).length;
@@ -78,12 +84,6 @@ export const OverviewPage = () => {
 
         <div className={styles.tileGrid}>
           <StatCard
-            label="Held in federations"
-            value={formatSats(earnings.balanceMsat)}
-            hint={recovering ? `${WALLET_RECOVERING}.` : undefined}
-          />
-
-          <StatCard
             label="Earned, all time"
             value={formatSats(earnings.totalMsat)}
             hint="*Network fees apply"
@@ -94,10 +94,17 @@ export const OverviewPage = () => {
           <StatCard label="Guardian fees, all time" value={formatSats(earnings.guardianFeesMsat)} />
         </div>
 
+        <NotPaidOut
+          seatSalesMsat={earnings.seatSalesNotPaidOutMsat}
+          guardianFeesMsat={earnings.guardianFeesNotPaidOutMsat}
+          seatSalesNote={recovering ? `${WALLET_RECOVERING}.` : undefined}
+        />
+
         <SeatAvailability
           priceMsat={readOfferPriceMsat(plans)}
           guardianCodes={guardianCodes}
-          authorized={isAuthorized(onboarding.data)}
+          canCreate={guardianCodesOffered(onboarding.data)}
+          badgeless={badgeless}
           unusedCodes={unusedCodes}
         />
 

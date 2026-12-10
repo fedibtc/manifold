@@ -53,6 +53,41 @@ pub async fn registration_router_for_test(
     expected_origin: &str,
     verifier: PeerBadgeVerifier,
 ) -> Result<Router, Box<dyn Error>> {
+    let (data_lock, store) = test_store(data_dir).await?;
+    test_registration_router(
+        data_lock,
+        expected_origin,
+        store,
+        Registrants::Badged(verifier),
+        4,
+    )
+}
+
+#[cfg(feature = "test-support")]
+/// Build the real registration router of an unbadged collector: any NIP-98
+/// signer registers, within target limits wide enough for one test's MGs,
+/// all of which register from loopback.
+///
+/// This exists only for defe-backed component composition tests.
+pub async fn unbadged_registration_router_for_test(
+    data_dir: &std::path::Path,
+    expected_origin: &str,
+) -> Result<Router, Box<dyn Error>> {
+    let limit = std::num::NonZeroU16::new(64).expect("non-zero");
+    let (data_lock, store) = test_store(data_dir).await?;
+    let store = store.limit_new_targets(
+        limit,
+        limit,
+        std::num::NonZeroU8::new(64).expect("non-zero"),
+        std::time::Duration::from_secs(86_400),
+    );
+    test_registration_router(data_lock, expected_origin, store, Registrants::Unbadged, 64)
+}
+
+#[cfg(feature = "test-support")]
+async fn test_store(
+    data_dir: &std::path::Path,
+) -> Result<(Arc<DataRootLock>, Store), Box<dyn Error>> {
     let data_lock = Arc::new(DataRootLock::acquire(data_dir)?);
     let store = Store::open(
         &data_dir.join("state.sqlite"),
@@ -63,14 +98,25 @@ pub async fn registration_router_for_test(
         32,
     )
     .await?;
+    Ok((data_lock, store))
+}
+
+#[cfg(feature = "test-support")]
+fn test_registration_router(
+    data_lock: Arc<DataRootLock>,
+    expected_origin: &str,
+    store: Store,
+    registrants: Registrants,
+    source_budget_per_minute: u8,
+) -> Result<Router, Box<dyn Error>> {
     let state = AppState {
         _data_lock: data_lock,
         store,
-        registrants: Registrants::Badged(verifier),
+        registrants,
         expected_url: format!("{expected_origin}{REGISTRATION_PATH}"),
         admission: Arc::new(tokio::sync::Semaphore::new(16)),
         source_budget: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-        source_budget_per_minute: 4,
+        source_budget_per_minute,
         trusted_proxies: Arc::new(Vec::new()),
         metrics: MetricsRuntimeConfig {
             cadence: std::time::Duration::from_secs(1800),
@@ -1461,6 +1507,7 @@ mod tests {
                 "cpu_iterations_per_sec": null,
                 "cpu_single_core_iterations_per_sec": null,
                 "disk_max_seats": null,
+                "unlock_max_seats": null,
                 "monthly_data_budget": "unlimited",
                 "mg_version": "0.1.6",
             })

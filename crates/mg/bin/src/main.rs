@@ -36,7 +36,7 @@ use anyhow::Context as _;
 use clap::{Parser, ValueEnum};
 use fedi_decentralized_manifold_environment::{ManifoldEnvironment, ManifoldEnvironmentProfile};
 use fedi_decentralized_service_manifold_guardian::{
-    GUARDIAN_LINK_ALPN, GUARDIAN_TELEMETRY_ALPN, GuardianLinkServiceServer,
+    GUARDIAN_LINK_ALPN, GUARDIAN_LINK_MAX_RESPONSE_BYTES, GUARDIAN_TELEMETRY_ALPN,
     GuardianTelemetryApiServer, Locator, MANIFOLD_GUARDIAN_ALPN, MG_E2E_ENDPOINT_ADDRS_ENV,
     ManifoldGuardianServiceServer, parse_endpoint_addr_pairs,
 };
@@ -45,7 +45,7 @@ use fedi_social_server::FediSocialInit;
 use mg_core::admin;
 use mg_core::admin_http::{self, AdminHttpAuth};
 use mg_core::bundled_fedimintd;
-use mg_core::guardian_link::GuardianLinkRpc;
+use mg_core::guardian_link::GuardianLinkHandler;
 
 use fedimint_core::Amount;
 use fedimint_core::util::SafeUrl;
@@ -223,6 +223,9 @@ async fn run() -> anyhow::Result<()> {
         let never = run_bundled_fedimintd(safe_event_layer).await?;
         match never {}
     }
+    if is_seats_host() {
+        return run_seats_host().await;
+    }
     fedimint_core::rustls::install_crypto_provider().await;
     let args = Args::parse();
     match args {
@@ -337,6 +340,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         })
         .transpose()?;
     init_daemon_logging(args.data_dir.join("safe-events").join("fman"))?;
+    // Created first, so that a first start measures its filesystem.
+    tokio::fs::create_dir_all(&args.data_dir).await?;
     // Measured once: the disk seat limit divides the size by the kind's
     // per-seat figure, and the resource sample reports both.
     let data_filesystem_kind = mg_core::seat_capacity::FilesystemKind::of(&args.data_dir);
@@ -345,6 +350,34 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             tracing::warn!(%error, "cannot measure the data filesystem; no disk seat limit");
         })
         .ok();
+    // Before any seat runs, so that its new files take the attribute.
+    #[cfg(target_os = "linux")]
+    if data_filesystem_kind == mg_core::seat_capacity::FilesystemKind::BTRFS {
+        let seats_dir = args.data_dir.join("seats");
+        tokio::fs::create_dir_all(&seats_dir).await?;
+        match tokio::task::spawn_blocking(move || {
+            mg_core::nocow::set_seats_copy_on_write(&seats_dir)
+        })
+        .await?
+        {
+            Ok(outcome) if outcome.no_cow() => tracing::info!(
+                changed = outcome.changed,
+                failed = outcome.failed,
+                other_mounts = outcome.other_mounts,
+                "turned off btrfs copy-on-write for the seats' new files"
+            ),
+            Ok(outcome) => tracing::info!(
+                devices = outcome.devices,
+                changed = outcome.changed,
+                failed = outcome.failed,
+                other_mounts = outcome.other_mounts,
+                "kept btrfs copy-on-write on for the seats' new files: the filesystem spans several devices, and only copy-on-write data is checksummed and repaired from a mirror. Files written while it had one device stay without until rewritten"
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "cannot set btrfs copy-on-write for the seats; left as it was");
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     resource_report::spawn(resource_report::Role::Daemon {
         data_filesystem: data_filesystem_kind,
@@ -394,7 +427,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 
     // Phase one: complete operator onboarding before opening any fleet,
     // including restored guardian children.
-    tokio::fs::create_dir_all(&args.data_dir).await?;
     let db = mg_core::db::Db::open(&args.data_dir).await?;
     #[cfg(target_os = "linux")]
     heap_profile::spawn();
@@ -416,6 +448,12 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         )),
         manifold_environment.setup_payment_publisher().is_some(),
         manifold_environment.environment(),
+        // Before a fleet exists, the skip follows one read of the public
+        // feature policy, whose publishers the profile pins.
+        Arc::new(mg_nostr::NostrFeaturePolicyReader::new(
+            manifold_environment.clone(),
+            db.clone(),
+        )),
     );
     let phase = admin::OperatorPhase::onboarding(onboarding.clone());
     let admin_task = admin::serve(&phase, &admin::socket_path(&args.data_dir))?;
@@ -619,6 +657,15 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     );
 
     fleet.bind_feature_policy(nostr.subscribe_features());
+    // The retained policy's limits are in force before any seat RPC is
+    // served, so no quote settles under limits it does not allow.
+    let runtime_seat_limits = mg_core::seat_capacity::start_runtime_seat_limits(
+        fleet.clone(),
+        nostr.subscribe_features(),
+        cpu_capacity,
+        disk_seat_limit_filesystem,
+    )
+    .await?;
     // Construct the RPC only after the Nostr policy watch exists, so policy is
     // ordinary constructor-owned state rather than a late-bound service mode.
     let rpc = ManifoldGuardianRpc::new(
@@ -652,19 +699,26 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         )
         .accept(
             GUARDIAN_LINK_ALPN,
-            // One phone makes one `link_device` call; with its hook URL it
-            // fits in a few kilobytes.
-            IrohProtocol::with_limits_and_request_read_timeout(
-                GuardianLinkServiceServer::new(GuardianLinkRpc::new(fleet.clone())),
+            // Every request fits in a few kilobytes: `link_device` with its
+            // hook URL is the largest. A response carries at most a member's
+            // recovery video, which a phone behind a relay takes a while to
+            // read.
+            IrohProtocol::with_resource_limits(
+                GuardianLinkHandler::new(fleet.clone()),
                 8 * 1024,
+                GUARDIAN_LINK_MAX_RESPONSE_BYTES,
                 4,
                 std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(120),
             ),
         )
         .spawn();
     fleet.bind_iroh_endpoint_id(router.endpoint().id().to_string());
     let guardian_link_notifier =
         mg_core::guardian_link::spawn_notifier(fleet.clone(), nostr.subscribe_features());
+    // Ends at shutdown: `Fleet::shutdown` refuses later switches.
+    let _seat_runtime_switcher =
+        mg_core::seat_runtime::spawn_switcher(fleet.clone(), nostr.subscribe_features());
 
     let mut seat_readiness =
         seat_readiness::SeatReadiness::new(router.endpoint().clone(), &process, local_e2e)?
@@ -686,12 +740,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         router.endpoint().id().to_string(),
         telemetry_registration_keys,
         nostr.subscribe_setup_payment_federations(),
-    );
-    let runtime_seat_limits = mg_core::seat_capacity::spawn_runtime_seat_limits(
-        fleet.clone(),
-        nostr.subscribe_features(),
-        cpu_capacity,
-        disk_seat_limit_filesystem,
     );
     let join_reconciler = mg_fedimint::setup_payment_policy::spawn_setup_payment_join_reconciler(
         fleet.wallet().clone(),
@@ -809,6 +857,44 @@ fn manifold_modules() -> ServerModuleInitRegistry {
     // default set: a federation gets social backup only by asking for it.
     modules.attach(NotEnabledByDefault(FediSocialInit));
     modules
+}
+
+/// Whether this process was spawned as the seats host
+/// ([`mg_core::seats_host`]).
+fn is_seats_host() -> bool {
+    std::env::args_os().next().is_some_and(|argv0| {
+        std::path::Path::new(&argv0).file_name()
+            == Some(std::ffi::OsStr::new(mg_core::seats_host::ARGV0))
+    })
+}
+
+/// Run the seats host: every seat's guardian in this process, with the
+/// logging, journal and reports a bundled `fedimintd` sets up for itself.
+async fn run_seats_host() -> anyhow::Result<()> {
+    let mut tracing = fedimint_logging::TracingSetup::default();
+    if let Some(directory) = std::env::var_os(mg_core::seat_process::SAFE_EVENT_DIR_ENV) {
+        match safe_tracing::layer(PathBuf::from(directory)) {
+            Ok(layer) => {
+                tracing.with_boxed_extra_layer(layer);
+            }
+            Err(error) => {
+                eprintln!("safe-event journal unavailable; continuing without it: {error}");
+            }
+        }
+    }
+    tracing.init()?;
+    fedimint_core::rustls::install_crypto_provider().await;
+    #[cfg(target_os = "linux")]
+    {
+        resource_report::spawn(resource_report::Role::Fedimintd);
+        network_report::spawn(network_report::Role::Fedimintd);
+        heap_profile::spawn();
+    }
+    mg_seats_host::run(
+        manifold_modules(),
+        fedimint_core::fedimint_build_code_version_env!(),
+    )
+    .await
 }
 
 /// Run the bundled `fedimintd`; only returns on failure. MG's formation

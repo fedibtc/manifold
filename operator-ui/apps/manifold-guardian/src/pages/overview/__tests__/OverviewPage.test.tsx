@@ -1,6 +1,6 @@
 import type { GuardianFeesResponse } from '@operator-ui/types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, vi } from 'vitest';
 import { walletStatus } from '@/mocks/wallet-status';
@@ -24,6 +24,7 @@ const guardianFeesResponse = (
 ): GuardianFeesResponse => ({
   seat_id: 'seat1',
   federation_id: 'fed1',
+  federation_name: null,
   remittance_account: '{}',
   collectable_msat: 0,
   staged_msat: 0,
@@ -154,7 +155,10 @@ it('should explain the missing balance while a wallet recovers', async () => {
   expect(screen.queryByText('Payment federation not accepting payments')).toBeNull();
 });
 
-it('should signpost an unapproved fleet to the Authorization screen', async () => {
+// No stored approval once set up is how a host set up without a badge runs: it
+// takes seats through guardian codes and is not asked to get approved, even
+// where the flag has since turned off.
+it('should report a host with no stored approval as taking seats through guardian codes', async () => {
   vi.spyOn(adminCallModule, 'adminCall').mockImplementation((request) => {
     if (request === 'ListSeats') return Promise.resolve({ seats: [] });
     if (request === 'ListPaymentFederations') {
@@ -170,24 +174,31 @@ it('should signpost an unapproved fleet to the Authorization screen', async () =
       });
     }
     if (request === 'ShowPlans') return Promise.resolve({ plans: [] });
+    if (request === 'ListSeatGrants') return Promise.resolve({ grants: [] });
     return Promise.resolve({
       fman_name: 'blissful-chiffchaff',
       service_pubkey: 'abc',
       service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
-      nostr: WAITING_NOSTR
+      nostr: WAITING_NOSTR,
+      badgeless_mg: true
     });
   });
   renderPage();
 
-  await waitFor(() => screen.getByText('This host is not approved yet'));
-  expect(screen.getByRole('link', { name: 'Review' }).getAttribute('href')).toBe('/authorization');
+  await screen.findByText('Healthy · taking seats through guardian codes');
+  expect(screen.queryByText('This host is not approved yet')).toBeNull();
+  expect(screen.getByText('Guardian codes')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Add a badge' }).getAttribute('href')).toBe(
+    '/authorization'
+  );
 });
 
-const mockBadgedFleet = (badgelessMg: boolean) =>
+const mockBadgedFleet = (badgelessMg: boolean, grants: unknown[] = []) =>
   vi.spyOn(adminCallModule, 'adminCall').mockImplementation((request) => {
     if (request === 'ListSeats') return Promise.resolve({ seats: [] });
     if (request === 'ListPaymentFederations') return Promise.resolve({ federations: [] });
     if (request === 'ShowPlans') return Promise.resolve({ plans: [] });
+    if (request === 'ListSeatGrants') return Promise.resolve({ grants });
     return Promise.resolve({
       fman_name: 'blissful-chiffchaff',
       service_pubkey: 'abc',
@@ -197,9 +208,9 @@ const mockBadgedFleet = (badgelessMg: boolean) =>
     });
   });
 
-// Guardian codes are a network feature, not a consequence of having a badge: a
-// badged host in production must not be told it takes seats through them.
-it('should not list guardian codes for a badged host where they are unavailable', async () => {
+// Where the flag is off, a badged host is not told it takes seats through
+// guardian codes.
+it('should not list guardian codes for a badged host where they are off', async () => {
   mockBadgedFleet(false);
   renderPage();
 
@@ -208,12 +219,26 @@ it('should not list guardian codes for a badged host where they are unavailable'
   expect(screen.queryByText('Free setup')).toBeNull();
 });
 
-it('should list guardian codes beside selection for a badged host where they are offered', async () => {
+// Flag off with an unused code left: the row stays so it can be revoked, and
+// invites no new one.
+it('should keep unused guardian codes manageable where they are off', async () => {
+  mockBadgedFleet(false, [
+    { grant_nonce: 'n', label: null, issued_at: 0, status: { state: 'unused', uri: 'u' } }
+  ]);
+  renderPage();
+
+  expect(await screen.findByText('Guardian codes')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Manage guardian codes' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: 'Create a guardian code' })).toBeNull();
+});
+
+it('should list guardian codes beside selection for a badged host where they are on', async () => {
   mockBadgedFleet(true);
   renderPage();
 
   await screen.findByText('Fedi-verified selection');
   expect(await screen.findByText('Guardian codes')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Change price and seats' })).toBeTruthy();
 });
 
 it('should show a loading state instead of zero totals while queries are in flight', () => {
@@ -376,7 +401,7 @@ it('should show an em dash, not zero, when every fee lookup failed', async () =>
 
 it('should show an em dash, not a partial sum, when one federation balance is unreadable', async () => {
   // The daemon reports unreadable available ecash as null in the wallet projection.
-  // Adding that in as a zero would state a fleet balance under "Held in federations" that the
+  // Adding that in as a zero would state a seat-sale balance under "Not paid out yet" that the
   // fleet cannot vouch for — and the Wallet screen would show a different figure
   // for the same wallets.
   vi.spyOn(adminCallModule, 'adminCall').mockImplementation((request) => {
@@ -477,6 +502,39 @@ it('should read the all-time tile from the lifetime figure, not the remittance w
   // The window's own sum, 16,000,000 msat, still shows on the timeline as recent
   // activity — but the total it used to produce appears nowhere.
   expect(screen.queryByText('66,000 sats')).not.toBeInTheDocument();
+});
+
+// The fault behind the old "Held in federations" tile: it read only the payment
+// wallets, where seat sales land. A guardian fee lands in the seat's fee pool,
+// so the one figure stayed at 12 sats however many fees arrived. The fees not
+// paid out yet — pool plus collected ecash — get their own row, and neither the
+// lifetime figure (which counts swept fees) nor the seat-sale balance stands in
+// for it.
+it('should show guardian fees not paid out beside an unchanged seat-sale balance', async () => {
+  mockAdminCallWithFees(() =>
+    Promise.resolve(
+      guardianFeesResponse({
+        collectable_msat: 3_000_000,
+        wallet: walletStatus(1_000_000),
+        lifetime_remitted_msat: 9_000_000
+      })
+    )
+  );
+  renderPage();
+
+  const guardianFees = (
+    await screen.findByText("Fees from federation members, held in each seat's fee account.")
+  ).parentElement?.parentElement as HTMLElement;
+  await waitFor(() => within(guardianFees).getByText('4,000 sats'));
+
+  const seatSales = screen.getByText('Buyer payments, held in your payment federations.')
+    .parentElement?.parentElement as HTMLElement;
+  within(seatSales).getByText('12 sats');
+  screen.getByText('9,000 sats');
+  expect(screen.getByRole('link', { name: 'Withdraw guardian fees' })).toHaveAttribute(
+    'href',
+    '/payouts'
+  );
 });
 
 it('should render the signed-off earnings presentation unchanged once populated', async () => {

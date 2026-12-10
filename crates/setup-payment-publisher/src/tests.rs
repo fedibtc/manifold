@@ -149,6 +149,20 @@ fn manifest_keeps_the_guardian_link_flag() {
     }
 }
 
+#[test]
+fn manifest_keeps_the_badgeless_flag() {
+    let temp = TempDir::new().unwrap();
+    for enabled in [true, false] {
+        let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+        content["badgeless_mg"] = serde_json::json!(enabled);
+        let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+        assert_eq!(
+            read_content(&path).unwrap().legacy_features.badgeless_mg,
+            Some(enabled)
+        );
+    }
+}
+
 /// The fedimintd switches pass through the publisher unchanged, and an idle
 /// round delay outside what fedimintd's session timeout allows is refused
 /// rather than signed.
@@ -524,4 +538,112 @@ fn ensure_local_defe_relay(relay: &RelayUrl) -> anyhow::Result<()> {
         "defe integration test requires an insecure loopback relay"
     );
     Ok(())
+}
+
+fn content_with_rollout(rollout: serde_json::Value) -> SetupPaymentFederationsContent {
+    let mut value: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+    value["rollout"] = rollout;
+    serde_json::from_value(value).unwrap()
+}
+
+fn previous_basis(content: &SetupPaymentFederationsContent) -> PublicationBasis {
+    let previous = signed_event(content, 1_700_000_000);
+    PublicationBasis::Previous(
+        restore_durably_admitted_setup_payment_federations_event(
+            &previous,
+            test_keys().public_key(),
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn rollout_changes_must_start_from_the_previous_percentage() {
+    let at = Timestamp::from_secs(1_700_001_000);
+    let previous = previous_basis(&content_with_rollout(
+        serde_json::json!({"a": [[1_700_000_000, 0], [1_700_002_000, 80]]}),
+    ));
+    // The previous ramp is at 40% at 1_700_001_000.
+    let pause = content_with_rollout(serde_json::json!({"a": [[1_700_001_000, 40]]}));
+    validate_rollout_continuity(&pause, &previous, at).unwrap();
+    let revert =
+        content_with_rollout(serde_json::json!({"a": [[1_700_000_990, 41], [1_700_002_800, 0]]}));
+    validate_rollout_continuity(&revert, &previous, at).unwrap();
+
+    for jump in [
+        // Straight to off: 40 points at once.
+        serde_json::json!({"a": [[1_700_001_000, 100], [1_700_002_000, 0]]}),
+        // Held before its first point at 0, not at the previous 40%.
+        serde_json::json!({"a": [[1_700_005_000, 0], [1_700_006_000, 100]]}),
+        // A dropped feature is at 0%.
+        serde_json::json!({}),
+    ] {
+        let error = validate_rollout_continuity(&content_with_rollout(jump.clone()), &previous, at)
+            .expect_err("a jump needs acknowledgement");
+        assert!(
+            error.to_string().contains("a from 40.00%"),
+            "{jump}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_new_rollout_feature_starts_at_zero() {
+    let at = Timestamp::from_secs(1_700_001_000);
+    let previous = previous_basis(&valid_content());
+    let ramp =
+        content_with_rollout(serde_json::json!({"b": [[1_700_001_000, 0], [1_700_090_000, 10]]}));
+    validate_rollout_continuity(&ramp, &previous, at).unwrap();
+    validate_rollout_continuity(&ramp, &PublicationBasis::First, at).unwrap();
+    let at_once = content_with_rollout(serde_json::json!({"b": [[1_700_001_000, 5]]}));
+    assert!(validate_rollout_continuity(&at_once, &previous, at).is_err());
+    assert!(validate_rollout_continuity(&at_once, &PublicationBasis::First, at).is_err());
+    validate_rollout_continuity(&valid_content(), &previous, at).unwrap();
+}
+
+/// Every MG runs a published `seat_runtime` that no schedule limits, so
+/// publishing one without a schedule is a jump to 100%, and a schedule for
+/// it starts from there; a per-process runtime runs on no MG.
+#[test]
+fn seat_runtime_without_a_schedule_counts_as_every_mg() {
+    let at = Timestamp::from_secs(1_700_001_000);
+    let with = |fields: serde_json::Value| {
+        let mut value: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        serde_json::from_value::<SetupPaymentFederationsContent>(value).unwrap()
+    };
+    let per_process = previous_basis(&valid_content());
+    let everywhere = with(serde_json::json!({"seat_runtime": "single_process"}));
+    let error = validate_rollout_continuity(&everywhere, &per_process, at)
+        .expect_err("all MGs at once needs acknowledgement");
+    assert!(
+        error
+            .to_string()
+            .contains("seat_runtime from 0.00% to 100.00%"),
+        "{error}"
+    );
+    let ramp = with(serde_json::json!({
+        "seat_runtime": "single_process",
+        "rollout": {"seat_runtime": [[1_700_001_000, 0], [1_700_090_000, 50]]},
+    }));
+    validate_rollout_continuity(&ramp, &per_process, at).unwrap();
+    let previous_everywhere = previous_basis(&everywhere);
+    assert!(validate_rollout_continuity(&ramp, &previous_everywhere, at).is_err());
+    validate_rollout_continuity(&everywhere, &previous_everywhere, at).unwrap();
+}
+
+#[test]
+fn manifest_keeps_rollout_schedules() {
+    let temp = TempDir::new().unwrap();
+    let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+    content["rollout"] = serde_json::json!({"a": [[1, 0], [2, 100]]});
+    let path = write_policy(&temp, &content.to_string());
+    let parsed = read_content(&path).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed.legacy_features.rollout).unwrap(),
+        serde_json::json!({"a": [[1, 0], [2, 100]]})
+    );
 }

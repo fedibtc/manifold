@@ -79,25 +79,8 @@ export const deriveOverview = ({
     });
   }
 
-  // These items can now be definite. The daemon used to answer
-  // `waiting_for_authorization` both for a fleet nobody had authorized and for
-  // one whose relay it had not read, so this could only report what was *not*
-  // known. It reports the four states separately instead.
-  //
-  // `checking` is not approved either: it reports no stored authorization and
-  // no relay read since startup. The daemon reads only when the operator asks,
-  // so it does not clear on its own, and a host set up without a badge stays
-  // in it (SPEC-advertisement).
-  if (!badgeless && (nostrState === 'checking' || nostrState === 'not_observed')) {
-    attention.push({
-      key: 'authorization-not-observed',
-      title: 'This host is not approved yet',
-      detail:
-        'Until it is approved it is not advertised and cannot sell seats. Open Guardian badge to check.',
-      path: '/authorization'
-    });
-  }
-
+  // No stored approval (`checking`, `not_observed`) is not a problem: the host
+  // runs without a badge and takes seats through guardian codes.
   // A failed read is not the same as an absent authorization, and the operator
   // is the one who can act on it. The item does not carry the daemon's error
   // text: the Authorization page shows that, and this is a list of one-line

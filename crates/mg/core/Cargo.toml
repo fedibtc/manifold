@@ -34,6 +34,7 @@ fedi-decentralized-manifold-environment = { path = "../../manifold-environment" 
 fedi-decentralized-nostr = { path = "../../nostr" }
 fedi-decentralized-service-manifold-guardian = { path = "../../service-manifold-guardian" }
 fedi-iroh-rpc = { path = "../../fedi-iroh-rpc" }
+fedi-social-server = { workspace = true }
 fedimint-aead = "0.13.1"
 fedimint-api-client = { workspace = true }
 fedimint-connectors = { workspace = true }
@@ -42,9 +43,11 @@ fedimint-derive-secret = { workspace = true }
 fedimint-lnv2-common = { workspace = true }
 fedimint-meta-client = { workspace = true }
 fedimint-meta-common = { workspace = true }
+fedimint-rocksdb = { workspace = true }
 fedimint-server = { workspace = true }
 fedimint-tbs = { workspace = true }
 fedimint-walletv2-common = { workspace = true }
+futures = "0.3"
 hex = "0.4"
 hkdf = "0.12"
 iroh = { workspace = true }
@@ -58,6 +61,7 @@ rand = "0.8"
 rustix = { version = "1", features = ["fs"] }
 secp256k1 = "0.30"
 serde = { workspace = true }
+serde_bytes = "0.11"
 serde_json = "1"
 serde_json_canonicalizer = "0.3"
 sha2 = "0.10"

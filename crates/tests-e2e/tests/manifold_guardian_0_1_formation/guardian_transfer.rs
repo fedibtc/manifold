@@ -6,9 +6,9 @@ use super::*;
 const TRANSFER_TEST_TIMEOUT: Duration = Duration::from_secs(600);
 /// Offset in an MG's port block for its pinned service endpoint, above its
 /// one seat's ports.
-const ENDPOINT_PORT_OFFSET: u16 = 99;
+pub(super) const ENDPOINT_PORT_OFFSET: u16 = 99;
 /// Absence after which the stopped source qualifies for replacement.
-const SOURCE_OFFLINE_LIMIT_SECS: u64 = 20;
+pub(super) const SOURCE_OFFLINE_LIMIT_SECS: u64 = 20;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fa_moves_a_formed_guardian_to_a_new_mg_under_defe() {
@@ -46,7 +46,7 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
     let publisher = setup_payment_keys.public_key().to_string();
     let nostr = NostrEnv {
         relay_urls: &relay.url,
-        holder_relay_url: &relay.url,
+        holder_relay_url: Some(&relay.url),
         setup_payment_publisher: &publisher,
     };
     let progress = |step: &str| eprintln!("guardian transfer [{:?}]: {step}", started_at.elapsed());
@@ -555,24 +555,24 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
 
 /// `fa-cli transfer` against this test's MGs.
 #[derive(Clone, Copy)]
-struct TransferCli<'a> {
-    bin: &'a Path,
-    state_dir: &'a Path,
-    relay_url: &'a str,
-    mg_endpoints: &'a str,
-    iroh_overrides: &'a str,
-    setup_payment_event_file: &'a Path,
-    setup_payment_publisher: &'a str,
+pub(super) struct TransferCli<'a> {
+    pub(super) bin: &'a Path,
+    pub(super) state_dir: &'a Path,
+    pub(super) relay_url: &'a str,
+    pub(super) mg_endpoints: &'a str,
+    pub(super) iroh_overrides: &'a str,
+    pub(super) setup_payment_event_file: &'a Path,
+    pub(super) setup_payment_publisher: &'a str,
 }
 
 impl TransferCli<'_> {
-    async fn run(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
+    pub(super) async fn run(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
         let mut transfer = vec!["transfer", "--run-timeout-secs", "60"];
         transfer.extend_from_slice(args);
         self.fa_cli(&transfer).await
     }
 
-    async fn fa_cli(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
+    pub(super) async fn fa_cli(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
         let mut command = Command::new(self.bin);
         command
             .arg("--state-dir")
@@ -618,7 +618,7 @@ async fn mg_index_of_seat(bin: &Path, temp: &Path, seat_id: &str) -> anyhow::Res
 
 /// Wait until the MG at `root` reports `phase` for `seat_id`, and health
 /// `healthy` when asked.
-async fn wait_seat(
+pub(super) async fn wait_seat(
     bin: &Path,
     root: &Path,
     seat_id: &str,
@@ -651,7 +651,7 @@ async fn wait_seat(
 }
 
 /// The guardian config files of the MG's one seat.
-fn guardian_config(root: &Path) -> anyhow::Result<Vec<serde_json::Value>> {
+pub(super) fn guardian_config(root: &Path) -> anyhow::Result<Vec<serde_json::Value>> {
     ["local.json", "consensus.json", "private.json"]
         .into_iter()
         .map(|file| {
@@ -695,7 +695,11 @@ async fn peer_meta(
 
 /// `overrides` with the Iroh ids of the guardian that ran on the seat at
 /// `source_base` routed to the seat at `destination_base`.
-fn route_moved_guardian(overrides: &str, source_base: u16, destination_base: u16) -> String {
+pub(super) fn route_moved_guardian(
+    overrides: &str,
+    source_base: u16,
+    destination_base: u16,
+) -> String {
     let moved = [
         (source_base, destination_base, b"p2p".as_slice()),
         (source_base + 1, destination_base + 1, b"api".as_slice()),

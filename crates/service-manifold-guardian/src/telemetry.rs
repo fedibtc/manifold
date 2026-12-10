@@ -202,6 +202,22 @@ pub enum SafeEventJournal {
     Seat {
         seat_id: SeatId,
     },
+    /// The process that runs an MG's seats when they share one process. Its
+    /// own events land here; collectors released before it cannot decode it,
+    /// so only `list_safe_event_journals_v2` lists it.
+    SeatsHost,
+}
+
+impl SafeEventJournal {
+    /// Whether `list_safe_event_journals`, which deployed collectors call,
+    /// may list this journal.
+    #[must_use]
+    pub fn listed_in_v1(&self) -> bool {
+        match self {
+            Self::Mg | Self::Seat { .. } => true,
+            Self::SeatsHost => false,
+        }
+    }
 }
 
 impl core::fmt::Debug for SafeEventJournal {
@@ -406,7 +422,8 @@ pub const SEAT_READINESS_EVENT: &str = "seat readiness check completed";
 /// these field names for its stored reports and private exports. Releases before 0.1.4
 /// journal only the seat counts, the accepting flag and the operator limit,
 /// releases before 0.1.16 no CPU limit, CPU capacity or monthly data
-/// budget, and releases before 0.1.17 no disk limit.
+/// budget, releases before 0.1.17 no disk limit, and releases before 0.1.23
+/// no unlock limit.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct SeatCapacityEvent {
     pub available_seats: u32,
@@ -437,6 +454,9 @@ pub struct SeatCapacityEvent {
     /// filesystem.
     #[serde(default)]
     pub disk_max_seats: Option<u32>,
+    /// The seats unlocked so far.
+    #[serde(default)]
+    pub unlock_max_seats: Option<u32>,
     /// The operator's monthly data answer, as its token. Releases before
     /// 0.1.16 do not journal it, and a token this release does not know
     /// decodes as absent rather than refusing the record.
@@ -555,6 +575,14 @@ pub trait GuardianTelemetryApi {
     ) -> TelemetryResult<GuardianMetricsResponse>;
 
     async fn list_safe_event_journals(
+        &self,
+        request: ListSafeEventJournalsRequest,
+    ) -> TelemetryResult<ListSafeEventJournalsResponse>;
+
+    /// Every journal, including the kinds `list_safe_event_journals` leaves
+    /// out for deployed collectors. An MG released before this method
+    /// answers it as an unknown method.
+    async fn list_safe_event_journals_v2(
         &self,
         request: ListSafeEventJournalsRequest,
     ) -> TelemetryResult<ListSafeEventJournalsResponse>;

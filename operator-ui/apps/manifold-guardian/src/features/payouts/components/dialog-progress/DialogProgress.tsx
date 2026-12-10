@@ -5,8 +5,12 @@ interface ProgressStep {
   done: boolean;
 }
 
+interface DialogProgressProps {
+  steps: ProgressStep[];
+}
+
 /** What the money move is doing now, the running step last. */
-export const DialogProgress = ({ steps }: { steps: ProgressStep[] }) => (
+export const DialogProgress = ({ steps }: DialogProgressProps) => (
   <ol className={styles.progress} aria-live="polite">
     {steps.map((step) => (
       <li key={step.label} className={step.done ? styles.stepDone : styles.stepNow}>

@@ -10,8 +10,8 @@ const day = (isoDay: string | null, totalMsat: number): EarningsDay => ({
     {
       key: `seat-sale:${isoDay}`,
       kind: 'seat-sale',
+      seatId: 'seat-01',
       amountMsat: totalMsat,
-      detail: 'seat-01',
       atMs: 1_753_000_000_000
     }
   ]

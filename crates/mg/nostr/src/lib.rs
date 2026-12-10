@@ -48,7 +48,9 @@ use mg_core::db::Db;
 use mg_core::directory::{AdvertisementSnapshot, DirectoryPresence, OnboardingStatus};
 use mg_core::fleet::{FleetHolderAuthorizationStore, FleetNostrHost, FleetSetupPaymentPolicyStore};
 use mg_core::identity::RootMnemonic;
-use mg_core::onboarding::{FetchedHolderAuthorization, HolderAuthorizationFetcher};
+use mg_core::onboarding::{
+    FeaturePolicyReader, FetchedHolderAuthorization, HolderAuthorizationFetcher,
+};
 use nostr_sdk::{Event, EventBuilder, Filter, JsonUtil, Keys, Kind, PublicKey, Tag, Timestamp};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -128,6 +130,105 @@ impl HolderAuthorizationFetcher for NostrHolderAuthorizationFetcher {
             authorization,
             holder_authorization_max_issued_at(now_secs())?,
         ))
+    }
+}
+
+/// One read of the feature policy for onboarding, before a fleet or its
+/// identity exists: both publications are public, and the profile pins their
+/// publishers. It resolves the policy the way the fleet's refresh loop does,
+/// over what this host retained and what the relays serve now, but retains
+/// nothing: the fleet's loop stays the only writer of the retained policy.
+pub struct NostrFeaturePolicyReader {
+    manifold_environment: ManifoldEnvironmentProfile,
+    db: Db,
+}
+
+impl NostrFeaturePolicyReader {
+    pub fn new(manifold_environment: ManifoldEnvironmentProfile, db: Db) -> Self {
+        Self {
+            manifold_environment,
+            db,
+        }
+    }
+
+    /// Every candidate any profile relay serves for `filter`; relays that
+    /// cannot be reached contribute none.
+    async fn candidates(&self, filter: Filter) -> Vec<Event> {
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let reads = self
+            .manifold_environment
+            .nostr_relays()
+            .as_urls()
+            .iter()
+            .map(|relay| {
+                let filter = filter.clone();
+                async move {
+                    let client = NostrRelayClient::connect_without_signer(
+                        relay,
+                        deadline.saturating_duration_since(Instant::now()),
+                    )
+                    .await
+                    .ok()?;
+                    client
+                        .fetch_events_capped(
+                            filter,
+                            deadline.saturating_duration_since(Instant::now()),
+                            POLICY_FETCH_LIMIT,
+                        )
+                        .await
+                        .ok()
+                }
+            });
+        futures_util::future::join_all(reads)
+            .await
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl FeaturePolicyReader for NostrFeaturePolicyReader {
+    async fn read(&self) -> anyhow::Result<Option<AdmittedFeaturePolicy>> {
+        let now = Timestamp::now();
+        let payment = async {
+            let Some(publisher) = self.manifold_environment.setup_payment_publisher().copied()
+            else {
+                return anyhow::Ok(None);
+            };
+            let candidates = self
+                .candidates(setup_payment_federations_filter(publisher))
+                .await;
+            let stored = FleetSetupPaymentPolicyStore::new(self.db.clone())
+                .load()
+                .await?;
+            Ok(admit(stored, publisher, candidates, now)?
+                .admitted
+                .map(|admitted| admitted.set().clone()))
+        };
+        let features = async {
+            let Some(publisher) = self
+                .manifold_environment
+                .feature_config_publisher()
+                .copied()
+            else {
+                return anyhow::Ok(None);
+            };
+            let candidates = self.candidates(feature_config_filter(publisher)).await;
+            let stored: Option<Event> = self
+                .db
+                .feature_config_json(&publisher.to_hex())
+                .await?
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()?;
+            Ok(
+                FeatureConfigEvent::select(stored, publisher, candidates, now)?
+                    .map(FeatureConfigEvent::into_policy),
+            )
+        };
+        let (payment, features) = tokio::join!(payment, features);
+        Ok(AdmittedFeaturePolicy::resolve(features?, payment?.as_ref()))
     }
 }
 
@@ -884,12 +985,8 @@ fn decode_retained_holder_authorizations(
         .collect()
 }
 
-async fn refresh_setup_payment_federations(
-    nostr: &NostrRelayClient,
-    publisher: PublicKey,
-    store: &FleetSetupPaymentPolicyStore,
-) -> anyhow::Result<Option<AdmittedSetupPaymentFederationsEvent>> {
-    let filter = Filter::new()
+fn setup_payment_federations_filter(publisher: PublicKey) -> Filter {
+    Filter::new()
         .kind(Kind::Custom(
             fedi_decentralized_nostr::setup_payment_federations::SETUP_PAYMENT_FEDERATIONS_EVENT_KIND,
         ))
@@ -897,7 +994,15 @@ async fn refresh_setup_payment_federations(
         .identifier(
             fedi_decentralized_nostr::setup_payment_federations::SETUP_PAYMENT_FEDERATIONS_D_TAG,
         )
-        .limit(usize::from(POLICY_FETCH_LIMIT));
+        .limit(usize::from(POLICY_FETCH_LIMIT))
+}
+
+async fn refresh_setup_payment_federations(
+    nostr: &NostrRelayClient,
+    publisher: PublicKey,
+    store: &FleetSetupPaymentPolicyStore,
+) -> anyhow::Result<Option<AdmittedSetupPaymentFederationsEvent>> {
+    let filter = setup_payment_federations_filter(publisher);
     let candidates = match nostr
         .fetch_events_capped(filter, REQUEST_TIMEOUT, POLICY_FETCH_LIMIT)
         .await

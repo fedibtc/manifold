@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use fedi_decentralized_service_manifold_guardian::DkgCompletionCallbackInput;
+use fedi_iroh_rpc::iroh::EndpointId;
 use tempfile::TempDir;
 
 use super::*;
@@ -193,9 +194,14 @@ fn hook(path: &str) -> DkgCompletionCallback {
     .unwrap()
 }
 
-/// Link a phone through the RPC, the way the app does.
+/// The Iroh endpoint id of test phone `n`.
+fn device(n: u8) -> EndpointId {
+    fedi_iroh_rpc::iroh::SecretKey::from_bytes(&[n; 32]).public()
+}
+
+/// Link phone 1 through the RPC, the way the app does.
 async fn link(harness: &Harness) -> GuardianLinkRpc {
-    let rpc = GuardianLinkRpc::new(harness.fleet.clone());
+    let rpc = GuardianLinkRpc::new(harness.fleet.clone(), device(1));
     let invite = harness.fleet.create_guardian_link_offer().unwrap();
     rpc.link_device(LinkDeviceRequest {
         version: ProtocolV1,
@@ -435,7 +441,7 @@ async fn an_inactive_phone_keeps_being_retried_and_recovers_on_delivery() {
 #[tokio::test]
 async fn link_needs_the_open_offer_and_a_hook_under_the_gateway() {
     let h = harness(Some(ORIGIN)).await;
-    let rpc = GuardianLinkRpc::new(h.fleet.clone());
+    let rpc = GuardianLinkRpc::new(h.fleet.clone(), device(1));
     let request = |secret: LinkSecret, callback: DkgCompletionCallback| LinkDeviceRequest {
         version: ProtocolV1,
         secret,
@@ -511,6 +517,33 @@ async fn production_keeps_phone_link_off_until_the_policy_turns_it_on() {
         GuardianLinkAvailability::Ready
     );
     link(&h).await;
+    h.fleet.shutdown().await;
+}
+
+/// The bring-your-own-guardians flag rides the same live policy: a running
+/// production MG reports it off until Fedi publishes it, then follows each
+/// publication without a restart. It shares this harness because it is the
+/// fleet's other policy-switched operator feature.
+#[tokio::test]
+async fn a_running_mg_follows_the_published_badgeless_flag() {
+    let h = harness_in(ManifoldEnvironment::Production, Some(ORIGIN)).await;
+    let (publish, policies) = watch::channel(None);
+    h.fleet.bind_feature_policy(policies);
+    assert!(!h.fleet.badgeless_mg());
+    publish.send_replace(Some(policy(None)));
+    assert!(!h.fleet.badgeless_mg());
+    publish.send_replace(Some(policy_with(r#","badgeless_mg":true"#)));
+    assert!(h.fleet.badgeless_mg());
+    publish.send_replace(Some(policy_with(r#","badgeless_mg":false"#)));
+    assert!(!h.fleet.badgeless_mg());
+    h.fleet.shutdown().await;
+
+    let h = harness_in(ManifoldEnvironment::Staging, Some(ORIGIN)).await;
+    let (publish, policies) = watch::channel(None);
+    h.fleet.bind_feature_policy(policies);
+    assert!(h.fleet.badgeless_mg());
+    publish.send_replace(Some(policy_with(r#","badgeless_mg":false"#)));
+    assert!(!h.fleet.badgeless_mg());
     h.fleet.shutdown().await;
 }
 
@@ -719,4 +752,195 @@ fn device_labels_are_short_and_printable() {
     assert!(validate_device_label("   ").is_err());
     assert!(validate_device_label("a\nb").is_err());
     assert!(validate_device_label(&"x".repeat(DEVICE_LABEL_MAX_CHARS + 1)).is_err());
+}
+
+/// A member's recovery id; no seat of these fleets holds it.
+fn member_recovery() -> SocialRecoveryId {
+    SocialRecoveryId(
+        secp256k1::SecretKey::from_slice(&[5; 32])
+            .unwrap()
+            .public_key(secp256k1::SECP256K1),
+    )
+}
+
+/// What a phone's two recovery verbs answer, in order.
+async fn recovery_answers(rpc: &GuardianLinkRpc) -> [GuardianLinkError; 2] {
+    let video = rpc
+        .get_social_recovery_video(GetSocialRecoveryVideoRequest {
+            version: ProtocolV1,
+            recovery_id: member_recovery(),
+        })
+        .await
+        .unwrap_err();
+    let approve = rpc
+        .approve_social_recovery(ApproveSocialRecoveryRequest {
+            version: ProtocolV1,
+            recovery_id: member_recovery(),
+        })
+        .await
+        .unwrap_err();
+    [video, approve]
+}
+
+const NOT_LINKED: [GuardianLinkError; 2] =
+    [GuardianLinkError::NotLinked, GuardianLinkError::NotLinked];
+/// The answer of an authorized call: this MG has no seats to hold it.
+const AUTHORIZED: [GuardianLinkError; 2] = [
+    GuardianLinkError::RecoveryNotFound,
+    GuardianLinkError::RecoveryNotFound,
+];
+
+#[tokio::test]
+async fn only_the_endpoint_a_phone_linked_from_may_use_the_recovery_verbs() {
+    let h = harness(Some(ORIGIN)).await;
+    let (publish, policies) = watch::channel(None);
+    h.fleet.bind_feature_policy(policies);
+    let phone = GuardianLinkRpc::new(h.fleet.clone(), device(1));
+    let other = GuardianLinkRpc::new(h.fleet.clone(), device(2));
+    assert_eq!(recovery_answers(&phone).await, NOT_LINKED);
+
+    link(&h).await;
+    assert_eq!(
+        h.fleet
+            .db()
+            .guardian_link()
+            .await
+            .unwrap()
+            .unwrap()
+            .device_endpoint_id,
+        Some(device(1))
+    );
+    assert_eq!(recovery_answers(&phone).await, AUTHORIZED);
+    assert_eq!(recovery_answers(&other).await, NOT_LINKED);
+
+    // Turned off, the link is kept but used for nothing.
+    publish.send_replace(Some(flagged(false)));
+    assert_eq!(recovery_answers(&phone).await, NOT_LINKED);
+    publish.send_replace(Some(flagged(true)));
+    assert_eq!(recovery_answers(&phone).await, AUTHORIZED);
+
+    // A hook the gateway rejects for good ends the link's recovery authority
+    // with it: a phone that switched guardians had that hook revoked.
+    h.fleet
+        .set_seat_readiness(readiness(&["relay"]))
+        .await
+        .unwrap();
+    h.invoker.answer(CallbackAttemptOutcome::Terminal(
+        CompletionCallbackReason::HookExpiredOrRevoked,
+    ));
+    let mut backoff = None;
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    let ended = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert!(matches!(ended.delivery, GuardianLinkDelivery::Terminal(_)));
+    assert_eq!(ended.device_endpoint_id, None);
+    assert_eq!(recovery_answers(&phone).await, NOT_LINKED);
+
+    // Linking another phone replaces the device key with its endpoint.
+    let invite = h.fleet.create_guardian_link_offer().unwrap();
+    other
+        .link_device(LinkDeviceRequest {
+            version: ProtocolV1,
+            secret: invite.secret,
+            device_label: "Other".to_owned(),
+            callback: hook("h2/s2"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(recovery_answers(&phone).await, NOT_LINKED);
+    assert_eq!(recovery_answers(&other).await, AUTHORIZED);
+
+    // A link stored before links held a device key authorizes nobody.
+    sqlx::query("UPDATE guardian_link SET device_endpoint_id = NULL")
+        .execute(h.fleet.db().pool())
+        .await
+        .unwrap();
+    assert_eq!(recovery_answers(&other).await, NOT_LINKED);
+
+    assert!(h.fleet.revoke_guardian_link().await.unwrap());
+    assert_eq!(recovery_answers(&other).await, NOT_LINKED);
+    h.fleet.shutdown().await;
+}
+
+/// Over Iroh, the device key is the endpoint the phone actually dialed from,
+/// which Iroh authenticated, not anything the request says.
+#[tokio::test]
+async fn the_iroh_handler_links_and_authorizes_the_dialing_endpoint() {
+    use fedi_decentralized_service_manifold_guardian::{
+        GUARDIAN_LINK_ALPN, GuardianLinkServiceClient,
+    };
+    use fedi_iroh_rpc::IrohProtocol;
+    use fedi_iroh_rpc::iroh::endpoint::presets;
+    use fedi_iroh_rpc::iroh::protocol::Router;
+    use fedi_iroh_rpc::iroh::{Endpoint, RelayMode, SecretKey};
+
+    let h = harness(Some(ORIGIN)).await;
+    // Relay-free loopback endpoints, as in fedi-iroh-rpc's own tests.
+    let bind = |key: Option<SecretKey>| async move {
+        let builder = Endpoint::builder(presets::N0).relay_mode(RelayMode::Disabled);
+        match key {
+            Some(key) => builder.secret_key(key),
+            None => builder,
+        }
+        .bind()
+        .await
+        .unwrap()
+    };
+    let router = Router::builder(bind(None).await)
+        .accept(
+            GUARDIAN_LINK_ALPN,
+            IrohProtocol::new(GuardianLinkHandler::new(h.fleet.clone())),
+        )
+        .spawn();
+    let dial = |endpoint: Endpoint| {
+        let addr = router.endpoint().addr();
+        async move {
+            GuardianLinkServiceClient::new(
+                endpoint.connect(addr, GUARDIAN_LINK_ALPN).await.unwrap(),
+            )
+        }
+    };
+    let phone_endpoint = bind(Some(SecretKey::from_bytes(&[1; 32]))).await;
+    let other_endpoint = bind(Some(SecretKey::from_bytes(&[2; 32]))).await;
+    let phone = dial(phone_endpoint.clone()).await;
+    let other = dial(other_endpoint.clone()).await;
+
+    let invite = h.fleet.create_guardian_link_offer().unwrap();
+    phone
+        .link_device(LinkDeviceRequest {
+            version: ProtocolV1,
+            secret: invite.secret,
+            device_label: "Pixel".to_owned(),
+            callback: hook("h1/s1"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        h.fleet
+            .db()
+            .guardian_link()
+            .await
+            .unwrap()
+            .unwrap()
+            .device_endpoint_id,
+        Some(device(1))
+    );
+    let video = |client: &GuardianLinkServiceClient| {
+        let client = client.clone();
+        async move {
+            client
+                .get_social_recovery_video(GetSocialRecoveryVideoRequest {
+                    version: ProtocolV1,
+                    recovery_id: member_recovery(),
+                })
+                .await
+                .unwrap_err()
+        }
+    };
+    assert_eq!(video(&phone).await, GuardianLinkError::RecoveryNotFound);
+    assert_eq!(video(&other).await, GuardianLinkError::NotLinked);
+
+    router.shutdown().await.unwrap();
+    phone_endpoint.close().await;
+    other_endpoint.close().await;
+    h.fleet.shutdown().await;
 }
