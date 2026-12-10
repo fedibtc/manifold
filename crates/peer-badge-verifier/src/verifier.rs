@@ -322,6 +322,16 @@ impl PeerBadgeVerifier {
         self.inner.provenance
     }
 
+    /// Whether `issuer` is one of the configured trusted issuer roots.
+    ///
+    /// A badge from any other issuer fails verification with
+    /// [`PeerBadgeVerificationError::UntrustedIssuer`], so a consumer can drop
+    /// a claim naming one before paying for verification.
+    #[must_use]
+    pub fn trusts_issuer(&self, issuer: &PublicKey) -> bool {
+        self.inner.issuer_roots.contains(issuer)
+    }
+
     fn try_from_profile_parts<'a>(
         environment: ManifoldEnvironment,
         issuer_roots: impl IntoIterator<Item = PublicKey>,

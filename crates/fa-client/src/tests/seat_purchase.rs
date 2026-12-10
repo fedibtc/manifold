@@ -811,6 +811,10 @@ async fn the_destination_line_is_the_one_most_guardians_report() {
 struct HolderVerifier(BTreeMap<PublicKey, PublicKey>);
 
 impl crate::selection::SelectionBadgeVerifier for HolderVerifier {
+    fn trusts_issuer(&self, _issuer: &PublicKey) -> bool {
+        true
+    }
+
     async fn verify_badge(
         &self,
         envelope: &fedi_decentralized_domain::HolderAuthorizationEnvelope,

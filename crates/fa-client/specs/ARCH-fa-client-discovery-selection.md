@@ -94,15 +94,33 @@ guardians instead of the same cheapest ones. For `k` seats to fill in a
 federation of `n` (`n` for a new federation, the replaced rows for a
 replacement, one for a transfer destination):
 
-- The seats may cost at most 1.5 times the cheapest `k` advertised prices
-  among the filled seats and the candidates not yet drawn. Rejections only
-  remove candidates, so this budget only rises. If the filled seats plus their
-  cheapest completion would exceed it, it rises to that sum, so selection fills
-  wherever an exhaustive walk would.
+- A candidate whose claimed issuer is not one of the verifier's trusted issuer
+  roots can never verify, so it is rejected as `UntrustedClaimedIssuer`
+  before the walk, without verifier work, and counts toward neither the cap
+  nor the budget.
+
 - One untrusted claimed issuer may hold at most `max(1, (n - 1) / 3)` seats,
   the number of faulty guardians the federation tolerates, counting the seats
-  a replacement or transfer keeps. When no candidate fits the budget under the
-  cap, the cap rises by one until one does.
+  a replacement or transfer keeps. The cap rises by one only while the filled
+  seats and the candidates not yet drawn have too few claimed issuers to fill
+  `k` seats under it. Price never loosens it.
+- The seats may cost at most 1.5 times the round-robin set: the `k` seats the
+  former walk would pick from the filled seats and the candidates not yet
+  drawn, bucketed by claimed issuer in issuer-key order, each bucket cheapest
+  first, one seat per bucket per pass. Before this set sets the budget, the
+  walk verifies the badges of its unverified members; one that fails is
+  rejected and leaves the pool, and the set is recomputed. Verified facts are
+  kept, so a member drawn later is not verified again; its duplicate and probe
+  checks still run when it is drawn. The budget only rises. If the filled
+  seats plus their cheapest completion under the cap would exceed it, it rises
+  to that sum, so selection fills wherever an exhaustive walk would.
+
+Another advertisement only adds room under the cap, so it cannot loosen it.
+The round-robin set is not monotone: an extra advertisement in a bucket that
+would otherwise run out takes that bucket's next turn, however dear. Verifying
+the set's members first means only advertisements with valid, bound badges
+can set the budget, at the cost of up to `k` verifications of members that
+are never drawn, within the same deadline.
 
 Each draw is uniform among the candidates under the cap whose seat, with the
 filled seats and the cheapest completion of the rest from the remaining pool
@@ -144,10 +162,11 @@ Badge verification is deferred from discovery to the walk. For each drawn
 candidate it examines at most four
 (`MG_ADVERTISEMENT_MAX_HOLDER_AUTHORIZATIONS`) envelopes and seats the first
 one that passes all bindings. A failure or duplicate leaves the pool and the
-walk draws again. This bounds normal work by drawn candidates rather than the
-whole untrusted pool, but while at least `k` adversarial cheap candidates
-remain they keep the budget so low that only they are drawn, and they can
-consume the complete deadline before an honest candidate is verified. The resulting timeout, rather than a late pool
+walk draws again. This bounds normal work by the round-robin set and the drawn
+candidates rather than the whole untrusted pool, but adversarial cheap
+candidates claiming trusted issuers sit in the round-robin set, so the walk
+verifies them first, and they can consume the complete deadline before an
+honest candidate is verified. The resulting timeout, rather than a late pool
 shortfall, is the property in
 [CLAIM-fa-client-selection-deadline](./CLAIM-fa-client-selection-deadline.md).
 

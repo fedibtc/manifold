@@ -680,9 +680,17 @@ pub(crate) trait SelectionBadgeVerifier {
         &self,
         envelope: &HolderAuthorizationEnvelope,
     ) -> Result<VerifiedBadgeFacts, PeerBadgeVerificationError>;
+
+    /// Whether a badge from `issuer` can verify at all: the issuer is one of
+    /// the environment's trusted issuer roots.
+    fn trusts_issuer(&self, issuer: &PublicKey) -> bool;
 }
 
 impl SelectionBadgeVerifier for PeerBadgeVerifier {
+    fn trusts_issuer(&self, issuer: &PublicKey) -> bool {
+        PeerBadgeVerifier::trusts_issuer(self, issuer)
+    }
+
     async fn verify_badge(
         &self,
         envelope: &HolderAuthorizationEnvelope,
@@ -988,6 +996,7 @@ where
 /// Accepts an inner result only when observed strictly before the deadline.
 /// Returns [`FaError::SelectionPreviewTimeout`] when the operation starts,
 /// remains pending, or completes at or after the deadline.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn preview_mg_selection_until(
     registry: &impl FaNostrClient,
     verifier: &impl SelectionBadgeVerifier,
@@ -1432,17 +1441,17 @@ fn retained_issuer_seats(
 pub(crate) struct SeatDraw {
     seats_to_fill: usize,
     /// Most the walk's seats may cost together, in millisatoshis: 1.5 times
-    /// the cheapest `seats_to_fill` candidates not yet rejected. Rejections
-    /// only remove candidates, so the budget only rises.
+    /// the round-robin set of `seats_to_fill` candidates not yet rejected.
+    /// It only rises.
     budget_msats: u128,
     /// Most seats one claimed issuer may hold, retained seats included. It
-    /// rises by one whenever no candidate fits the budget under it.
+    /// rises by one only while the candidates not yet rejected have too few
+    /// distinct claimed issuers to fill the seats under it.
     issuer_cap: usize,
-    /// Seats each claimed issuer holds: retained seats and seats this walk
-    /// filled.
-    issuer_seats: BTreeMap<PublicKey, usize>,
-    /// Advertised prices of the seats this walk filled.
-    seated_msats: Vec<u64>,
+    /// Seats each claimed issuer holds among the seats this walk keeps.
+    retained_issuer_seats: BTreeMap<PublicKey, usize>,
+    /// Advertised price and claimed issuer of the seats this walk filled.
+    seated: Vec<(u64, PublicKey)>,
 }
 
 impl SeatDraw {
@@ -1455,8 +1464,8 @@ impl SeatDraw {
             seats_to_fill,
             budget_msats: 0,
             issuer_cap: issuer_seat_cap(federation_size),
-            issuer_seats: retained_issuer_seats,
-            seated_msats: Vec::new(),
+            retained_issuer_seats,
+            seated: Vec::new(),
         }
     }
 
@@ -1474,63 +1483,139 @@ impl SeatDraw {
 
     /// Record a seat filled from a candidate with this price and issuer.
     pub(crate) fn seat(&mut self, price_msats: u64, issuer: PublicKey) {
-        self.seated_msats.push(price_msats);
-        *self.issuer_seats.entry(issuer).or_insert(0) += 1;
+        self.seated.push((price_msats, issuer));
+    }
+
+    /// Seats `issuer` holds: retained seats and seats this walk filled.
+    fn held(&self, issuer: &PublicKey) -> usize {
+        self.retained_issuer_seats.get(issuer).copied().unwrap_or(0)
+            + self
+                .seated
+                .iter()
+                .filter(|(_, seated)| seated == issuer)
+                .count()
+    }
+
+    /// The set the round-robin walk would pick from the filled seats and
+    /// `pool`: candidates bucketed by claimed issuer, buckets in issuer-key
+    /// order, each bucket cheapest first, one seat per bucket per pass until
+    /// `seats_to_fill` are taken. Returns its total and the indices of the
+    /// pool candidates in it.
+    fn round_robin(&self, pool: &[(u64, PublicKey)]) -> (u128, Vec<usize>) {
+        let mut buckets = BTreeMap::<PublicKey, Vec<(u64, Option<usize>)>>::new();
+        for &(price, issuer) in &self.seated {
+            buckets.entry(issuer).or_default().push((price, None));
+        }
+        for (index, &(price, issuer)) in pool.iter().enumerate() {
+            buckets
+                .entry(issuer)
+                .or_default()
+                .push((price, Some(index)));
+        }
+        for bucket in buckets.values_mut() {
+            bucket.sort_by_key(|&(price, _)| price);
+        }
+        let mut total = 0u128;
+        let mut members = Vec::new();
+        let mut taken = 0;
+        'passes: for pass in 0.. {
+            let mut any = false;
+            for bucket in buckets.values() {
+                let Some(&(price, member)) = bucket.get(pass) else {
+                    continue;
+                };
+                any = true;
+                total += u128::from(price);
+                members.extend(member);
+                taken += 1;
+                if taken == self.seats_to_fill {
+                    break 'passes;
+                }
+            }
+            if !any {
+                break;
+            }
+        }
+        (total, members)
+    }
+
+    /// Indices of the `pool` candidates in the round-robin set the budget is
+    /// taken from, or none when the pool cannot fill the remaining seats and
+    /// no budget applies. The walk verifies their badges before the budget
+    /// uses them, so an advertisement that will not verify cannot set it.
+    pub(crate) fn baseline_members(&self, pool: &[(u64, PublicKey)]) -> Vec<usize> {
+        if pool.len() < self.seats_to_fill - self.seated.len() {
+            return Vec::new();
+        }
+        self.round_robin(pool).1
     }
 
     /// Indices of the `pool` candidates, given as advertised price and
     /// claimed issuer, that the walk may draw next.
     ///
-    /// A candidate fits when it is under the issuer cap and the seats filled
-    /// so far, the candidate, and the cheapest completion of the remaining
-    /// seats from the rest of the pool under the cap cost at most the
-    /// budget. First the budget is raised to 1.5 times the cheapest set from
-    /// the filled seats and the pool, and to the filled seats plus their
-    /// cheapest completion if that is higher, so some candidate always fits
-    /// without the cap. Then the cap is raised one at a time until some
-    /// candidate fits. When the pool is smaller than the seats left to fill
-    /// the walk cannot complete, and every candidate fits, so the walk still
-    /// examines the whole pool and reports how many seats verified.
+    /// First the cap rises while the pool cannot fill the remaining seats
+    /// under it at any price; another advertisement only adds room, so it
+    /// never loosens the cap. Then the budget rises to 1.5 times the total of
+    /// the round-robin set ([`Self::round_robin`]), whose pool members the
+    /// walk has verified, and to the filled seats plus their cheapest
+    /// completion under the cap if that is higher, so some candidate always
+    /// fits. A candidate fits when it is under the cap and the filled seats,
+    /// the candidate, and the cheapest completion of the remaining seats from
+    /// the rest of the pool under the cap cost at most the budget. When the pool is smaller than the seats left to fill the walk
+    /// cannot complete, and every candidate fits, so the walk still examines
+    /// the whole pool and reports how many seats verified.
     pub(crate) fn fitting(&mut self, pool: &[(u64, PublicKey)]) -> Vec<usize> {
-        let remaining = self.seats_to_fill - self.seated_msats.len();
+        let remaining = self.seats_to_fill - self.seated.len();
         if pool.len() < remaining {
             return (0..pool.len()).collect();
         }
+        let mut by_issuer = BTreeMap::<PublicKey, Vec<u64>>::new();
+        for &(price, issuer) in pool {
+            by_issuer.entry(issuer).or_default().push(price);
+        }
+        let held = by_issuer
+            .keys()
+            .map(|issuer| (*issuer, self.held(issuer)))
+            .collect::<BTreeMap<_, _>>();
+        let room = |cap: usize| {
+            by_issuer
+                .iter()
+                .map(|(issuer, prices)| prices.len().min(cap.saturating_sub(held[issuer])))
+                .sum::<usize>()
+        };
+        // The pool holds at least `remaining` candidates, so the cap stops
+        // rising once every issuer has room for all of them.
+        let mut cap = self.issuer_cap;
+        while room(cap) < remaining {
+            cap += 1;
+        }
+        self.issuer_cap = cap;
+
+        let (baseline_msats, _) = self.round_robin(pool);
         let seated_msats = self
-            .seated_msats
-            .iter()
-            .map(|&price| u128::from(price))
-            .sum::<u128>();
-        let mut prices = self
-            .seated_msats
-            .iter()
-            .chain(pool.iter().map(|(price, _)| price))
-            .map(|&price| u128::from(price))
-            .collect::<Vec<_>>();
-        prices.sort_unstable();
-        let cheapest_set = prices[..self.seats_to_fill].iter().sum::<u128>();
-        let mut pool_prices = pool
+            .seated
             .iter()
             .map(|&(price, _)| u128::from(price))
-            .collect::<Vec<_>>();
-        pool_prices.sort_unstable();
-        let cheapest_completion = seated_msats + pool_prices[..remaining].iter().sum::<u128>();
+            .sum::<u128>();
+        let mut completion_prices = Vec::<u64>::new();
+        for (issuer, prices) in &mut by_issuer {
+            prices.sort_unstable();
+            completion_prices.extend(prices.iter().take(cap.saturating_sub(self.held(issuer))));
+        }
+        completion_prices.sort_unstable();
+        let cheapest_completion = seated_msats
+            + completion_prices[..remaining]
+                .iter()
+                .map(|&price| u128::from(price))
+                .sum::<u128>();
         self.budget_msats = self
             .budget_msats
-            .max(cheapest_set * 3 / 2)
+            .max(baseline_msats * 3 / 2)
             .max(cheapest_completion);
 
-        // At this cap every issuer has room for all remaining seats, so the
-        // cheapest completion the budget covers fits.
-        let uncapped = self.issuer_seats.values().copied().max().unwrap_or(0) + remaining;
-        for cap in self.issuer_cap..=uncapped.max(self.issuer_cap) {
-            let fitting = self.fitting_under_cap(pool, cap, seated_msats, remaining);
-            if !fitting.is_empty() {
-                self.issuer_cap = cap;
-                return fitting;
-            }
-        }
-        Vec::new()
+        let fitting = self.fitting_under_cap(pool, cap, seated_msats, remaining);
+        debug_assert!(!fitting.is_empty(), "the cheapest completion fits");
+        fitting
     }
 
     /// Candidates that fit the current budget under `cap`.
@@ -1548,9 +1633,7 @@ impl SeatDraw {
         seated_msats: u128,
         remaining: usize,
     ) -> Vec<usize> {
-        let free = |issuer: &PublicKey| {
-            cap.saturating_sub(self.issuer_seats.get(issuer).copied().unwrap_or(0))
-        };
+        let free = |issuer: &PublicKey| cap.saturating_sub(self.held(issuer));
         let mut by_issuer = BTreeMap::<PublicKey, Vec<usize>>::new();
         for (index, (_, issuer)) in pool.iter().enumerate() {
             by_issuer.entry(*issuer).or_default().push(index);
@@ -1605,12 +1688,16 @@ impl SeatDraw {
 /// Fill seats with candidates drawn at random within a price budget and a
 /// per-issuer cap, verifying lazily.
 ///
-/// [`SeatDraw`] holds the rules: the budget is 1.5 times the cheapest set
-/// from the candidates not yet rejected, and a claimed issuer may hold at
-/// most `max(1, (n - 1) / 3)` seats of the federation of `n` the request
-/// names, `retained_issuer_seats` included, unless no set fits the budget
-/// under that cap. Each drawn candidate leaves the pool and runs the checks
-/// in order: badge verification bound to the advertisement author and to
+/// Candidates claiming an issuer outside the verifier's trusted roots are
+/// rejected first, without verifier work. [`SeatDraw`] holds the rules: a
+/// claimed issuer may hold at most `max(1, (n - 1) / 3)` seats of the
+/// federation of `n` the request names, `retained_issuer_seats` included,
+/// unless the candidates not yet rejected have too few issuers to fill the
+/// seats under that cap, and the budget is 1.5 times the set the former
+/// round-robin walk would pick from those candidates. Before that set sets
+/// the budget, its members' badges are verified and failures rejected, so
+/// only valid badges set it; a verified member drawn later keeps its facts.
+/// Each drawn candidate leaves the pool and runs the checks in order: badge verification bound to the advertisement author and to
 /// its claimed issuer, the duplicate service key, the duplicate badge
 /// holder, then the live availability probe. A candidate failing any of
 /// them is dropped with a typed rejection and the walk draws again, so a
@@ -1640,18 +1727,63 @@ pub(crate) async fn select_mg_seats(
 ) -> Vec<SelectedMgSeat> {
     let needed = usize::from(seats_to_fill.0);
     let mut draw = SeatDraw::new(needed, request.federation_size, retained_issuer_seats);
-    let mut pool = candidates;
+    // A claim naming an issuer outside the trusted roots can never verify.
+    // Dropping it here, before the draw, keeps it out of the cap count and
+    // the price budget too.
+    let (mut pool, untrusted): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|candidate| verifier.trusts_issuer(&candidate.claimed_issuer));
+    rejected.extend(
+        untrusted
+            .into_iter()
+            .map(|candidate| RejectedAdvertisement {
+                author: candidate.mg_id,
+                reason: AdvertisementRejection::UntrustedClaimedIssuer,
+            }),
+    );
+    // Badge facts of pool candidates verified for the budget before drawn.
+    let mut verified: Vec<Option<VerifiedBadgeFacts>> = vec![None; pool.len()];
     let mut seats = Vec::new();
     while seats.len() < needed {
         let offers = pool
             .iter()
             .map(|candidate| (candidate.advertised_price_msats, candidate.claimed_issuer))
             .collect::<Vec<_>>();
+        // Only advertisements whose badges verify may set the budget: verify
+        // the round-robin set's unverified members one at a time, dropping
+        // each that fails, until the whole set has verified.
+        if let Some(member) = draw
+            .baseline_members(&offers)
+            .into_iter()
+            .find(|&member| verified[member].is_none())
+        {
+            match verify_bound_badge(verifier, &pool[member], deadline).await {
+                Ok(badge) => verified[member] = Some(badge),
+                Err(reason) => {
+                    let expired = matches!(reason, AdvertisementRejection::DeadlineExpired);
+                    let candidate = pool.swap_remove(member);
+                    verified.swap_remove(member);
+                    rejected.push(RejectedAdvertisement {
+                        author: candidate.mg_id,
+                        reason,
+                    });
+                    if expired {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
         let Some(&index) = draw.fitting(&offers).choose(rng) else {
             break;
         };
         let candidate = pool.swap_remove(index);
-        let badge = match verify_bound_badge(verifier, &candidate, deadline).await {
+        let cached = verified.swap_remove(index);
+        let badge = match cached {
+            Some(badge) => Ok(badge),
+            None => verify_bound_badge(verifier, &candidate, deadline).await,
+        };
+        let badge = match badge {
             Ok(badge) => badge,
             Err(reason) => {
                 // Only the candidate the deadline actually cut off is a typed

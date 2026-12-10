@@ -210,7 +210,14 @@ freshness tolerates zero clock skew, so a consumer with a fast clock
 rejects fresh advertisements; and the claimed issuer the seat cap counts
 is publisher-controlled, so a publisher can choose which issuer's cap it
 counts against — the issuer equality check makes a false claim cost the
-candidate its seat, but region spread remains a heuristic, not a guarantee. The advertised price used
+candidate its seat, but region spread remains a heuristic, not a guarantee. 
+A claimed issuer outside the trusted issuer roots is dropped before the walk
+without verifier work. Advertisements that never verify cannot loosen the
+per-issuer seat cap, which rises only when too few claimed issuers remain to
+fill the seats, nor raise the price budget: the budget is 1.5 times the set
+the former round-robin walk would pick, and the walk verifies that set's
+members before using it, so only advertisements with valid, bound badges set
+it. The advertised price used
 within and across compatible DKG cohorts is likewise a publisher claim;
 the exact signed quote at formation time is the only commercial term.
 Selection also treats the locator's self-attested commitment-signing
@@ -228,11 +235,10 @@ service keys. FA saves each selected holder for replacement checks and recovery.
 Only successfully seated candidates reserve a holder. Older saved seats lacking
 holder identities retain their existing behavior without this guarantee.
 Because the claimed price and claimed issuer are both publisher-
-controlled and set the walk's budget and cap, a spam campaign that
-claims the cheapest prices in at least as many advertisements as there
-are seats keeps the budget so low that the walk draws only spam,
-consuming its bounded verifier round trips before any honest candidate
-is reached; the safeguard is that the walk
+controlled, a spam campaign that claims a trusted issuer and the
+cheapest prices puts its advertisements in the round-robin set the walk
+verifies first, consuming its bounded verifier round trips before any
+honest candidate is reached; the safeguard is that the walk
 is deadline-bounded and a starved walk surfaces as the typed
 `SelectionPreviewTimeout` rather than a silently degraded seat set. Pool
 exhaustion before the deadline remains the typed `InsufficientMgSeats`

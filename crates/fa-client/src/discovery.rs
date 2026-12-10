@@ -324,6 +324,11 @@ pub enum AdvertisementRejection {
     /// A verified badge authorizes a subject other than the event author.
     SubjectMismatch,
 
+    /// The advertisement claims a badge issuer outside the environment's
+    /// trusted issuer roots, so its badge could never verify. Selection
+    /// drops it before drawing, without verifier work.
+    UntrustedClaimedIssuer,
+
     /// A verified badge names an issuer other than the issuer the
     /// advertisement claims, which the selection walk's issuer cap counts.
     ClaimedIssuerMismatch,
@@ -423,6 +428,7 @@ impl AdvertisementRejection {
             Self::BadgeRejected(_) => "badge_rejected",
             Self::SubjectMismatch => "subject_mismatch",
             Self::ClaimedIssuerMismatch => "claimed_issuer_mismatch",
+            Self::UntrustedClaimedIssuer => "untrusted_claimed_issuer",
             Self::DuplicateServicePubkey { .. } => "duplicate_service_pubkey",
             Self::DuplicateBadgeHolder => "duplicate_badge_holder",
             Self::DeadlineExpired => "deadline_expired",

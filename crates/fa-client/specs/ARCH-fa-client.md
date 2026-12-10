@@ -238,10 +238,13 @@ Selection evaluates each Fedimint major/minor/vendor identity intersecting the
 FA range as a separate DKG cohort, chooses the cheapest complete cohort, and
 prefers the newer compatible line when complete cohorts have equal advertised
 totals. Patch and prerelease differences inside one identity may mix.
-The walk draws each seat at random among the candidates that keep the seat
-set within 1.5 times the cheapest set's advertised price and within a cap
-of `max(1, (n - 1) / 3)` seats per claimed issuance key (untrusted, read
-locally), loosening the cap only when no set fits the budget under it, so
+The walk first drops candidates whose claimed issuance key (untrusted, read
+locally) is not a trusted issuer root. It then draws each seat at random among
+the candidates that keep the seat set within a cap of `max(1, (n - 1) / 3)`
+seats per claimed issuer and within 1.5 times the advertised price of the set
+the former round-robin walk would pick, whose members it badge-verifies
+first, loosening the cap only when too few issuers remain to fill the seats
+under it, so
 federations formed close together get different guardians. It verifies each
 drawn candidate's badge with the returned
 subject required to equal the authenticated event author and the verified
