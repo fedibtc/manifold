@@ -1962,6 +1962,7 @@ async fn randomized_walk_fills_whenever_the_pool_can() {
     let mut generator = StdRng::seed_from_u64(11);
     let mut filled_pools = 0;
     let mut short_pools = 0;
+    let mut priced_pools = 0;
     for case in 0..250 {
         let federation_size: u16 = [7, 10, 13][generator.gen_range(0..3)];
         let seats_to_fill = if generator.gen_bool(0.5) {
@@ -1985,6 +1986,7 @@ async fn randomized_walk_fills_whenever_the_pool_can() {
         let mut shared: Vec<Result<Keys, secp256k1::XOnlyPublicKey>> = Vec::new();
         let mut events = Vec::new();
         let mut prices = BTreeMap::new();
+        let mut issuer_of = BTreeMap::new();
         for index in 0..pool_size {
             let mg = mg_keys(u8::try_from(index + 1).expect("small pool"));
             let operator = if operators.is_empty() || generator.gen_bool(0.7) {
@@ -2031,6 +2033,7 @@ async fn randomized_walk_fills_whenever_the_pool_can() {
             };
             prices.insert(mg.public_key(), price);
             let issuer = issuer_keys(generator.gen_range(1..=4));
+            issuer_of.insert(mg.public_key(), issuer.public_key());
             let mut payload = priced_payload(
                 &mg,
                 vec![envelope_with_issuer(&holder, mg.public_key(), &issuer)],
@@ -2097,29 +2100,40 @@ async fn randomized_walk_fills_whenever_the_pool_can() {
             continue;
         }
         filled_pools += 1;
-        // The budget comes from round-robin sets whose pool members all
-        // verified, so it is at most 1.5 times the dearest seats a set of
-        // badge-valid candidates could cost: failing advertisements, however
-        // dear, never raise it.
-        let mut valid_prices = events
+        // When only badge failures were rejected, every badge-valid
+        // candidate is still seated or undrawn, the budget came from their
+        // round-robin set, and each seat was drawn with a verified cheap
+        // completion: the seats cost at most 1.5 times that set.
+        let only_badge_failures = rejected.iter().all(|entry| {
+            matches!(
+                entry.reason,
+                AdvertisementRejection::BadgeRejected(_)
+                    | AdvertisementRejection::SubjectMismatch
+                    | AdvertisementRejection::ClaimedIssuerMismatch
+            )
+        });
+        if !only_badge_failures {
+            continue;
+        }
+        priced_pools += 1;
+        let valid = events
             .iter()
             .filter(|event| event.2)
-            .map(|event| prices[&event.0])
+            .map(|event| (prices[&event.0], issuer_of[&event.0]))
             .collect::<Vec<_>>();
-        valid_prices.sort_unstable_by(|first, second| second.cmp(first));
-        let bound = valid_prices.iter().take(seats_to_fill).sum::<u64>();
+        let bound = round_robin_oracle(&valid, seats_to_fill);
         let total = seats
             .iter()
             .map(crate::SelectedMgSeat::advertised_price_msats)
             .sum::<u64>();
         assert!(
-            2 * total <= 3 * bound,
+            2 * u128::from(total) <= 3 * bound,
             "case {case}: {total} > 1.5 * {bound}"
         );
     }
     assert!(
-        filled_pools > 50 && short_pools > 50,
-        "{filled_pools} filled, {short_pools} short"
+        filled_pools > 50 && short_pools > 50 && priced_pools > 20,
+        "{filled_pools} filled, {short_pools} short, {priced_pools} priced"
     );
 }
 
@@ -2448,6 +2462,54 @@ async fn failing_ads_over_many_issuers_cannot_raise_the_budget() {
         .extend(spam);
 
     assert_spam_cannot_loosen_cap_or_raise_budget(events, &verifier, &AdOnlySelection).await;
+}
+
+#[tokio::test]
+async fn free_failing_ads_in_unreached_buckets_cannot_seat_a_dear_mg() {
+    // Nine trusted issuers. Seven honest MGs at 1,000 sit under the seven
+    // lowest issuer keys, so the round-robin set is those seven, 7,000, and
+    // the budget 10,500. A dear honest MG under the lowest key would cost
+    // more than that beside six others. Free ads claiming the two highest
+    // keys are never in the round-robin set and never verify; they must not
+    // make the dear MG fit by completing the set cheaply.
+    let mut issuers = (1..=9).map(issuer_keys).collect::<Vec<_>>();
+    issuers.sort_by_key(Keys::public_key);
+    for dear_price in [5_000, 8_500] {
+        let mut events = (0..7u8)
+            .map(|index| issuer_ad(&mg_keys(index + 1), &issuers[usize::from(index)], 1_000, 1))
+            .collect::<Vec<_>>();
+        let dear = mg_keys(8);
+        events.push(issuer_ad(&dear, &issuers[0], dear_price, 1));
+        let spam = (20..28).map(mg_keys).collect::<Vec<_>>();
+        for (index, mg) in spam.iter().enumerate() {
+            events.push(issuer_ad(mg, &issuers[7 + index % 2], 0, 1));
+        }
+        let candidates = eligible(events).await;
+
+        for seed in 0..200 {
+            let verifier = StubBadgeVerifier::default();
+            verifier
+                .reject_subjects
+                .lock()
+                .expect("test lock")
+                .extend(spam.iter().map(Keys::public_key));
+            let (seats, _) = select_seeded(
+                candidates.clone(),
+                MIN_FEDERATION_SIZE,
+                MIN_FEDERATION_SIZE,
+                &verifier,
+                seed,
+            )
+            .await;
+            assert_eq!(seats.len(), usize::from(MIN_FEDERATION_SIZE), "seed {seed}");
+            let total = seats
+                .iter()
+                .map(crate::SelectedMgSeat::advertised_price_msats)
+                .sum::<u64>();
+            assert!(total <= 10_500, "seed {seed}: {total}");
+            assert!(seats_per_issuer(&seats).values().all(|&count| count <= 2));
+        }
+    }
 }
 
 /// Whether some set of `remaining` pool candidates that includes

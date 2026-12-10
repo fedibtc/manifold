@@ -1618,6 +1618,33 @@ impl SeatDraw {
         fitting
     }
 
+    /// Indices of the cheapest completion of the remaining seats from the
+    /// rest of `pool` under the current cap once candidate `drawn` is
+    /// seated: the set that let it fit. The walk verifies its badges before
+    /// seating `drawn`, so an advertisement that will not verify cannot make
+    /// a dearer candidate fit.
+    pub(crate) fn completion_members(&self, pool: &[(u64, PublicKey)], drawn: usize) -> Vec<usize> {
+        let remaining = self.seats_to_fill - self.seated.len();
+        let drawn_issuer = pool[drawn].1;
+        let mut by_issuer = BTreeMap::<PublicKey, Vec<usize>>::new();
+        for (index, (_, issuer)) in pool.iter().enumerate() {
+            if index != drawn {
+                by_issuer.entry(*issuer).or_default().push(index);
+            }
+        }
+        let mut union = Vec::new();
+        for (issuer, members) in &mut by_issuer {
+            members.sort_by_key(|&index| pool[index].0);
+            let free = self
+                .issuer_cap
+                .saturating_sub(self.held(issuer) + usize::from(*issuer == drawn_issuer));
+            union.extend(members.iter().take(free).copied());
+        }
+        union.sort_by_key(|&index| pool[index].0);
+        union.truncate(remaining.saturating_sub(1));
+        union
+    }
+
     /// Candidates that fit the current budget under `cap`.
     ///
     /// The cheapest completion under a per-issuer cap is the cheapest
@@ -1697,6 +1724,8 @@ impl SeatDraw {
 /// round-robin walk would pick from those candidates. Before that set sets
 /// the budget, its members' badges are verified and failures rejected, so
 /// only valid badges set it; a verified member drawn later keeps its facts.
+/// Likewise the cheapest completion that lets a drawn candidate fit is
+/// verified before the candidate is seated.
 /// Each drawn candidate leaves the pool and runs the checks in order: badge verification bound to the advertisement author and to
 /// its claimed issuer, the duplicate service key, the duplicate badge
 /// holder, then the live availability probe. A candidate failing any of
@@ -1749,15 +1778,38 @@ pub(crate) async fn select_mg_seats(
             .iter()
             .map(|candidate| (candidate.advertised_price_msats, candidate.claimed_issuer))
             .collect::<Vec<_>>();
-        // Only advertisements whose badges verify may set the budget: verify
-        // the round-robin set's unverified members one at a time, dropping
-        // each that fails, until the whole set has verified.
-        if let Some(member) = draw
-            .baseline_members(&offers)
-            .into_iter()
-            .find(|&member| verified[member].is_none())
-        {
-            match verify_bound_badge(verifier, &pool[member], deadline).await {
+        // Only advertisements whose badges verify may set the budget, or make
+        // a dearer candidate fit by completing the set cheaply. Verify the
+        // round-robin set's unverified members, then the drawn candidate's
+        // cheapest completion, one at a time, dropping each that fails, and
+        // draw again after every verification.
+        let baseline = draw.baseline_members(&offers);
+        let drawn = if baseline.iter().all(|&member| verified[member].is_some()) {
+            let Some(&index) = draw.fitting(&offers).choose(rng) else {
+                break;
+            };
+            Some(index)
+        } else {
+            None
+        };
+        let unverified = match drawn {
+            None => baseline,
+            Some(index) => draw.completion_members(&offers, index),
+        }
+        .into_iter()
+        .find(|&member| verified[member].is_none());
+        if let Some(member) = unverified {
+            let badge = match verify_bound_badge(verifier, &pool[member], deadline).await {
+                Ok(badge) => duplicate_of_seated(
+                    &pool[member],
+                    &badge,
+                    &selected_service_pubkeys,
+                    &selected_holders,
+                )
+                .map_or(Ok(badge), Err),
+                Err(reason) => Err(reason),
+            };
+            match badge {
                 Ok(badge) => verified[member] = Some(badge),
                 Err(reason) => {
                     let expired = matches!(reason, AdvertisementRejection::DeadlineExpired);
@@ -1774,9 +1826,7 @@ pub(crate) async fn select_mg_seats(
             }
             continue;
         }
-        let Some(&index) = draw.fitting(&offers).choose(rng) else {
-            break;
-        };
+        let index = drawn.expect("a verified round-robin set leads to a draw");
         let candidate = pool.swap_remove(index);
         let cached = verified.swap_remove(index);
         let badge = match cached {
@@ -1800,20 +1850,15 @@ pub(crate) async fn select_mg_seats(
                 continue;
             }
         };
-        if let Some(selected_mg) = selected_service_pubkeys
-            .get(&candidate.locator.service_pubkey)
-            .copied()
-        {
+        if let Some(reason) = duplicate_of_seated(
+            &candidate,
+            &badge,
+            &selected_service_pubkeys,
+            &selected_holders,
+        ) {
             rejected.push(RejectedAdvertisement {
                 author: candidate.mg_id,
-                reason: AdvertisementRejection::DuplicateServicePubkey { selected_mg },
-            });
-            continue;
-        }
-        if selected_holders.contains(&badge.holder) {
-            rejected.push(RejectedAdvertisement {
-                author: candidate.mg_id,
-                reason: AdvertisementRejection::DuplicateBadgeHolder,
+                reason,
             });
             continue;
         }
@@ -1851,6 +1896,22 @@ pub(crate) async fn select_mg_seats(
         });
     }
     seats
+}
+
+/// Why a verified candidate can never seat beside the seats already taken:
+/// its service key or its badge holder belongs to one of them.
+fn duplicate_of_seated(
+    candidate: &EligibleMgCandidate,
+    badge: &VerifiedBadgeFacts,
+    selected_service_pubkeys: &BTreeMap<secp256k1::XOnlyPublicKey, PublicKey>,
+    selected_holders: &BTreeSet<PublicKey>,
+) -> Option<AdvertisementRejection> {
+    if let Some(&selected_mg) = selected_service_pubkeys.get(&candidate.locator.service_pubkey) {
+        return Some(AdvertisementRejection::DuplicateServicePubkey { selected_mg });
+    }
+    selected_holders
+        .contains(&badge.holder)
+        .then_some(AdvertisementRejection::DuplicateBadgeHolder)
 }
 
 /// Verify embedded envelopes until one authentic badge seats the candidate.

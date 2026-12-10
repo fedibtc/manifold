@@ -114,13 +114,24 @@ replacement, one for a transfer destination):
   checks still run when it is drawn. The budget only rises. If the filled
   seats plus their cheapest completion under the cap would exceed it, it rises
   to that sum, so selection fills wherever an exhaustive walk would.
+- A drawn candidate fits only through the cheapest completion of the other
+  seats, so before seating it the walk also verifies that completion's
+  members, rejecting failures and those whose service key or holder a filled
+  seat already holds, and draws again. An advertisement that never verifies
+  therefore cannot make a dearer candidate fit.
 
 Another advertisement only adds room under the cap, so it cannot loosen it.
 The round-robin set is not monotone: an extra advertisement in a bucket that
 would otherwise run out takes that bucket's next turn, however dear. Verifying
-the set's members first means only advertisements with valid, bound badges
-can set the budget, at the cost of up to `k` verifications of members that
-are never drawn, within the same deadline.
+the set's and the completions' members first means only advertisements with
+valid, bound badges can set the budget or make a candidate fit, at the cost of
+verifying candidates that are never seated, within the same deadline. With
+only badge failures among the rejections, the seats cost at most 1.5 times
+the round-robin set of the badge-valid candidates. Candidates with valid
+badges that later fail the probe, or share a holder or service key with each
+other, can still leave a seated candidate without a cheap completion; the
+budget then rises as above rather than fail, so the total can exceed 1.5
+times.
 
 Each draw is uniform among the candidates under the cap whose seat, with the
 filled seats and the cheapest completion of the rest from the remaining pool

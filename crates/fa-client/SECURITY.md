@@ -216,8 +216,12 @@ without verifier work. Advertisements that never verify cannot loosen the
 per-issuer seat cap, which rises only when too few claimed issuers remain to
 fill the seats, nor raise the price budget: the budget is 1.5 times the set
 the former round-robin walk would pick, and the walk verifies that set's
-members before using it, so only advertisements with valid, bound badges set
-it. The advertised price used
+members, and the cheap completion that lets a drawn candidate fit, before
+relying on them, so only advertisements with valid, bound badges set the
+budget or make a dearer candidate fit. Accepted: badge-valid MGs that fail
+the live probe, or that share a holder or service key with each other, can
+leave a seated candidate without a cheap completion, and the walk then
+raises the budget rather than fail; that needs a valid badge. The advertised price used
 within and across compatible DKG cohorts is likewise a publisher claim;
 the exact signed quote at formation time is the only commercial term.
 Selection also treats the locator's self-attested commitment-signing
