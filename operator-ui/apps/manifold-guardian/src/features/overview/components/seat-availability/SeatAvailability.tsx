@@ -54,10 +54,9 @@ export const SeatAvailability = ({
       <div className={styles.text}>
         <span className={styles.name}>Fedi-verified selection</span>
 
-        <span className={styles.detail}>
-          Needs a Trusted badge from a Fedi signer. Then Federation Ambassadors can find and select
-          this guardian, and you set a seat price.
-        </span>
+        <span className={styles.benefit}>Get found by new federations and earn from seats.</span>
+
+        <span className={styles.detail}>Needs a Trusted badge from a Fedi signer.</span>
       </div>
 
       <span className={styles.valueMuted}>Off</span>

@@ -45,6 +45,10 @@ describe('SeatAvailability', () => {
 
     expect(rowNames()).toEqual(['Guardian codes', 'Fedi-verified selection']);
     expect(screen.getByText('Off')).toBeTruthy();
+    // The benefit leads; the badge it needs follows.
+    const benefit = screen.getByText('Get found by new federations and earn from seats.');
+    const needs = screen.getByText('Needs a Trusted badge from a Fedi signer.');
+    expect(benefit.compareDocumentPosition(needs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Change price and seats' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Add a badge' }).getAttribute('href')).toBe(
       '/authorization'
