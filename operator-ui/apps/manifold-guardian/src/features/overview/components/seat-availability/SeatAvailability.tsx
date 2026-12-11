@@ -1,8 +1,11 @@
 import { SectionCard } from '@operator-ui/common-ui';
 import { Link } from 'react-router-dom';
-import type { SeatEarningsEstimate } from '@/features/overview/utils/seatEarnings';
-import { formatSats } from '@/shared/utils/format';
 import { describeOffer } from '@/shared/utils/offerPrice';
+import {
+  describeEstimate,
+  describeGoingPrice,
+  type SeatEarningsEstimate
+} from '@/shared/utils/seatEarnings';
 import styles from './SeatAvailability.module.css';
 
 interface SeatAvailabilityProps {
@@ -19,14 +22,6 @@ interface SeatAvailabilityProps {
    *  going price; null when there is nothing to estimate. */
   estimate: SeatEarningsEstimate | null;
 }
-
-const seatsWord = (seats: number) => (seats === 1 ? 'seat' : 'seats');
-
-const describeEstimate = ({ totalMsat, openSeats }: SeatEarningsEstimate) =>
-  `Your ${openSeats} open ${seatsWord(openSeats)} could earn about ${formatSats(totalMsat)} at the going price.`;
-
-const describeGoingPrice = ({ priceMsat, guardians }: SeatEarningsEstimate) =>
-  `Going price: ${formatSats(priceMsat)} a seat, the median of what ${guardians} Fedi-verified guardians ask.`;
 
 const describeCodes = (unusedCodes: number | undefined) =>
   unusedCodes === undefined
@@ -77,13 +72,13 @@ export const SeatAvailability = ({
           </>
         ) : null}
 
-        <span className={styles.detail}>Needs a Trusted badge from a Fedi signer.</span>
+        <span className={styles.detail}>Fedi verifies you first.</span>
       </div>
 
       <span className={styles.valueMuted}>Off</span>
 
-      <Link to="/authorization" className={styles.link}>
-        Add a badge
+      <Link to="/get-verified" className={styles.link}>
+        Get verified
       </Link>
     </div>
   ) : (

@@ -188,8 +188,8 @@ it('should report a host with no stored approval as taking seats through guardia
   await screen.findByText('Healthy · taking seats through guardian codes');
   expect(screen.queryByText('This host is not approved yet')).toBeNull();
   expect(screen.getByText('Guardian codes')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Add a badge' }).getAttribute('href')).toBe(
-    '/authorization'
+  expect(screen.getByRole('link', { name: 'Get verified' }).getAttribute('href')).toBe(
+    '/get-verified'
   );
 });
 
@@ -219,7 +219,9 @@ it('should estimate what a host without a badge could earn from its open seats',
   renderPage();
 
   expect(
-    await screen.findByText('Your 2 open seats could earn about 50,000 sats at the going price.')
+    await screen.findByText(
+      "Estimate: your 2 open seats could earn about 50,000 sats at today's going price."
+    )
   ).toBeTruthy();
 });
 

@@ -6,7 +6,6 @@ import { NotPaidOut } from '@/features/overview/components/not-paid-out/NotPaidO
 import { SeatAvailability } from '@/features/overview/components/seat-availability/SeatAvailability';
 import { useOverviewEarnings } from '@/features/overview/hooks/use-overview-earnings/useOverviewEarnings';
 import { deriveOverview, WALLET_RECOVERING } from '@/features/overview/utils/deriveOverview';
-import { estimateSeatEarnings } from '@/features/overview/utils/seatEarnings';
 import { useMobileNotificationsNews } from '@/features/phone-link/hooks/use-mobile-notifications-news/useMobileNotificationsNews';
 import { useCapacity } from '@/shared/api/hooks/use-capacity/useCapacity';
 import { useGoingSeatPrice } from '@/shared/api/hooks/use-going-seat-price/useGoingSeatPrice';
@@ -25,6 +24,7 @@ import {
 } from '@/shared/utils/authorization';
 import { formatSats } from '@/shared/utils/format';
 import { readOfferPriceMsat } from '@/shared/utils/offerPrice';
+import { estimateSeatEarnings } from '@/shared/utils/seatEarnings';
 import styles from './OverviewPage.module.css';
 
 const toneVariant = { success: 'success', warn: 'warn' } as const;

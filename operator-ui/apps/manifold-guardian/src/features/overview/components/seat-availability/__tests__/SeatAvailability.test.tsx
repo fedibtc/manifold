@@ -49,11 +49,11 @@ describe('SeatAvailability', () => {
     expect(screen.getByText('Off')).toBeTruthy();
     // The benefit leads; the badge it needs follows.
     const benefit = screen.getByText('Get found by new federations and earn from seats.');
-    const needs = screen.getByText('Needs a Trusted badge from a Fedi signer.');
+    const needs = screen.getByText('Fedi verifies you first.');
     expect(benefit.compareDocumentPosition(needs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Change price and seats' })).toBeNull();
-    expect(screen.getByRole('link', { name: 'Add a badge' }).getAttribute('href')).toBe(
-      '/authorization'
+    expect(screen.getByRole('link', { name: 'Get verified' }).getAttribute('href')).toBe(
+      '/get-verified'
     );
     expect(screen.getByText('Free setup')).toBeTruthy();
   });
@@ -148,14 +148,16 @@ describe('SeatAvailability', () => {
     });
 
     expect(
-      screen.getByText('Your 3 open seats could earn about 75,000 sats at the going price.')
+      screen.getByText(
+        "Estimate: your 3 open seats could earn about 75,000 sats at today's going price."
+      )
     ).toBeTruthy();
     expect(
       screen.getByText(
         'Going price: 25,000 sats a seat, the median of what 7 Fedi-verified guardians ask.'
       )
     ).toBeTruthy();
-    expect(screen.getByText('Needs a Trusted badge from a Fedi signer.')).toBeTruthy();
+    expect(screen.getByText('Fedi verifies you first.')).toBeTruthy();
   });
 
   it('should show no estimate without one', () => {

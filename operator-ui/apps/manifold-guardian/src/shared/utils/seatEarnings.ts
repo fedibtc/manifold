@@ -1,4 +1,5 @@
 import type { GoingSeatPrice } from '@operator-ui/types';
+import { formatSats } from '@/shared/utils/format';
 
 export interface SeatEarningsEstimate {
   /** The going price times the open seats, in millisatoshis. */
@@ -29,3 +30,13 @@ export const estimateSeatEarnings = (
     guardians: going.guardians
   };
 };
+
+const seatsWord = (seats: number) => (seats === 1 ? 'seat' : 'seats');
+
+/** The estimate, labelled as one: a going price is what others ask, not a sale. */
+export const describeEstimate = ({ totalMsat, openSeats }: SeatEarningsEstimate): string =>
+  `Estimate: your ${openSeats} open ${seatsWord(openSeats)} could earn about ${formatSats(totalMsat)} at today's going price.`;
+
+/** Where the going price comes from, so the operator can weigh it. */
+export const describeGoingPrice = ({ priceMsat, guardians }: SeatEarningsEstimate): string =>
+  `Going price: ${formatSats(priceMsat)} a seat, the median of what ${guardians} Fedi-verified guardians ask.`;
