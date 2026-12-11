@@ -29,8 +29,9 @@ the optimized image is first built in the trusted publish workflow.
 The bundled `fedimintd` is compiled into the daemon binary from the `fedimint`
 flake input pinned in
 [`flake.nix`](../../flake.nix), at the Fedi fork source branch
-[`fedi/fedimintd-guardian-library-metrics-fedi3.3`](https://github.com/fedibtc/fedimint/tree/fedi/fedimintd-guardian-library-metrics-fedi3.3):
-the tag `v0.13.1-fedi3.3` plus the guardian library the seats host runs. It
+[`feat/pq-kx-fedi3.3`](https://github.com/fedibtc/fedimint/tree/feat/pq-kx-fedi3.3):
+the tag `v0.13.1-fedi3.3` plus the guardian library the seats host runs and the
+post-quantum key exchange. It
 has no binary release. `flake.lock` records its exact source revision.
 The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi3.3`, while the typed DKG
 identity in `FEDIMINTD_VERSION_0_1` is `0.12.0+fedi`. To update the source pin, change

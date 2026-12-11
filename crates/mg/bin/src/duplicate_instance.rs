@@ -35,7 +35,8 @@ pub(super) async fn probe(
         .clear_address_lookup()
         .address_lookup(PkarrResolver::n0_dns())
         .address_lookup(DnsAddressLookup::n0_dns())
-        .portmapper_config(PortmapperConfig::Disabled);
+        .portmapper_config(PortmapperConfig::Disabled)
+        .crypto_provider(std::sync::Arc::new(fedimint_core::rustls::crypto_provider()));
     probe_with_builder(target, budget, shutdown, builder).await
 }
 
