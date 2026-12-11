@@ -684,12 +684,16 @@ fn validate_labels(
             "method" if shape.family.starts_with("server_bitcoin_rpc_") => matches!(
                 value.as_str(),
                 "get_block_count"
+                    | "get_block_count_and_initial_block_download"
                     | "get_block_hash"
                     | "get_block"
                     | "get_feerate"
                     | "submit_transaction"
                     | "get_sync_progress"
                     | "get_chain_id"
+                    // Fedimint 0.13's walletv2 pending-receive mempool scan.
+                    | "get_mempool_txids"
+                    | "get_mempool_tx"
             ),
             "method" => canonical_api_method(value),
             "name" => value == "server",
