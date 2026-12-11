@@ -83,6 +83,12 @@ const DEFAULT_MAX_PRESSURE: HostPressure = {
 };
 
 // `checked_at_ms` is restamped on every read by the ShowSeatReadiness verb.
+// What other guardians ask: 25,000 sats a seat, the median of seven.
+const GOING_SEAT_PRICE: MockState['goingSeatPrice'] = {
+  price_msats: 25_000_000,
+  guardians: 7
+};
+
 const READY: MockState['seatReadiness'] = {
   checked_at_ms: LAST_READ_AT * 1000,
   relay: 'pass',
@@ -254,6 +260,7 @@ const base = (): Pick<
   | 'seatMonthlyDataGb'
   | 'readyForNewSeats'
   | 'seatReadiness'
+  | 'goingSeatPrice'
   | 'guardianLink'
   | 'supportAvailable'
   | 'supportMessages'
@@ -276,6 +283,8 @@ const base = (): Pick<
   seatMonthlyDataGb: 65,
   readyForNewSeats: true,
   seatReadiness: READY,
+  // A host with a badge does not read it.
+  goingSeatPrice: null,
   guardianLink: { availability: 'ready', link: null, offer: null },
   supportAvailable: true,
   supportMessages: [],
@@ -687,8 +696,10 @@ const builders = {
     paymentFederations: [],
     price: null,
     onboarding: onboarding(noAuthorization),
-    seatGrants: issuedGrants()
+    seatGrants: issuedGrants(),
+    goingSeatPrice: GOING_SEAT_PRICE
   }),
+  // Fewer than three guardians advertise, so there is no going price.
   'badgeless-codes-empty': () => ({
     ...base(),
     relayAuthorization: 'absent',
@@ -696,6 +707,17 @@ const builders = {
     paymentFederations: [],
     price: null,
     onboarding: onboarding(noAuthorization)
+  }),
+  'badgeless-no-free-seats': () => ({
+    ...base(),
+    relayAuthorization: 'absent',
+    seats: [grantSeat()],
+    paymentFederations: [],
+    price: null,
+    maxSeats: 1,
+    onboarding: onboarding(noAuthorization),
+    seatGrants: issuedGrants(),
+    goingSeatPrice: GOING_SEAT_PRICE
   }),
   'seats-empty': () => ({
     ...base(),
@@ -1281,8 +1303,12 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['overview', 'authorization', 'guardian-codes']
   },
   'badgeless-codes-empty': {
-    desc: 'Set up without a badge and no guardian codes issued yet.',
+    desc: 'Set up without a badge and no guardian codes issued yet. Too few guardians advertise for a going seat price.',
     affects: ['overview', 'authorization', 'guardian-codes']
+  },
+  'badgeless-no-free-seats': {
+    desc: 'Set up without a badge, with a going seat price but no seat free under the limit: the earnings estimate stays hidden.',
+    affects: ['overview']
   },
   'seats-empty': {
     desc: 'Still no seats, but one receivable federation at a zero balance and a price set.',

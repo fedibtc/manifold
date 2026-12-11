@@ -335,6 +335,7 @@ impl Onboarding {
             service_nostr_pubkey: identity.derive_service_nostr_keys().public_key(),
             onboarding: status,
             latest_mg_version: None,
+            going_seat_price: None,
         };
         let current_version = env!("CARGO_PKG_VERSION").parse().expect("valid version");
         let mut value = crate::admin::onboarding_json(

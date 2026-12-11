@@ -10,6 +10,7 @@ import { SetupGate } from '@/app/components/setup-gate/SetupGate';
 import { AuthorizationPage } from '@/pages/authorization/AuthorizationPage';
 import { BackupPage } from '@/pages/backup/BackupPage';
 import { BackupPhrasePage } from '@/pages/backup-phrase/BackupPhrasePage';
+import { GetVerifiedPage } from '@/pages/get-verified/GetVerifiedPage';
 import { GuardianCodesPage } from '@/pages/guardian-codes/GuardianCodesPage';
 import { HealthPage } from '@/pages/health/HealthPage';
 import { OfferPage } from '@/pages/offer/OfferPage';
@@ -44,6 +45,7 @@ const router = createBrowserRouter([
                 children: [
                   { index: true, element: <OverviewPage /> },
                   { path: 'authorization', element: <AuthorizationPage /> },
+                  { path: 'get-verified', element: <GetVerifiedPage /> },
                   { path: 'seats', element: <SeatsPage /> },
                   { path: 'seats/:seatId', element: <SeatDetailPage /> },
                   { path: 'guardian-codes', element: <GuardianCodesPage /> },

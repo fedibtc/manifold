@@ -253,8 +253,11 @@ direction is strictly bottom-up; each layer only knows the ones below it.
   vocabulary, not in Nostr's, which is what keeps the dependency one-way.
 - the `nostr` runtime — implements `directory`'s traits and owns
   relay connections, periodic signed
-  advertisements, Holder-authorization discovery and verification, and
-  independently authenticated payment and feature publication refresh. The
+  advertisements, Holder-authorization discovery and verification,
+  independently authenticated payment and feature publication refresh, and,
+  on a host without a badge, an hourly in-memory read of other guardians'
+  badge-verified advertised prices on its own task
+  ([SPEC-admin-socket](./SPEC-admin-socket.md), `ShowGoingSeatPrice`). The
   binary supplies an
   advertisement-snapshot source and a policy-store callback that persists each
   admitted event atomically with the fleet's derived membership and epoch

@@ -149,6 +149,18 @@ returns `SelectionPreviewTimeout`; it cannot preempt synchronous verifier work
 between yield points or executor starvation. Pool exhaustion before expiry is
 the typed `InsufficientMgSeats` partial failure.
 
+## Advertised prices
+
+`MgSelectionQuery::verified_advertised_prices` lists the seat prices an FA
+could select: it runs discovery for the given requirements, then verifies the
+badge of every eligible candidate under the same bindings as the walk, not
+only the ones a walk would reach. A holder counts once, at their lowest price,
+the advertisement selection would seat. A deadline that cuts verification
+short is a `Timeout`, never a shorter list, so a consumer's statistic does not
+silently rest on whichever candidates were verified first. A badgeless MG
+takes its going seat price from this list
+([SPEC-admin-socket](../../mg/specs/SPEC-admin-socket.md)).
+
 ## Approval and replacement
 
 The preview is read-only: it returns selected seats, their locators, advertised

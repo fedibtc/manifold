@@ -23,6 +23,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use fa_client::{
+    FedimintdVersionRange, MIN_FEDERATION_SIZE, MgCandidateRequirements, MgDiscoveryOptions,
+    MgRegistryQuery,
+};
 use fedi_decentralized_domain::AdmittedFeaturePolicy;
 use fedi_decentralized_domain::MG_HOLDER_AUTHORIZATION_MAX_FUTURE_SKEW_SECS;
 pub use fedi_decentralized_domain::{AdmittedSetupPaymentFederations, HolderAuthorizationEnvelope};
@@ -40,12 +44,17 @@ use fedi_decentralized_nostr::setup_payment_federations::{
     admit_setup_payment_federations_event, authenticate_setup_payment_federations_address_event,
     restore_durably_admitted_setup_payment_federations_event,
 };
-use fedi_decentralized_nostr_clients::NostrRelayClient;
+use fedi_decentralized_nostr_clients::{NostrFaClient, NostrRelayClient};
 use fedi_decentralized_peer_badge_verifier::PeerBadgeVerifier;
-use fedi_decentralized_service_manifold_guardian::{FEDERATION_SIZES_0_1, FEDIMINTD_VERSION_0_1};
+use fedi_decentralized_service_manifold_guardian::{
+    FEDERATION_SIZES_0_1, FEDIMINTD_VERSION_0_1, FederationSize, FedimintdVersion,
+    FedimintdVersionCore,
+};
 use mg_core::admin::{AdminRequest, SupportChat};
 use mg_core::db::Db;
-use mg_core::directory::{AdvertisementSnapshot, DirectoryPresence, OnboardingStatus};
+use mg_core::directory::{
+    AdvertisementSnapshot, DirectoryPresence, GoingSeatPrice, OnboardingStatus,
+};
 use mg_core::fleet::{FleetHolderAuthorizationStore, FleetNostrHost, FleetSetupPaymentPolicyStore};
 use mg_core::identity::RootMnemonic;
 use mg_core::onboarding::{
@@ -383,6 +392,7 @@ impl ManifoldGuardianNostr {
             // itself with no check time rather than borrowing one.
             onboarding: observed_status(&retained_holder_authorizations, None),
             latest_mg_version,
+            going_seat_price: None,
         });
         let (holder_authorizations, _) = watch::channel(retained_holder_authorizations);
         let (setup_payment_federations, _) = watch::channel(retained.payment);
@@ -595,6 +605,9 @@ impl Inner {
             }
         };
         let _ = self.relays.set(nostr.clone());
+        // Its own task: it parses every guardian's advertisement, so a fault
+        // there must not stop this MG's own publication and policy loops.
+        tokio::spawn(run_going_seat_price_reads(self.clone(), nostr.clone()));
         tokio::join!(
             run_advertisements(self.clone(), host, nostr.clone()),
             support::run_inbox(self.clone(), nostr.clone()),
@@ -697,6 +710,92 @@ async fn run_advertisements(inner: Arc<Inner>, host: Arc<FleetNostrHost>, nostr:
                 }
             }
         }
+    }
+}
+
+/// How often a host without a badge reads what other guardians ask for a
+/// seat. Advertisements are republished every half hour, so prices move no
+/// faster than that; the dashboard needs a figure, not a feed.
+const GOING_SEAT_PRICE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// One read: the enumeration plus a PeerBadge check of every advertisement.
+const GOING_SEAT_PRICE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Keep [`DirectoryPresence::going_seat_price`] current while this host has
+/// no badge, the only state the dashboard shows it in (SPEC-admin-socket,
+/// `ShowGoingSeatPrice`). A badged host does not read it, so a fleet of
+/// badged guardians does not each verify every other one's badge hourly.
+/// Nothing is retained: a restart reads again.
+async fn run_going_seat_price_reads(inner: Arc<Inner>, nostr: NostrRelayClient) {
+    let verifier = match PeerBadgeVerifier::try_from_profile(&inner.manifold_environment) {
+        Ok(verifier) => verifier,
+        Err(err) => {
+            tracing::warn!(%err, "no PeerBadge verifier; the going seat price is not read");
+            return;
+        }
+    };
+    let query = MgRegistryQuery::new(NostrFaClient::new(nostr)).with_verifier(verifier);
+    let requirements = going_seat_price_requirements();
+    let own = inner.keys.public_key();
+    let mut interval = tokio::time::interval(GOING_SEAT_PRICE_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        let badged = matches!(
+            inner.presence.borrow().onboarding,
+            OnboardingStatus::AuthorizationObserved { .. }
+        );
+        if badged {
+            inner
+                .presence
+                .send_if_modified(|presence| presence.going_seat_price.take().is_some());
+            continue;
+        }
+        match query
+            .verified_advertised_prices(
+                &requirements,
+                MgDiscoveryOptions::with_timeout(GOING_SEAT_PRICE_TIMEOUT),
+            )
+            .await
+        {
+            Ok(prices) => {
+                let price = GoingSeatPrice::from_prices(
+                    prices
+                        .into_iter()
+                        .filter(|price| price.mg_id != own)
+                        .map(|price| price.price_msats)
+                        .collect(),
+                    now_secs(),
+                );
+                inner
+                    .presence
+                    .send_modify(|presence| presence.going_seat_price = price);
+            }
+            // The last price stands until it is too old
+            // (`GoingSeatPrice::MAX_AGE_SECS`).
+            Err(err) => tracing::warn!(%err, "reading the going seat price failed"),
+        }
+    }
+}
+
+/// Offers an FA could select beside this host: the smallest Fedi-verified
+/// federation, on this release's Fedimint minor line.
+fn going_seat_price_requirements() -> MgCandidateRequirements {
+    let core = FEDIMINTD_VERSION_0_1
+        .parse::<FedimintdVersion>()
+        .expect("the release's Fedimint version parses")
+        .core();
+    let next_minor = FedimintdVersionCore {
+        major: core.major,
+        minor: core.minor + 1,
+        patch: 0,
+    };
+    MgCandidateRequirements {
+        federation_size: FederationSize(MIN_FEDERATION_SIZE),
+        fedimintd_versions: FedimintdVersionRange::from_cores(
+            FedimintdVersionCore { patch: 0, ..core },
+            next_minor,
+        )
+        .expect("a minor line is a nonempty range"),
     }
 }
 
