@@ -546,6 +546,15 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guardian_link: Option<bool>,
 
+    /// Whether MGs forward web UIs on their host to the linked phone, on top
+    /// of `guardian_link`, which must also be on. Optional on the wire:
+    /// absent, the Manifold environment's default applies (on in development
+    /// and staging, off in production). Off closes open forward connections
+    /// and leaves notifications and recovery approval working
+    /// ([`SPEC-guardian-link`](../../mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardian_link_forward: Option<bool>,
+
     /// Whether MGs offer bring-your-own guardians: setup without a badge to a
     /// host being set up, and guardian codes to a host that has a badge. A
     /// host already running without a badge keeps its guardian codes either
@@ -659,6 +668,7 @@ pub struct AdmittedFeaturePolicy {
     max_pressure_percent: MaxPressurePercent,
     guardian_transfer_v2: Option<bool>,
     guardian_link: Option<bool>,
+    guardian_link_forward: Option<bool>,
     badgeless_mg: Option<bool>,
     aleph_idle_round_delay_ms: Option<u64>,
     iroh_legacy_timeouts: bool,
@@ -932,6 +942,7 @@ impl FeaturePolicy {
             max_pressure_percent,
             guardian_transfer_v2: content.guardian_transfer_v2,
             guardian_link: content.guardian_link,
+            guardian_link_forward: content.guardian_link_forward,
             badgeless_mg: content.badgeless_mg,
             aleph_idle_round_delay_ms,
             iroh_legacy_timeouts: content.iroh_legacy_timeouts.unwrap_or(false),
@@ -1044,6 +1055,14 @@ impl AdmittedFeaturePolicy {
     #[must_use]
     pub fn guardian_link(&self) -> Option<bool> {
         self.guardian_link
+    }
+
+    /// Return the published guardian-link forward flag. `None` when the
+    /// event omits it; the Manifold environment then supplies the default
+    /// (`ManifoldEnvironment::guardian_link_forward`).
+    #[must_use]
+    pub fn guardian_link_forward(&self) -> Option<bool> {
+        self.guardian_link_forward
     }
 
     /// Return the published bring-your-own-guardians flag. `None` when the

@@ -13,6 +13,8 @@
 //!   fetches a member's recovery video and approves the recovery; the fleet
 //!   finds the seat holding it and calls its `fedimintd` with the seat's own
 //!   API password, which never leaves the MG.
+//! - **Host web UIs.** That endpoint alone may also open web UIs on the host
+//!   ([`crate::guardian_link_forward`]).
 //! - **Attention.** [`Fleet::attention_reasons`] derives the coarse set of
 //!   reasons the operator should look from what the daemon already holds:
 //!   the latest readiness report (the Health page's checks), the
@@ -33,10 +35,10 @@ use std::time::Duration;
 use fedi_decentralized_domain::{AdmittedFeaturePolicy, ProtocolV1};
 use fedi_decentralized_service_manifold_guardian::{
     ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, DEVICE_LABEL_MAX_CHARS,
-    DkgCompletionCallback, DkgCompletionCallbackInput, GetSocialRecoveryVideoRequest,
-    GetSocialRecoveryVideoResponse, GuardianLinkError, GuardianLinkInvite, GuardianLinkResult,
-    GuardianLinkService, GuardianLinkServiceServer, LinkDeviceRequest, LinkDeviceResponse,
-    LinkSecret, SocialRecoveryId,
+    DkgCompletionCallback, DkgCompletionCallbackInput, ForwardRefusal,
+    GetSocialRecoveryVideoRequest, GetSocialRecoveryVideoResponse, GuardianLinkError,
+    GuardianLinkInvite, GuardianLinkResult, GuardianLinkService, GuardianLinkServiceServer,
+    LinkDeviceRequest, LinkDeviceResponse, LinkSecret, SocialRecoveryId,
 };
 use fedi_iroh_rpc::iroh::EndpointId;
 use fedi_iroh_rpc::{RpcConnectionContext, RpcError, RpcResult, RpcServiceHandler};
@@ -91,6 +93,9 @@ pub(crate) struct GuardianLinkState {
     offer: Mutex<Option<LinkOffer>>,
     /// Wakes the notifier after a link, a revoke, or a new readiness report.
     pub(crate) changed: tokio::sync::Notify,
+    /// Ticks on every link, revoke and terminal delivery, so an open forward
+    /// connection checks whether its device is still the linked one.
+    pub(crate) linked_device: watch::Sender<()>,
 }
 
 /// Whether the guardian link can be used on this MG.
@@ -133,7 +138,7 @@ impl Fleet {
     /// The `guardian_link` flag of the setup-payment policy this MG holds,
     /// or, without one, its Manifold environment's default
     /// ([`SPEC-guardian-link`](../../specs/SPEC-guardian-link.md)).
-    fn guardian_link_enabled(&self) -> bool {
+    pub(crate) fn guardian_link_enabled(&self) -> bool {
         self.guardian_link_enabled_by(self.feature_policy().as_ref())
     }
 
@@ -238,7 +243,59 @@ impl Fleet {
         *self.guardian_link.offer.lock().expect("offer lock") = None;
         let removed = self.db().delete_guardian_link().await?;
         self.guardian_link.changed.notify_one();
+        self.guardian_link.linked_device.send_replace(());
         Ok(removed)
+    }
+
+    /// Whether `caller` may use the forward now: it is the endpoint the
+    /// linked device linked from, and both the guardian link and its forward
+    /// are on. The device is
+    /// checked first, so anyone else gets [`ForwardRefusal::NotLinked`]
+    /// whatever the policy says.
+    pub(crate) async fn forward_refusal(
+        &self,
+        caller: &iroh::EndpointId,
+    ) -> Option<ForwardRefusal> {
+        let linked = match self.db().guardian_link().await {
+            Ok(link) => link.and_then(|link| link.device_endpoint_id),
+            Err(error) => {
+                tracing::warn!(%error, "guardian link forward could not read the link");
+                None
+            }
+        };
+        if linked.as_ref() != Some(caller) {
+            return Some(ForwardRefusal::NotLinked);
+        }
+        if !self.guardian_link_enabled() || !self.guardian_link_forward_enabled() {
+            return Some(ForwardRefusal::Disabled);
+        }
+        None
+    }
+
+    /// The `guardian_link_forward` flag of the setup-payment policy this MG
+    /// holds, or, without one, its Manifold environment's default: the
+    /// forward's own switch, on top of [`Self::guardian_link_enabled`].
+    fn guardian_link_forward_enabled(&self) -> bool {
+        let policy = self.feature_policy();
+        self.config().manifold_environment.guardian_link_forward(
+            policy
+                .as_ref()
+                .and_then(|policy| policy.guardian_link_forward()),
+        )
+    }
+
+    /// Changes that can revoke an open forward connection: a link or revoke,
+    /// and the feature policy.
+    pub(crate) fn forward_gate_changes(
+        &self,
+    ) -> (
+        watch::Receiver<()>,
+        Option<watch::Receiver<Option<AdmittedFeaturePolicy>>>,
+    ) {
+        (
+            self.guardian_link.linked_device.subscribe(),
+            self.feature_policy_changes(),
+        )
     }
 
     /// Validate a device's hook against the deployment's gateway origin.
@@ -375,6 +432,9 @@ impl Fleet {
                 self.db()
                     .record_guardian_link_terminal(link.linked_at_ms, reason)
                     .await?;
+                // The terminal link holds no device key any more: an open
+                // forward connection from it must fail the gate now.
+                self.guardian_link.linked_device.send_replace(());
                 tracing::warn!(
                     reason = reason.as_str(),
                     "guardian link hook rejected for good; the phone must relink"
@@ -664,6 +724,7 @@ impl GuardianLinkService for GuardianLinkRpc {
             .await
             .map_err(|error| internal("link_device", &error))?;
         self.fleet.guardian_link.changed.notify_one();
+        self.fleet.guardian_link.linked_device.send_replace(());
         tracing::info!("guardian link established");
         Ok(LinkDeviceResponse {
             version: ProtocolV1,

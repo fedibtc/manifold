@@ -521,6 +521,21 @@ fn a_published_guardian_transfer_v2_flag_wins_over_the_environment_default() {
 }
 
 #[test]
+fn a_published_guardian_link_forward_flag_wins_over_the_environment_default() {
+    for environment in [
+        ManifoldEnvironment::Development,
+        ManifoldEnvironment::Staging,
+        ManifoldEnvironment::Production,
+    ] {
+        assert!(environment.guardian_link_forward(Some(true)));
+        assert!(!environment.guardian_link_forward(Some(false)));
+    }
+    assert!(ManifoldEnvironment::Development.guardian_link_forward(None));
+    assert!(ManifoldEnvironment::Staging.guardian_link_forward(None));
+    assert!(!ManifoldEnvironment::Production.guardian_link_forward(None));
+}
+
+#[test]
 fn a_published_guardian_link_flag_wins_over_the_environment_default() {
     for environment in [
         ManifoldEnvironment::Development,

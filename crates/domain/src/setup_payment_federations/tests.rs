@@ -67,6 +67,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             max_pressure_percent: None,
             guardian_transfer_v2: None,
             guardian_link: None,
+            guardian_link_forward: None,
             badgeless_mg: None,
             aleph_idle_round_delay_ms: None,
             iroh_legacy_timeouts: None,
@@ -275,6 +276,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 max_pressure_percent: None,
                 guardian_transfer_v2: None,
                 guardian_link: None,
+                guardian_link_forward: None,
                 badgeless_mg: None,
                 aleph_idle_round_delay_ms: None,
                 iroh_legacy_timeouts: None,
@@ -1051,6 +1053,26 @@ fn guardian_transfer_v2_is_absent_unless_the_policy_sets_it() {
     );
     assert_eq!(
         admitted(r#","guardian_transfer_v2":"yes""#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
+#[test]
+fn guardian_link_forward_is_absent_unless_the_policy_sets_it() {
+    let raw = |field: &str| {
+        format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+        )
+    };
+    let admitted = |field: &str| AdmittedSetupPaymentFederations::parse(raw(field).as_bytes());
+    let forward = |field: &str| admitted(field).unwrap().features().guardian_link_forward();
+    assert_eq!(forward(""), None);
+    // Independent of `guardian_link`.
+    assert_eq!(forward(r#","guardian_link":true"#), None);
+    assert_eq!(forward(r#","guardian_link_forward":false"#), Some(false));
+    assert_eq!(forward(r#","guardian_link_forward":true"#), Some(true));
+    assert_eq!(
+        admitted(r#","guardian_link_forward":"yes""#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
     );
 }
