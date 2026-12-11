@@ -412,7 +412,7 @@ impl Harness {
     }
 
     /// Install one more issuer authority, so a test can badge operators from
-    /// different issuers the way the FA's round-robin bucketing produces them.
+    /// different issuers the way the FA's per-issuer seat cap produces them.
     ///
     /// `index` selects a distinct attester identity.
     async fn install_issuer(&self, index: u8) -> anyhow::Result<TestIssuer> {
@@ -1545,8 +1545,8 @@ async fn all_trusted_fails_with_any_untrusted_identity() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn all_trusted_pools_badges_across_accepted_attesters() -> anyhow::Result<()> {
-    // The shape the FA produces: it seats operators round-robin across issuer
-    // buckets, so three seats commonly carry badges from more than one issuer
+    // The shape the FA produces: it caps the seats one issuer may hold, so
+    // three seats commonly carry badges from more than one issuer
     // and no single issuer covers them all. Every operator is vouched for by
     // an accepted attester, so `all_trusted` is satisfied.
     let harness = Harness::new("pooled-all-trusted", 3, 2, &[&[0], &[1], &[2]]).await?;

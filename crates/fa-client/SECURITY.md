@@ -104,13 +104,14 @@ and signature, document proof and the payload-author identity rule,
 per-author NIP-01 replacement, freshness, and eligibility — cheap local
 checks only. Relay-backed PeerBadge verification deliberately does not run
 over that pool: it runs lazily in `src/selection.rs`, in selection order,
-inside the ranked round-robin walk, so attacker-authored advertisements
+inside the randomized selection walk, so attacker-authored advertisements
 cannot multiply verifier round trips beyond the walk they pollute. An
 `EligibleMgCandidate` therefore carries publisher *claims* — including
-the claimed bucketing issuer — and must never be treated as a trust
+the claimed issuer the per-issuer seat cap counts — and must never be
+treated as a trust
 conclusion; the walk binds each verified badge subject to the
 authenticated event author and requires the verified issuer to equal the
-untrusted bucketing claim before seating a candidate. The sealed
+untrusted issuer claim before seating a candidate. The sealed
 `EligibleMgCandidate`/`VerifiedCandidate`/`VerifiedBadgeFacts` types mean
 a consumer can neither construct a trust conclusion nor smuggle an
 unadmitted advertisement into selection.
@@ -150,7 +151,7 @@ content on open-write relays, and the enumeration bounds are resource
 hygiene against publisher volume, not defenses against the relay itself.
 
 A probing selection walk (`FaClient` previews always; a `MgSelectionQuery`
-holding a connector) dials only reached, badge-verified, non-duplicate
+holding a connector) dials only drawn, badge-verified, non-duplicate
 candidates' self-attested locators, so advertisement spam cannot multiply
 dials beyond the verifier round trips it already costs. The live
 `GetAvailabilityResponse` is untrusted MG-authored input consumed only by
@@ -206,16 +207,27 @@ guarantee; the transport counts one signed event once however many relays
 serve it, so caps are not eroded by relay count, though distinct spam
 events still fill the window;
 freshness tolerates zero clock skew, so a consumer with a fast clock
-rejects fresh advertisements; and the claimed-issuer bucketing key is
-publisher-controlled, so a publisher can choose its bucket — the issuer
-equality check makes a false claim cost the candidate its seat, but
-region spread remains a heuristic, not a guarantee. The advertised price used
+rejects fresh advertisements; and the claimed issuer the seat cap counts
+is publisher-controlled, so a publisher can choose which issuer's cap it
+counts against — the issuer equality check makes a false claim cost the
+candidate its seat, but region spread remains a heuristic, not a guarantee. 
+A claimed issuer outside the trusted issuer roots is dropped before the walk
+without verifier work. Advertisements that never verify cannot loosen the
+per-issuer seat cap, which rises only when too few claimed issuers remain to
+fill the seats, nor raise the price budget: the budget is 1.5 times the set
+the former round-robin walk would pick, and the walk verifies that set's
+members, and the cheap completion that lets a drawn candidate fit, before
+relying on them, so only advertisements with valid, bound badges set the
+budget or make a dearer candidate fit. Accepted: badge-valid MGs that fail
+the live probe, or that share a holder or service key with each other, can
+leave a seated candidate without a cheap completion, and the walk then
+raises the budget rather than fail; that needs a valid badge. The advertised price used
 within and across compatible DKG cohorts is likewise a publisher claim;
 the exact signed quote at formation time is the only commercial term.
 Selection also treats the locator's self-attested commitment-signing
 `service_pubkey` as an operator/failure-domain identity: after both authors
 verify, a key already held by a selected seat rejects the later author with a
-typed diagnostic and the same bucket continues. Endpoint differences cannot
+typed diagnostic and the walk draws again. Endpoint differences cannot
 turn one signing authority into independent guardians, and an unverified key
 claim cannot exclude a candidate because deduplication follows badge binding.
 Replacement preview seeds this verified walk with every retained sibling's
@@ -227,10 +239,10 @@ service keys. FA saves each selected holder for replacement checks and recovery.
 Only successfully seated candidates reserve a holder. Older saved seats lacking
 holder identities retain their existing behavior without this guarantee.
 Because the claimed price and claimed issuer are both publisher-
-controlled and rank the deterministic walk, a spam campaign can
-deliberately claim the cheapest prices in every bucket and thereby sit
-at the front of the walk, consuming its bounded verifier round trips
-before any honest candidate is reached; the safeguard is that the walk
+controlled, a spam campaign that claims a trusted issuer and the
+cheapest prices puts its advertisements in the round-robin set the walk
+verifies first, consuming its bounded verifier round trips before any
+honest candidate is reached; the safeguard is that the walk
 is deadline-bounded and a starved walk surfaces as the typed
 `SelectionPreviewTimeout` rather than a silently degraded seat set. Pool
 exhaustion before the deadline remains the typed `InsufficientMgSeats`

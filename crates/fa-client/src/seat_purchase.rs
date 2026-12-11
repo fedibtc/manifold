@@ -32,6 +32,8 @@ use fedi_decentralized_service_manifold_guardian::{
 };
 use fedimint_core::runtime::Instant;
 use nostr_sdk::PublicKey;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use stability_pool_common::Account;
 use tokio::sync::OnceCell;
 
@@ -321,6 +323,7 @@ where
             deadline,
             now,
             || fedimint_core::time::duration_since_epoch().as_secs(),
+            &mut StdRng::from_entropy(),
         )
         .await
     }

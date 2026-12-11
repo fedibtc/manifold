@@ -17,6 +17,8 @@ use fedimint_core::config::{ClientConfig, FederationId as FedimintFederationId};
 use fedimint_core::invite_code::InviteCode as FedimintInviteCode;
 use fedimint_core::runtime::{Instant, sleep, timeout};
 use futures::stream::{FuturesUnordered, StreamExt as _};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use sha2::{Digest as _, Sha256};
 use stability_pool_common::Account;
 use tokio::sync::OnceCell;
@@ -919,6 +921,7 @@ where
             deadline,
             now,
             || fedimint_core::time::duration_since_epoch().as_secs(),
+            &mut StdRng::from_entropy(),
         )
         .await
     }

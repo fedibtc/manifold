@@ -86,12 +86,63 @@ identity Fedimint itself uses: major/minor plus exact vendor, ignoring patch and
 prerelease differences. FA admits only the `fedi` vendor. It runs selection
 independently for every compatible minor line that can fill the federation,
 chooses the lowest advertised total, and prefers the newer line when totals
-tie. It then buckets that cohort by the
-untrusted claimed issuance key, sorts each bucket by advertised setup fee while
-preserving discovery order for ties, and fills seats round-robin across buckets. For example, three buckets
-`[A, B]`, `[C, D]`, and `[E, F]` yield `A, C, E, B, D, F`. The result is
-deterministic for a fixed pool but intentionally changes with the shuffled,
-changing pool to favour operator distribution.
+tie. Each cohort draws independently.
+
+Within a cohort the walk fills seats by random draws under a price budget and
+a per-issuer cap, so federations formed close together receive different
+guardians instead of the same cheapest ones. For `k` seats to fill in a
+federation of `n` (`n` for a new federation, the replaced rows for a
+replacement, one for a transfer destination):
+
+- A candidate whose claimed issuer is not one of the verifier's trusted issuer
+  roots can never verify, so it is rejected as `UntrustedClaimedIssuer`
+  before the walk, without verifier work, and counts toward neither the cap
+  nor the budget.
+
+- One untrusted claimed issuer may hold at most `max(1, (n - 1) / 3)` seats,
+  the number of faulty guardians the federation tolerates, counting the seats
+  a replacement or transfer keeps. The cap rises by one only while the filled
+  seats and the candidates not yet drawn have too few claimed issuers to fill
+  `k` seats under it. Price never loosens it.
+- The seats may cost at most 1.5 times the round-robin set: the `k` seats the
+  former walk would pick from the filled seats and the candidates not yet
+  drawn, bucketed by claimed issuer in issuer-key order, each bucket cheapest
+  first, one seat per bucket per pass. Before this set sets the budget, the
+  walk verifies the badges of its unverified members; one that fails is
+  rejected and leaves the pool, and the set is recomputed. Verified facts are
+  kept, so a member drawn later is not verified again; its duplicate and probe
+  checks still run when it is drawn. The budget only rises. If the filled
+  seats plus their cheapest completion under the cap would exceed it, it rises
+  to that sum, so selection fills wherever an exhaustive walk would.
+- A drawn candidate fits only through the cheapest completion of the other
+  seats, so before seating it the walk also verifies that completion's
+  members, rejecting failures and those whose service key or holder a filled
+  seat already holds, and draws again. An advertisement that never verifies
+  therefore cannot make a dearer candidate fit.
+
+Another advertisement only adds room under the cap, so it cannot loosen it.
+The round-robin set is not monotone: an extra advertisement in a bucket that
+would otherwise run out takes that bucket's next turn, however dear. Verifying
+the set's and the completions' members first means only advertisements with
+valid, bound badges can set the budget or make a candidate fit, at the cost of
+verifying candidates that are never seated, within the same deadline. With
+only badge failures among the rejections, the seats cost at most 1.5 times
+the round-robin set of the badge-valid candidates. Candidates with valid
+badges that later fail the probe, or share a holder or service key with each
+other, can still leave a seated candidate without a cheap completion; the
+budget then rises as above rather than fail, so the total can exceed 1.5
+times.
+
+Each draw is uniform among the candidates under the cap whose seat, with the
+filled seats and the cheapest completion of the rest from the remaining pool
+under the cap, fits the budget. The cheapest completion under a per-issuer cap
+is a partition matroid, so taking the cheapest candidates while respecting the
+cap is exact. When the pool is smaller than the seats left, every candidate
+fits, so the shortfall still reports how many seats verified. A replacement or
+transfer reads each kept seat's claimed issuer from that MG's own advertisement
+in the same discovery run; a kept MG without a current eligible advertisement
+counts toward no issuer. A transfer counts every current seat, since the
+guardian that moves is chosen after its destination.
 The preview rejection summary combines static non-admissions from the complete
 enumeration with badge, key, and live failures encountered while producing the
 chosen cohort. Failures from incomplete or more expensive cohorts are omitted;
@@ -100,7 +151,7 @@ they neither explain nor affect the displayed selection.
 Every selected seat must have a PeerBadge that verifies through a configured
 trusted issuer root, meets the environment minimum trust level, binds its Holder
 subject to the authenticated advertisement author, and has a verified issuer
-equal to the untrusted bucketing issuer. The first verified author reached owns
+equal to the untrusted claimed issuer the cap counts. The first verified author drawn owns
 each commitment-signing `service_pubkey`; another author with that key is
 rejected as `DuplicateServicePubkey`. Seats of a code-based federation are not
 selected: they come from operator-issued SeatGrants
@@ -118,14 +169,15 @@ holder uniqueness in its database transaction. Older saved seats without holder
 identities remain usable but cannot provide this guarantee; FA does not fetch
 their missing identities.
 
-Badge verification is deferred from discovery to the ranked walk. For each
-reached candidate it examines at most four
+Badge verification is deferred from discovery to the walk. For each drawn
+candidate it examines at most four
 (`MG_ADVERTISEMENT_MAX_HOLDER_AUTHORIZATIONS`) envelopes and seats the first
-one that passes all bindings. A failure or duplicate does not give up the
-bucket's turn: it continues until it seats a candidate or exhausts the bucket.
-This bounds normal work by reached candidates rather than the whole untrusted
-pool, but adversarial cheap candidates can consume the complete deadline before
-an honest candidate is verified. The resulting timeout, rather than a late pool
+one that passes all bindings. A failure or duplicate leaves the pool and the
+walk draws again. This bounds normal work by the round-robin set and the drawn
+candidates rather than the whole untrusted pool, but adversarial cheap
+candidates claiming trusted issuers sit in the round-robin set, so the walk
+verifies them first, and they can consume the complete deadline before an
+honest candidate is verified. The resulting timeout, rather than a late pool
 shortfall, is the property in
 [CLAIM-fa-client-selection-deadline](./CLAIM-fa-client-selection-deadline.md).
 
@@ -183,3 +235,11 @@ to `Idle`.
 Replacement discovery keeps the original FA range but admits only the persisted
 DKG identity. Recovery accepts stored or refreshed quotes only when their exact
 build remains inside that range and major/minor/vendor identity.
+
+## Alternatives
+
+Filling seats cheapest first, round-robin across claimed-issuer buckets, made
+the seat set a function of the price list: the discovery shuffle broke only
+exact ties, so federations formed close together received nearly the same
+guardians and shared their outages. Sampling uniformly over every valid seat
+set would need enumerating them; the sequential draw needs no enumeration.
