@@ -112,13 +112,22 @@ replacement, one for a transfer destination):
   rejected and leaves the pool, and the set is recomputed. Verified facts are
   kept, so a member drawn later is not verified again; its duplicate and probe
   checks still run when it is drawn. The budget only rises. If the filled
-  seats plus their cheapest completion under the cap would exceed it, it rises
-  to that sum, so selection fills wherever an exhaustive walk would.
+  seats plus their cheapest completion under the cap would exceed it, the
+  next draw uses that sum instead, so price never stops the walk while the
+  pool can fill the seats under the cap. That completion may hold candidates
+  not yet verified, so it does not raise the budget for later draws: a dear
+  candidate that fails its badge leaves no trace in the budget.
 - A drawn candidate fits only through the cheapest completion of the other
   seats, so before seating it the walk also verifies that completion's
   members, rejecting failures and those whose service key or holder a filled
-  seat already holds, and draws again. An advertisement that never verifies
-  therefore cannot make a dearer candidate fit.
+  seat already holds. A verified member leaves the pool unchanged, so the walk
+  keeps its draw; it draws again only after a rejection. An advertisement
+  that never verifies therefore cannot make a dearer candidate fit, and
+  verifying a completion does not favour candidates whose completion was
+  verified earlier.
+- When a seat is filled, every verified candidate whose service key or badge
+  holder that seat now holds is rejected at once, so it can neither set the
+  budget nor complete a set it can never join.
 
 Another advertisement only adds room under the cap, so it cannot loosen it.
 The round-robin set is not monotone: an extra advertisement in a bucket that
@@ -131,7 +140,10 @@ the round-robin set of the badge-valid candidates. Candidates with valid
 badges that later fail the probe, or share a holder or service key with each
 other, can still leave a seated candidate without a cheap completion; the
 budget then rises as above rather than fail, so the total can exceed 1.5
-times.
+times. Nor does the walk search over such overlaps: when MGs share a holder
+with one MG and a service key with another, seating one can block two that
+another order would both seat, so the walk can fill fewer seats than an
+exhaustive search of the pool.
 
 Each draw is uniform among the candidates under the cap whose seat, with the
 filled seats and the cheapest completion of the rest from the remaining pool

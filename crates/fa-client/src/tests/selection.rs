@@ -1776,16 +1776,199 @@ fn seat_draw_raises_the_budget_rather_than_strand_a_filled_seat() {
     // A filled seat costs 1,000 and three free-ish candidates remain. The
     // round-robin pair takes each issuer's cheapest, 1 and 1, so 1.5 times
     // it is 3, below the 1,001 the filled seat and the cheapest completion
-    // cost. The budget rises to 1,001, so the cheapest candidates still
+    // cost. This draw may spend 1,001, so the cheapest candidates still
     // complete the set: selection never fails where an exhaustive walk
-    // would fill.
+    // would fill. The budget kept for later draws stays 3, since the
+    // completion is not yet verified.
     let issuers = [1, 2].map(|index| issuer_keys(index).public_key());
     let mut draw = SeatDraw::new(2, FederationSize(MIN_FEDERATION_SIZE), BTreeMap::new());
     draw.seat(1_000, issuers[0]);
     let pool = [(1, issuers[0]), (1, issuers[1]), (2, issuers[1])];
 
     assert_eq!(draw.fitting(&pool), vec![0, 1]);
-    assert_eq!(draw.budget_msats(), 1_001);
+    assert_eq!(draw.budget_msats(), 3);
+}
+
+/// The two issuers `issuer_keys(1)` and `issuer_keys(2)`, lower key first.
+fn ordered_issuer_pair() -> [Keys; 2] {
+    let mut issuers = [issuer_keys(1), issuer_keys(2)];
+    issuers.sort_by_key(Keys::public_key);
+    issuers
+}
+
+#[tokio::test]
+async fn a_dear_candidate_that_fails_its_badge_leaves_no_trace_in_the_budget() {
+    // One replacement seat in a federation of seven, whose cap is two. The
+    // lower issuer already holds two retained seats, so its own MGs at 1,000
+    // and 10,000 cannot fill the seat under the cap, and the round-robin set,
+    // its MG at 1,000, puts the budget at 1,500. Only the other issuer's MG
+    // at 100,000 fits under the cap, so this one draw may spend 100,000. It
+    // fails its badge, the cap then rises, and the budget must be 1,500
+    // again: the MG at 10,000 never seats.
+    let [crowded, other] = ordered_issuer_pair();
+    let cheap = mg_keys(1);
+    let dear = mg_keys(2);
+    let failing = mg_keys(3);
+    let candidates = eligible(vec![
+        issuer_ad(&cheap, &crowded, 1_000, 1),
+        issuer_ad(&dear, &crowded, 10_000, 1),
+        issuer_ad(&failing, &other, 100_000, 1),
+    ])
+    .await;
+
+    for seed in 0..32 {
+        let mut rejected = Vec::new();
+        let seats = select_mg_seats(
+            &StubBadgeVerifier::rejecting(failing.public_key()),
+            &AdOnlySelection,
+            &preview_request(7),
+            &fedimintd_version().dkg_version(),
+            candidates.clone(),
+            FederationSize(1),
+            BTreeMap::new(),
+            BTreeSet::new(),
+            BTreeMap::from([(crowded.public_key(), 2)]),
+            generous_deadline(),
+            &mut rejected,
+            &mut StdRng::seed_from_u64(seed),
+        )
+        .await;
+        assert_eq!(rejected.len(), 1, "seed {seed}");
+        assert_eq!(rejected[0].author, failing.public_key(), "seed {seed}");
+        assert_eq!(seats.len(), 1, "seed {seed}");
+        assert_eq!(
+            seats[0].candidate().mg_id(),
+            cheap.public_key(),
+            "seed {seed}: the seat must cost at most 1.5 times 1,000",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_verified_candidate_sharing_a_filled_seats_holder_cannot_complete_a_set() {
+    // Three seats in a federation of seven, whose cap is two. The lower
+    // issuer offers MGs at 0 and 2,000, the higher at 0, 1,000 and 2,900,
+    // and both free MGs share one badge holder. Both are verified for the
+    // first budget, 1.5 times 0 + 0 + 2,000. Once either free MG seats, the
+    // other can never seat; were it still counted, the MG at 2,900 could fit
+    // beside it and force the MG at 2,000 into the set. Rejected at once, it
+    // leaves a round-robin set of 3,000, so the seats cost at most 4,500.
+    // A walk that seats the MG at 2,900 first is not this case: it fits
+    // beside both free MGs, which only a joint check of the completion
+    // would catch, so the bound is checked on walks that seat a free MG
+    // first.
+    let [lower, higher] = ordered_issuer_pair();
+    let holder = holder_keys();
+    let shared_holder_ad = |mg: &Keys, issuer: &Keys| {
+        ad_event(
+            mg,
+            priced_payload(
+                mg,
+                vec![envelope_with_issuer(&holder, mg.public_key(), issuer)],
+                0,
+                1,
+            ),
+        )
+    };
+    let candidates = eligible(vec![
+        shared_holder_ad(&mg_keys(1), &lower),
+        issuer_ad(&mg_keys(2), &lower, 2_000, 1),
+        shared_holder_ad(&mg_keys(3), &higher),
+        issuer_ad(&mg_keys(4), &higher, 1_000, 1),
+        issuer_ad(&mg_keys(5), &higher, 2_900, 1),
+    ])
+    .await;
+
+    let mut free_first = 0;
+    for seed in 0..64 {
+        let mut rejected = Vec::new();
+        let seats = select_mg_seats(
+            &StubBadgeVerifier::default(),
+            &AdOnlySelection,
+            &preview_request(7),
+            &fedimintd_version().dkg_version(),
+            candidates.clone(),
+            FederationSize(3),
+            BTreeMap::new(),
+            BTreeSet::new(),
+            BTreeMap::new(),
+            generous_deadline(),
+            &mut rejected,
+            &mut StdRng::seed_from_u64(seed),
+        )
+        .await;
+        assert_eq!(seats.len(), 3, "seed {seed}");
+        if seats[0].advertised_price_msats() == 0 {
+            free_first += 1;
+            let total = seats
+                .iter()
+                .map(crate::SelectedMgSeat::advertised_price_msats)
+                .sum::<u64>();
+            assert!(total <= 4_500, "seed {seed}: {total} > 4,500");
+        }
+        assert_eq!(rejected.len(), 1, "seed {seed}: {rejected:?}");
+        assert!(matches!(
+            rejected[0].reason,
+            AdvertisementRejection::DuplicateBadgeHolder
+        ));
+    }
+    assert!(
+        free_first >= 16,
+        "only {free_first} walks seat a free MG first"
+    );
+}
+
+#[tokio::test]
+async fn verifying_a_completion_does_not_bias_the_draw() {
+    // Two seats from three issuers' MGs at 100, 100 and 50, lowest issuer
+    // first. Every MG fits beside any other, so each must take the first
+    // seat with probability 1/3. The round-robin set, the first two, is
+    // verified before the first draw; the cheapest completion of either of
+    // them is the third, which is verified after the draw. Drawing again
+    // after that verification would seat the third first with 5/9.
+    let mut issuers = [issuer_keys(1), issuer_keys(2), issuer_keys(3)];
+    issuers.sort_by_key(Keys::public_key);
+    let mgs = [mg_keys(1), mg_keys(2), mg_keys(3)];
+    let candidates = eligible(vec![
+        issuer_ad(&mgs[0], &issuers[0], 100, 1),
+        issuer_ad(&mgs[1], &issuers[1], 100, 1),
+        issuer_ad(&mgs[2], &issuers[2], 50, 1),
+    ])
+    .await;
+
+    // Over 3,000 fixed seeds each MG should seat first about 1,000 times,
+    // with a standard deviation near 26; the biased draw gives the third
+    // about 1,667. The seeds are fixed, so the check is deterministic.
+    const RUNS: u64 = 3_000;
+    let mut first_seats = BTreeMap::<PublicKey, u64>::new();
+    for seed in 0..RUNS {
+        let mut rejected = Vec::new();
+        let seats = select_mg_seats(
+            &StubBadgeVerifier::default(),
+            &AdOnlySelection,
+            &preview_request(MIN_FEDERATION_SIZE),
+            &fedimintd_version().dkg_version(),
+            candidates.clone(),
+            FederationSize(2),
+            BTreeMap::new(),
+            BTreeSet::new(),
+            BTreeMap::new(),
+            generous_deadline(),
+            &mut rejected,
+            &mut StdRng::seed_from_u64(seed),
+        )
+        .await;
+        assert_eq!(seats.len(), 2, "seed {seed}");
+        assert!(rejected.is_empty(), "seed {seed}");
+        *first_seats.entry(seats[0].candidate().mg_id()).or_insert(0) += 1;
+    }
+    for mg in &mgs {
+        let count = first_seats.get(&mg.public_key()).copied().unwrap_or(0);
+        assert!(
+            count.abs_diff(RUNS / 3) <= 150,
+            "{count} of {RUNS} first seats, not about a third: {first_seats:?}",
+        );
+    }
 }
 
 #[test]
@@ -1837,15 +2020,16 @@ fn seat_draw_matches_an_exhaustive_search() {
             assert_eq!(draw.issuer_cap(), cap, "case {case}");
 
             // The budget: 1.5 times the round-robin set from the filled seats
-            // and the pool, or the filled seats plus their cheapest
-            // completion under the cap, whichever is higher, and never lower
-            // than before.
+            // and the pool, never lower than before. This draw alone may
+            // also spend the filled seats plus their cheapest completion
+            // under the cap, whichever is higher; that never carries over.
             let baseline_pool = seated.iter().chain(&pool).copied().collect::<Vec<_>>();
             let baseline = round_robin_oracle(&baseline_pool, seats_to_fill);
             let completion =
                 cheapest_capped(&pool, remaining, &held, cap).expect("the cap admits one");
-            budget = budget.max(baseline * 3 / 2).max(seated_msats + completion);
+            budget = budget.max(baseline * 3 / 2);
             assert_eq!(draw.budget_msats(), budget, "case {case}");
+            let draw_budget = budget.max(seated_msats + completion);
 
             let fits = (0..pool.len())
                 .filter(|&candidate| {
@@ -1856,7 +2040,7 @@ fn seat_draw_matches_an_exhaustive_search() {
                         &held,
                         cap,
                         seated_msats,
-                        budget,
+                        draw_budget,
                     )
                 })
                 .collect::<Vec<_>>();

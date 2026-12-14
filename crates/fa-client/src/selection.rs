@@ -1557,9 +1557,11 @@ impl SeatDraw {
     /// under it at any price; another advertisement only adds room, so it
     /// never loosens the cap. Then the budget rises to 1.5 times the total of
     /// the round-robin set ([`Self::round_robin`]), whose pool members the
-    /// walk has verified, and to the filled seats plus their cheapest
-    /// completion under the cap if that is higher, so some candidate always
-    /// fits. A candidate fits when it is under the cap and the filled seats,
+    /// walk has verified. For this draw alone the budget also covers the
+    /// filled seats plus their cheapest completion under the cap if that is
+    /// higher, so some candidate always fits; that completion may hold
+    /// unverified candidates, so it does not raise the budget for later
+    /// draws. A candidate fits when it is under the cap and the filled seats,
     /// the candidate, and the cheapest completion of the remaining seats from
     /// the rest of the pool under the cap cost at most the budget. When the pool is smaller than the seats left to fill the walk
     /// cannot complete, and every candidate fits, so the walk still examines
@@ -1608,12 +1610,14 @@ impl SeatDraw {
                 .iter()
                 .map(|&price| u128::from(price))
                 .sum::<u128>();
-        self.budget_msats = self
-            .budget_msats
-            .max(baseline_msats * 3 / 2)
-            .max(cheapest_completion);
+        // Only the verified round-robin set raises the budget for good. The
+        // cheapest completion may hold unverified candidates, so it widens
+        // this draw alone: were it kept, a dear candidate that later fails
+        // its badge would leave its price as the budget.
+        self.budget_msats = self.budget_msats.max(baseline_msats * 3 / 2);
+        let budget_msats = self.budget_msats.max(cheapest_completion);
 
-        let fitting = self.fitting_under_cap(pool, cap, seated_msats, remaining);
+        let fitting = self.fitting_under_cap(pool, cap, seated_msats, remaining, budget_msats);
         debug_assert!(!fitting.is_empty(), "the cheapest completion fits");
         fitting
     }
@@ -1645,7 +1649,7 @@ impl SeatDraw {
         union
     }
 
-    /// Candidates that fit the current budget under `cap`.
+    /// Candidates that fit `budget_msats` under `cap`.
     ///
     /// The cheapest completion under a per-issuer cap is the cheapest
     /// `remaining - 1` candidates of the union of each issuer's cheapest
@@ -1659,6 +1663,7 @@ impl SeatDraw {
         cap: usize,
         seated_msats: u128,
         remaining: usize,
+        budget_msats: u128,
     ) -> Vec<usize> {
         let free = |issuer: &PublicKey| cap.saturating_sub(self.held(issuer));
         let mut by_issuer = BTreeMap::<PublicKey, Vec<usize>>::new();
@@ -1704,7 +1709,7 @@ impl SeatDraw {
             } else {
                 union_prefix_msats[completion]
             };
-            if seated_msats + u128::from(*price) + completion_msats <= self.budget_msats {
+            if seated_msats + u128::from(*price) + completion_msats <= budget_msats {
                 fitting.push(index);
             }
         }
@@ -1725,7 +1730,11 @@ impl SeatDraw {
 /// the budget, its members' badges are verified and failures rejected, so
 /// only valid badges set it; a verified member drawn later keeps its facts.
 /// Likewise the cheapest completion that lets a drawn candidate fit is
-/// verified before the candidate is seated.
+/// verified before the candidate is seated; the walk keeps its draw while
+/// that completion verifies and draws again only after a rejection, so every
+/// fitting candidate is equally likely. Once a seat is filled, verified
+/// candidates sharing its service key or badge holder are rejected at once,
+/// so they neither set the budget nor complete a set.
 /// Each drawn candidate leaves the pool and runs the checks in order: badge verification bound to the advertisement author and to
 /// its claimed issuer, the duplicate service key, the duplicate badge
 /// holder, then the live availability probe. A candidate failing any of
@@ -1772,6 +1781,11 @@ pub(crate) async fn select_mg_seats(
     );
     // Badge facts of pool candidates verified for the budget before drawn.
     let mut verified: Vec<Option<VerifiedBadgeFacts>> = vec![None; pool.len()];
+    // The candidate drawn for the next seat, kept while its cheapest
+    // completion verifies. Each successful verification leaves the pool,
+    // and so the fitting set, unchanged: drawing again would favour the
+    // candidates whose completion was already verified.
+    let mut drawn: Option<usize> = None;
     let mut seats = Vec::new();
     while seats.len() < needed {
         let offers = pool
@@ -1781,17 +1795,15 @@ pub(crate) async fn select_mg_seats(
         // Only advertisements whose badges verify may set the budget, or make
         // a dearer candidate fit by completing the set cheaply. Verify the
         // round-robin set's unverified members, then the drawn candidate's
-        // cheapest completion, one at a time, dropping each that fails, and
-        // draw again after every verification.
+        // cheapest completion, one at a time, and draw again only after a
+        // rejection changes the pool.
         let baseline = draw.baseline_members(&offers);
-        let drawn = if baseline.iter().all(|&member| verified[member].is_some()) {
+        if drawn.is_none() && baseline.iter().all(|&member| verified[member].is_some()) {
             let Some(&index) = draw.fitting(&offers).choose(rng) else {
                 break;
             };
-            Some(index)
-        } else {
-            None
-        };
+            drawn = Some(index);
+        }
         let unverified = match drawn {
             None => baseline,
             Some(index) => draw.completion_members(&offers, index),
@@ -1812,6 +1824,7 @@ pub(crate) async fn select_mg_seats(
             match badge {
                 Ok(badge) => verified[member] = Some(badge),
                 Err(reason) => {
+                    drawn = None;
                     let expired = matches!(reason, AdvertisementRejection::DeadlineExpired);
                     let candidate = pool.swap_remove(member);
                     verified.swap_remove(member);
@@ -1826,7 +1839,9 @@ pub(crate) async fn select_mg_seats(
             }
             continue;
         }
-        let index = drawn.expect("a verified round-robin set leads to a draw");
+        let index = drawn
+            .take()
+            .expect("a verified round-robin set leads to a draw");
         let candidate = pool.swap_remove(index);
         let cached = verified.swap_remove(index);
         let badge = match cached {
@@ -1881,6 +1896,27 @@ pub(crate) async fn select_mg_seats(
         selected_service_pubkeys.insert(candidate.locator.service_pubkey, candidate.mg_id);
         selected_holders.insert(badge.holder);
         draw.seat(candidate.advertised_price_msats, candidate.claimed_issuer);
+        // A candidate verified before this seat may share its service key or
+        // badge holder and so can never seat. Reject it now, before it sets
+        // the budget or completes a set it can never join.
+        for member in (0..pool.len()).rev() {
+            let Some(badge) = &verified[member] else {
+                continue;
+            };
+            if let Some(reason) = duplicate_of_seated(
+                &pool[member],
+                badge,
+                &selected_service_pubkeys,
+                &selected_holders,
+            ) {
+                let duplicate = pool.swap_remove(member);
+                verified.swap_remove(member);
+                rejected.push(RejectedAdvertisement {
+                    author: duplicate.mg_id,
+                    reason,
+                });
+            }
+        }
         seats.push(SelectedMgSeat {
             candidate: VerifiedCandidate {
                 mg_id: candidate.mg_id,
