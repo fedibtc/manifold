@@ -189,6 +189,16 @@ def summarize(samples, phase):
     row["p2p_connections_total"] = sum(peers)
     row["api_connections_per_seat"] = statistics.mean(api_conns) if api_conns else None
     row["session_secs_median"] = statistics.median(sessions) if sessions else None
+    # Rounds per second from incoming peer messages (about one per peer per
+    # round), and the session length that implies at 3600 rounds.
+    rates = []
+    for seat, after in m1["metrics"].items():
+        before = m0["metrics"].get(seat, {})
+        for key, value in after.items():
+            if key.startswith("fm_peer_messages_total") and 'direction="incoming"' in key and key in before:
+                rates.append((value - before[key]) / mdt)
+    row["rounds_per_sec"] = statistics.median(rates) if rates else None
+    row["session_secs_from_rounds"] = 3600 / row["rounds_per_sec"] if rates and row["rounds_per_sec"] else None
     row["ordering_latency_ms_mean"] = statistics.mean(ordering) * 1000 if ordering else None
     row["fed_tx_per_sec_per_fed"] = txs / mdt / max(1, n)
 
@@ -223,7 +233,7 @@ def main():
         ("io_psi_some_pct", "io some%"), ("io_psi_full_pct", "io full%"),
         ("net_rx_kib_s_total", "rx KiB/s"), ("net_tx_kib_s_total", "tx KiB/s"), ("net_kib_s_per_seat", "net/seat"),
         ("p2p_kib_s_per_seat", "p2p/seat"), ("p2p_connections_total", "p2p conns"),
-        ("session_secs_median", "session s"), ("fed_tx_per_sec_per_fed", "fed tx/s"),
+        ("session_secs_median", "session s"), ("session_secs_from_rounds", "3600/rounds s"), ("fed_tx_per_sec_per_fed", "fed tx/s"),
         ("user_ops_per_sec_per_fed", "ops ok/s"), ("cpu_cores_foreign_on_cpuset", "foreign"),
     ]
     print("| " + " | ".join(title for _, title in columns) + " |")
