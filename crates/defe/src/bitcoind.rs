@@ -305,6 +305,9 @@ zmqpubrawblock=tcp://127.0.0.1:{zmq_pub_raw_block}
 zmqpubrawtx=tcp://127.0.0.1:{zmq_pub_raw_tx}
 rpcworkqueue=1024
 rpcthreads=64
+# Bitcoin Core 32 caps concurrent RPC clients at 16 by default; one leased
+# node serves more (esplora's connection pool, several fedimintd and gateways).
+rpcmaxconnections=1024
 deprecatedrpc=warnings
 dnsseed=0
 [regtest]

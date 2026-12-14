@@ -149,7 +149,7 @@ theorem base_apply {st : State} {e : Effect} (hb : Base st) (hok : EffectOk st e
       exact seatFor_cons_isSome (hb.claimSound q' hq')
     · intro q' s' hq'
       obtain ⟨r, hr, hrs⟩ := hb.acceptSound q' s' hq'
-      have : q ≠ q' := fun h => by rw [h, hr] at hseat; exact Option.noConfusion hseat
+      have : q ≠ q' := fun h => by rw [h, hr] at hseat; cases hseat
       exact ⟨r, by simpa [Effect.apply, seatFor_cons_ne this] using hr, hrs⟩
   | dbRecordRefund q fed t =>
     obtain ⟨hseat, hrefund⟩ := hok
@@ -170,7 +170,7 @@ theorem base_apply {st : State} {e : Effect} (hb : Base st) (hok : EffectOk st e
         · exact Or.inr (by simpa [Effect.apply, refundFor_cons_ne (Ne.symm hq)] using h)
     · intro q' t' hq'
       obtain ⟨r, hr, hrt⟩ := hb.refundSound q' t' hq'
-      have : q ≠ q' := fun h => by rw [h, hr] at hrefund; exact Option.noConfusion hrefund
+      have : q ≠ q' := fun h => by rw [h, hr] at hrefund; cases hrefund
       exact ⟨r, by simpa [Effect.apply, refundFor_cons_ne this] using hr, hrt⟩
   | volInsertAccepted q s fi =>
     exact ⟨hb.seatUnique, hb.refundUnique, hb.disjoint, hb.claimSound, hb.acceptSound,

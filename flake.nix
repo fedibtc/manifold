@@ -2,7 +2,7 @@
   description = "Decentralized Federations";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     flake-utils.url = "github:numtide/flake-utils";
     flakebox = {
       url = "github:dpc/flakebox?rev=52e287e576e92644d04d43def75307f85b226a52";
@@ -65,7 +65,6 @@
         cacert = pkgs.cacert.override {
           blacklist = [
             "Comodo AAA Services root"
-            "emSign ECC Root CA - G3"
           ];
         };
         fedimintPkgs = import nixpkgs {
@@ -1717,14 +1716,18 @@
         # lockfile changes but the manually maintained hash does not, masking a
         # stale hash on a long-lived CI runner.
         operatorUiLockDigest = builtins.hashFile "sha256" ./operator-ui/pnpm-lock.yaml;
-        operatorUiDeps = pkgs.pnpm_9.fetchDeps {
+        # One pnpm for the build and the dev shell; operator-ui's GitHub CI
+        # (.github/workflows/operator-ui.yml) also runs pnpm 11.
+        operatorUiPnpm = pkgs.pnpm_11;
+        operatorUiDeps = pkgs.fetchPnpmDeps {
           pname = "operator-ui-${operatorUiLockDigest}";
           version = pushGatewayVersion;
           src = ./operator-ui;
-          fetcherVersion = 2;
+          pnpm = operatorUiPnpm;
+          fetcherVersion = 5;
           # Refresh whenever operator-ui/pnpm-lock.yaml changes; the build error
           # prints the replacement.
-          hash = "sha256-uG4NFzjg1dyxVQYd3aT2z9+8/NDq9/cZ02mqY/zJoUw=";
+          hash = "";
         };
 
         operatorUi = pkgs.stdenv.mkDerivation {
@@ -1733,7 +1736,8 @@
           src = ./operator-ui;
           nativeBuildInputs = [
             pkgs.nodejs_22
-            pkgs.pnpm_9.configHook
+            pkgs.pnpmConfigHook
+            operatorUiPnpm
           ];
           pnpmDeps = operatorUiDeps;
           # The MG dashboard compares this with the daemon's reported version;
@@ -1918,7 +1922,7 @@
             pkgs.cargo-nextest
             pkgs.cargo-watch
             pkgs.nodejs_22
-            pkgs.pnpm
+            operatorUiPnpm
             # aws-lc-sys (via fedimint) builds with cmake
             pkgs.cmake
             # Proof models under `lean/`; see `leanProofs`.
