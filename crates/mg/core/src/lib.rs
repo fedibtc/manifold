@@ -30,6 +30,7 @@ pub mod fedimintd_features;
 pub mod fleet;
 pub mod guardian_fee;
 pub mod guardian_link;
+pub mod guardian_link_forward;
 pub mod host_pressure;
 pub mod identity;
 pub mod legacy_layout;

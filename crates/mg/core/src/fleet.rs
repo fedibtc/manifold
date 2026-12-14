@@ -695,6 +695,16 @@ impl Fleet {
             .and_then(|policy| policy.borrow().clone())
     }
 
+    /// The admitted feature policy as it changes, or `None` before the daemon
+    /// binds it.
+    pub(crate) fn feature_policy_changes(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<Option<fedi_decentralized_domain::AdmittedFeaturePolicy>>,
+    > {
+        self.feature_policy.get().cloned()
+    }
+
     /// Whether this network offers bring-your-own guardians, from the
     /// feature policy this MG holds now, or its Manifold environment's default
     /// ([`REQ-bring-your-own-guardians`](../../../../specs/REQ-bring-your-own-guardians.md)).

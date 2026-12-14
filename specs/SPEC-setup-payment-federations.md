@@ -299,11 +299,20 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   absent from it, schedules nothing. MG and FA releases before 0.1.23 admit
   unknown fields and ignore it; later ones reject a publication with an
   invalid schedule like any other invalid field;
-- `guardian_link`, a boolean that turns on the MG's guardian link (mobile notifications)
+- `guardian_link`, a boolean that turns on the MG's guardian link (mobile notifications,
+  recovery approval, and with `guardian_link_forward` the forward to web UIs
+  on the host)
   ([SPEC-guardian-link](../crates/mg/specs/SPEC-guardian-link.md#enabling-mobile-notifications)).
   Optional: absent means the Manifold environment's default, on in
   development and staging and off in production. Older MGs and FAs that
   admit unknown fields ignore it;
+- `guardian_link_forward`, a boolean that turns on the guardian link's forward
+  to web UIs on the host, on top of `guardian_link`
+  ([SPEC-guardian-link](../crates/mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)).
+  Off, it closes the forward and leaves notifications and recovery approval
+  working. Optional: absent means the Manifold environment's default, on in
+  development and staging and off in production. Older MGs and FAs that
+  admit unknown fields ignore it, and MGs older than the forward serve none;
 - `badgeless_mg`, a boolean that turns on bring-your-own guardians on MGs:
   setup without a badge, and creating guardian codes
   ([SPEC-admin-socket](../crates/mg/specs/SPEC-admin-socket.md#onboarding-is-the-first-thing-this-socket-serves),

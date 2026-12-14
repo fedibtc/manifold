@@ -68,6 +68,12 @@ To turn on the MG's mobile notifications (guardian link), set `"guardian_link": 
 file; set `false` to hide it again. If you omit the flag, each environment's
 default applies: on in development and staging, off in production.
 
+To turn on the guardian link's forward to web UIs on the host, set
+`"guardian_link_forward": true` as well; set `false` to close the forward while
+notifications and recovery approval keep working. If you omit it, each
+environment's default applies: on in development and staging, off in
+production.
+
 To turn on bring-your-own guardians on MGs (setup without a badge, and creating
 guardian codes), set `"badgeless_mg": true` in the policy file; set
 `false` to stop offering them. If you omit the flag, each environment's

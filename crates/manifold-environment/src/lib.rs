@@ -203,6 +203,23 @@ impl ManifoldEnvironment {
         })
     }
 
+    /// Whether MGs in this environment forward web UIs on their host to the
+    /// linked phone, given the `guardian_link_forward` flag of the admitted
+    /// setup-payment policy, if any. Only while [`Self::guardian_link`] is
+    /// also on.
+    ///
+    /// A published flag always wins. Without one, development and staging
+    /// forward and production does not, so the forward can be turned on and
+    /// off in production without touching notifications
+    /// ([`SPEC-guardian-link`](../../mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)).
+    #[must_use]
+    pub fn guardian_link_forward(self, published: Option<bool>) -> bool {
+        published.unwrap_or(match self {
+            Self::Development | Self::Staging => true,
+            Self::Production => false,
+        })
+    }
+
     /// Whether MGs in this environment offer bring-your-own guardians, given
     /// the `badgeless_mg` flag of the admitted feature policy, if any: setup
     /// without a badge to a host being set up, and guardian codes to a host

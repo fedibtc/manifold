@@ -29,10 +29,11 @@ the optimized image is first built in the trusted publish workflow.
 The bundled `fedimintd` is compiled into the daemon binary from the `fedimint`
 flake input pinned in
 [`flake.nix`](../../flake.nix), at the Fedi fork source branch
-[`fedi/fedimintd-guardian-library-metrics-fedi3.3`](https://github.com/fedibtc/fedimint/tree/fedi/fedimintd-guardian-library-metrics-fedi3.3):
-the tag `v0.13.1-fedi3.3` plus the guardian library the seats host runs. It
+[`fedi/fedimintd-guardian-library-metrics-fedi3.4`](https://github.com/fedibtc/fedimint/tree/fedi/fedimintd-guardian-library-metrics-fedi3.4):
+the tag `v0.13.1-fedi3.4`: `v0.13.1-fedi3.3` plus the guardian library the seats host runs
+and Fedimint's Iroh 1.x relays. It
 has no binary release. `flake.lock` records its exact source revision.
-The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi3.3`, while the typed DKG
+The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi3.4`, while the typed DKG
 identity in `FEDIMINTD_VERSION_0_1` is `0.12.0+fedi`. To update the source pin, change
 the `fedimint` flake input and `flake.lock`, not this package. The
 `fleet-manager-cli-contract` / OCI-image checks fail if the source pin, DKG constant,
@@ -52,7 +53,8 @@ fleet-manager serve \
   [--esplora-url $FLEET_MANAGER_ESPLORA_URL] \
   [--admin-http-bind $FLEET_MANAGER_ADMIN_HTTP_BIND \
    --admin-http-auth $FLEET_MANAGER_ADMIN_HTTP_AUTH \
-   --admin-http-password-file $FLEET_MANAGER_ADMIN_HTTP_PASSWORD_FILE]
+   --admin-http-password-file $FLEET_MANAGER_ADMIN_HTTP_PASSWORD_FILE] \
+  [--forward-target $FLEET_MANAGER_FORWARD_TARGETS]
 ```
 
 Seat capacity, price and the answer about a monthly data cap are configured durably during browser or admin-socket onboarding. The daemon presents the available-RAM recommendation from [REQ-seat-capacity-default](../../crates/mg/specs/REQ-seat-capacity-default.md); it is not a process-start argument.
@@ -81,6 +83,16 @@ authenticating platform proxy is the listener's sole peer, and `password`
 additionally requires `FLEET_MANAGER_ADMIN_HTTP_PASSWORD_FILE`. Setting the auth
 mode or the password file without a bind address fails startup rather than
 starting a daemon with no dashboard.
+
+`FLEET_MANAGER_FORWARD_TARGETS` lists the web UIs on the host that the
+operator's linked phone may open over Guardian Link, as comma-separated
+`NAME=ADDRESS` entries with addresses as seen from this container. On umbrelOS:
+`host-ui=10.21.0.1:80,host-app-login=10.21.0.1:2000,mg-dashboard=10.21.0.1:<the
+app's port>`, where the app's port is `port` in its `umbrel-app.yml` (8483 for
+`manifold-fedimint-guardian`), so the dashboard is reached through umbrelOS's
+app proxy and its login. The targets and the StartOS values are in
+[`SPEC-guardian-link`](../../crates/mg/specs/SPEC-guardian-link.md#web-uis-on-the-host);
+without any there is nothing to forward.
 
 No package performs a runtime `fedimintd --version` probe or downloads a binary:
 a seat's `fedimintd` is this very binary, spawned under a `fedimintd` argv[0].
