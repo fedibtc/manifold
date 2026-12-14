@@ -103,8 +103,8 @@ trusted holders is eligible
 ([REQ-bring-your-own-guardians](../../../specs/REQ-bring-your-own-guardians.md)).
 
 Pooling is what keeps FLIP reachable for the federations the FA builds. The FA
-admits a seat on a badge from any configured trusted issuer root, then fills
-seats round-robin across issuer buckets to spread operators across regions
+admits a seat on a badge from any configured trusted issuer root, and caps the
+seats one claimed issuer may hold to spread operators across regions
 ([ARCH-fa-client-discovery-selection](../../fa-client/specs/ARCH-fa-client-discovery-selection.md)).
 A federation it assembles therefore normally carries several issuers, and no
 single one covers every seat. Requiring one attester to cover the whole

@@ -699,8 +699,8 @@ impl VerificationPipeline {
         //
         // Pooling is what keeps FLIP reachable for the federations the FA
         // actually builds. The FA admits a seat on a badge from any configured
-        // trusted issuer root and then fills seats round-robin across issuer
-        // buckets to spread operators across regions, so a healthy federation
+        // trusted issuer root and caps the seats one claimed issuer may hold
+        // to spread operators across regions, so a healthy federation
         // normally carries several issuers and no single one covers every seat.
         // Judging each attester alone would reject a federation precisely for
         // having the operator diversity the FA is built to produce.
