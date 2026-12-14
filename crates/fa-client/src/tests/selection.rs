@@ -2977,39 +2977,62 @@ async fn probing_preview_backfills_stale_ads_from_the_pool() {
         issuer_ad(&mg, &issuer, 2_000, 3)
     }));
 
-    let prober = StubProber::with_outcome(
-        service_pubkey(&stale),
-        StubProbeOutcome::Available(GetAvailabilityResponse {
-            accepting_seats: false,
-            ..compatible_availability()
-        }),
-    );
-    let preview = preview_mg_selection_with(
-        &registry(events),
-        &StubBadgeVerifier::default(),
-        &prober,
-        test_peer_badge_verifier().provenance(),
-        &preview_request(MIN_FEDERATION_SIZE),
-        generous_deadline(),
-        NOW,
-        || NOW,
-        &mut test_rng(),
-    )
-    .await
-    .expect("the pool backfills the stale candidate");
+    // Seats are drawn at random, so some seeds draw the stale candidate and
+    // others don't. Every seed must fill the federation from the live
+    // candidates. A seed that draws the stale one must reject it and fill
+    // its seat from the pool.
+    let mut backfilled = 0;
+    for seed in 0..32 {
+        let prober = StubProber::with_outcome(
+            service_pubkey(&stale),
+            StubProbeOutcome::Available(GetAvailabilityResponse {
+                accepting_seats: false,
+                ..compatible_availability()
+            }),
+        );
+        let preview = preview_mg_selection_with(
+            &registry(events.clone()),
+            &StubBadgeVerifier::default(),
+            &prober,
+            test_peer_badge_verifier().provenance(),
+            &preview_request(MIN_FEDERATION_SIZE),
+            generous_deadline(),
+            NOW,
+            || NOW,
+            &mut StdRng::seed_from_u64(seed),
+        )
+        .await
+        .expect("the pool backfills the stale candidate");
 
-    assert_eq!(preview.selected(), usize::from(MIN_FEDERATION_SIZE));
-    assert_eq!(
-        preview.total_advertised_msats(),
-        u64::from(MIN_FEDERATION_SIZE) * 2_000
+        assert_eq!(preview.selected(), usize::from(MIN_FEDERATION_SIZE));
+        assert_eq!(
+            preview.total_advertised_msats(),
+            u64::from(MIN_FEDERATION_SIZE) * 2_000
+        );
+        assert!(
+            preview
+                .seats()
+                .iter()
+                .all(|seat| seat.candidate().mg_id() != stale.public_key()),
+            "seed {seed}: the stale candidate is never seated"
+        );
+        let stale_rejections = preview
+            .rejected()
+            .iter()
+            .filter(|rejection| rejection.author == stale.public_key())
+            .collect::<Vec<_>>();
+        assert!(stale_rejections.iter().all(|rejection| matches!(
+            rejection.reason,
+            AdvertisementRejection::LiveNotAcceptingSeats
+        )));
+        if !stale_rejections.is_empty() {
+            backfilled += 1;
+        }
+    }
+    assert!(
+        backfilled > 0,
+        "some seed draws the stale candidate and backfills its seat"
     );
-    assert!(preview.rejected().iter().any(|rejection| {
-        rejection.author == stale.public_key()
-            && matches!(
-                rejection.reason,
-                AdvertisementRejection::LiveNotAcceptingSeats
-            )
-    }));
 }
 
 #[tokio::test]
