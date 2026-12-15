@@ -130,7 +130,7 @@ test('should set a host up without a badge when the operator skips approval', as
   await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
   await page.goto('/authorization');
   await expect(
-    page.getByText(/runs without a badge and takes seats through guardian codes/)
+    page.getByText(/Until then, this host takes seats through guardian codes/)
   ).toBeVisible();
 });
 

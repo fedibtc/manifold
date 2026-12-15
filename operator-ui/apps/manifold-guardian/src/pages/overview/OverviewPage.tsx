@@ -7,6 +7,8 @@ import { SeatAvailability } from '@/features/overview/components/seat-availabili
 import { useOverviewEarnings } from '@/features/overview/hooks/use-overview-earnings/useOverviewEarnings';
 import { deriveOverview, WALLET_RECOVERING } from '@/features/overview/utils/deriveOverview';
 import { useMobileNotificationsNews } from '@/features/phone-link/hooks/use-mobile-notifications-news/useMobileNotificationsNews';
+import { useCapacity } from '@/shared/api/hooks/use-capacity/useCapacity';
+import { useGoingSeatPrice } from '@/shared/api/hooks/use-going-seat-price/useGoingSeatPrice';
 import { useOffer } from '@/shared/api/hooks/use-offer/useOffer';
 import { useOnboarding } from '@/shared/api/hooks/use-onboarding/useOnboarding';
 import { usePaymentFederations } from '@/shared/api/hooks/use-payment-federations/usePaymentFederations';
@@ -22,6 +24,7 @@ import {
 } from '@/shared/utils/authorization';
 import { formatSats } from '@/shared/utils/format';
 import { readOfferPriceMsat } from '@/shared/utils/offerPrice';
+import { estimateSeatEarnings } from '@/shared/utils/seatEarnings';
 import styles from './OverviewPage.module.css';
 
 const toneVariant = { success: 'success', warn: 'warn' } as const;
@@ -53,6 +56,14 @@ export const OverviewPage = () => {
   // also decides whether the row shows.
   const seatGrants = useSeatGrants(onboarding.data !== undefined);
   const guardianCodes = guardianCodesShown(onboarding.data, seatGrants.data);
+  // Outside the disposition too, and only without a badge: the estimate is
+  // one line of the availability card, and a badged host has a price of its
+  // own rather than a going one.
+  const goingSeatPrice = useGoingSeatPrice(badgeless);
+  const capacity = useCapacity();
+  const estimate = badgeless
+    ? estimateSeatEarnings(goingSeatPrice.data?.going_seat_price, capacity.data?.available_slots)
+    : null;
   const unusedCodes = seatGrants.data?.grants.filter(
     (grant) => grant.status.state === 'unused'
   ).length;
@@ -106,6 +117,7 @@ export const OverviewPage = () => {
           canCreate={guardianCodesOffered(onboarding.data)}
           badgeless={badgeless}
           unusedCodes={unusedCodes}
+          estimate={estimate}
         />
 
         <AttentionList items={model.attention} />

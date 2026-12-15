@@ -22,8 +22,15 @@ test('should report a completed read that found no authorization as badgeless', 
 
   await page.goto('/');
   await expect(page.getByText('Seat availability')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Add a badge' })).toBeVisible();
   await expect(page.getByText('This host is not approved yet')).toHaveCount(0);
+
+  // The call to action leads to what verification changes, then Fedi's form.
+  await page.getByRole('link', { name: 'Get verified' }).click();
+  await expect(page.getByRole('heading', { name: 'Get verified', level: 1 })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Request verification' })).toHaveAttribute(
+    'href',
+    'https://manifold.fedi.xyz/peerbadge-request.html'
+  );
 });
 
 // Nothing stored and no read since startup: the daemon reads only when asked,

@@ -452,6 +452,7 @@ async fn service_exposes_onboarding_info_and_status_watcher() {
             // No read has completed, and nothing is retained.
             onboarding: OnboardingStatus::Checking,
             latest_mg_version: None,
+            going_seat_price: None,
         }
     );
     assert!(

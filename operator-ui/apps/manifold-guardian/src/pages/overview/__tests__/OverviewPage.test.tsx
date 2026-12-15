@@ -188,9 +188,51 @@ it('should report a host with no stored approval as taking seats through guardia
   await screen.findByText('Healthy · taking seats through guardian codes');
   expect(screen.queryByText('This host is not approved yet')).toBeNull();
   expect(screen.getByText('Guardian codes')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Add a badge' }).getAttribute('href')).toBe(
-    '/authorization'
+  expect(screen.getByRole('link', { name: 'Get verified' }).getAttribute('href')).toBe(
+    '/get-verified'
   );
+});
+
+const mockBadgelessFleet = (availableSlots: number) =>
+  vi.spyOn(adminCallModule, 'adminCall').mockImplementation((request) => {
+    if (request === 'ListSeats') return Promise.resolve({ seats: [] });
+    if (request === 'ListPaymentFederations') return Promise.resolve({ federations: [] });
+    if (request === 'ShowPlans') return Promise.resolve({ plans: [] });
+    if (request === 'ListSeatGrants') return Promise.resolve({ grants: [] });
+    if (request === 'ShowCapacity') return Promise.resolve({ available_slots: availableSlots });
+    if (request === 'ShowGoingSeatPrice') {
+      return Promise.resolve({
+        going_seat_price: { price_msats: 25_000_000, guardians: 7, checked_at: 1_760_000_000 }
+      });
+    }
+    return Promise.resolve({
+      fman_name: 'blissful-chiffchaff',
+      service_pubkey: 'abc',
+      service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
+      nostr: WAITING_NOSTR,
+      badgeless_mg: true
+    });
+  });
+
+it('should estimate what a host without a badge could earn from its open seats', async () => {
+  mockBadgelessFleet(2);
+  renderPage();
+
+  expect(
+    await screen.findByText(
+      "Estimate: your 2 open seats could earn about 50,000 sats at today's going price."
+    )
+  ).toBeTruthy();
+});
+
+it('should not estimate earnings for a host without a badge and no open seat', async () => {
+  const call = mockBadgelessFleet(0);
+  renderPage();
+
+  await screen.findByText('Get found by new federations and earn from seats.');
+  await waitFor(() => expect(call).toHaveBeenCalledWith('ShowCapacity'));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('ShowGoingSeatPrice'));
+  expect(screen.queryByText(/could earn/)).toBeNull();
 });
 
 const mockBadgedFleet = (badgelessMg: boolean, grants: unknown[] = []) =>
@@ -233,10 +275,12 @@ it('should keep unused guardian codes manageable where they are off', async () =
 });
 
 it('should list guardian codes beside selection for a badged host where they are on', async () => {
-  mockBadgedFleet(true);
+  const call = mockBadgedFleet(true);
   renderPage();
 
   await screen.findByText('Fedi-verified selection');
+  // A badged host has its own price; it never asks for the going one.
+  expect(call).not.toHaveBeenCalledWith('ShowGoingSeatPrice');
   expect(await screen.findByText('Guardian codes')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Change price and seats' })).toBeTruthy();
 });

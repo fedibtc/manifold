@@ -318,8 +318,8 @@ pub struct MgSelectionRequest {
 /// candidate's live availability before seating it.
 #[derive(Clone)]
 pub struct MgSelectionQuery<N, F = crate::UnavailableManifoldGuardianConnector> {
-    registry: N,
-    peer_badge_verifier: PeerBadgeVerifier,
+    pub(crate) registry: N,
+    pub(crate) peer_badge_verifier: PeerBadgeVerifier,
     /// `None` previews on advertised claims alone; `Some` probes live
     /// availability during the walk.
     mg_connector: Option<F>,
@@ -1532,7 +1532,7 @@ pub(crate) async fn select_mg_seats(
 /// candidate, the reported reason is the first failure in examination
 /// order, except that a verified-but-issuer-mismatched badge is decisive
 /// and overrides earlier failures.
-async fn verify_bound_badge(
+pub(crate) async fn verify_bound_badge(
     verifier: &impl SelectionBadgeVerifier,
     candidate: &EligibleMgCandidate,
     deadline: Instant,

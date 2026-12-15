@@ -21,7 +21,8 @@ latency or operating-cost bounds, or resistance to traffic analysis.
 
 Unverified: the proof enumerates the earlier 3+10 surface roster. It predates
 the callback-aware signed RPC, the Admin-triggered Nostr-to-SQLite effect of
-durable Holder-authorization enrollment, and the transfer-retired source
+durable Holder-authorization enrollment, the badgeless host's read of other
+guardians' advertisements for the going seat price, and the transfer-retired source
 deletion exception imported from
 [CLAIM-manifold-guardian-preserves-published-guardian-data](CLAIM-manifold-guardian-preserves-published-guardian-data.md);
 the current 3+11 roster must be re-derived before this claim is treated as

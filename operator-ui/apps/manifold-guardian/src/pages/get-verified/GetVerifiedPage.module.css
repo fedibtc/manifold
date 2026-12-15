@@ -1,0 +1,35 @@
+.root {
+  @apply uStack6;
+}
+
+.heading {
+  @apply uPageHeading;
+}
+
+.intro {
+  @apply uIntro;
+}
+
+.estimate {
+  @apply uStack1;
+}
+
+.estimateLine {
+  @apply m-0 text-base font-medium text-ink;
+}
+
+.request {
+  @apply uStack2;
+}
+
+.requestLink {
+  @apply uPrimaryButtonFit no-underline;
+}
+
+.hint {
+  @apply uMutedText;
+}
+
+.inlineLink {
+  @apply uInlineLink;
+}

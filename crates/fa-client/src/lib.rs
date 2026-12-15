@@ -2,6 +2,7 @@
 
 #![allow(async_fn_in_trait)]
 
+mod advertised_prices;
 mod backup;
 mod backup_worker;
 mod db;
@@ -41,6 +42,7 @@ use nostr_sdk::PublicKey;
 use stability_pool_common::Account;
 use tokio::sync::{Mutex, watch};
 
+pub use advertised_prices::VerifiedAdvertisedPrice;
 pub use decommission::DecommissionOutcome;
 pub use discovery::{
     AdvertisementRejection, EligibleMgCandidate, MG_ADVERTISEMENT_MAX_AGE,

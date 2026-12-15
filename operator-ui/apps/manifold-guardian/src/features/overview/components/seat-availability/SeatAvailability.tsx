@@ -1,6 +1,11 @@
 import { SectionCard } from '@operator-ui/common-ui';
 import { Link } from 'react-router-dom';
 import { describeOffer } from '@/shared/utils/offerPrice';
+import {
+  describeEstimate,
+  describeGoingPrice,
+  type SeatEarningsEstimate
+} from '@/shared/utils/seatEarnings';
 import styles from './SeatAvailability.module.css';
 
 interface SeatAvailabilityProps {
@@ -13,6 +18,9 @@ interface SeatAvailabilityProps {
   badgeless: boolean;
   /** Absent while the guardian code list has not answered. */
   unusedCodes: number | undefined;
+  /** What a host without a badge could earn from its open seats at the
+   *  going price; null when there is nothing to estimate. */
+  estimate: SeatEarningsEstimate | null;
 }
 
 const describeCodes = (unusedCodes: number | undefined) =>
@@ -29,7 +37,8 @@ export const SeatAvailability = ({
   guardianCodes,
   canCreate,
   badgeless,
-  unusedCodes
+  unusedCodes,
+  estimate
 }: SeatAvailabilityProps) => {
   const codes = guardianCodes ? (
     <div className={styles.row}>
@@ -54,16 +63,22 @@ export const SeatAvailability = ({
       <div className={styles.text}>
         <span className={styles.name}>Fedi-verified selection</span>
 
-        <span className={styles.detail}>
-          Needs a Trusted badge from a Fedi signer. Then Federation Ambassadors can find and select
-          this guardian, and you set a seat price.
-        </span>
+        <span className={styles.benefit}>Get found by new federations and earn from seats.</span>
+        {estimate ? (
+          <>
+            <span className={styles.estimate}>{describeEstimate(estimate)}</span>
+
+            <span className={styles.detail}>{describeGoingPrice(estimate)}</span>
+          </>
+        ) : null}
+
+        <span className={styles.detail}>Fedi verifies you first.</span>
       </div>
 
       <span className={styles.valueMuted}>Off</span>
 
-      <Link to="/authorization" className={styles.link}>
-        Add a badge
+      <Link to="/get-verified" className={styles.link}>
+        Get verified
       </Link>
     </div>
   ) : (

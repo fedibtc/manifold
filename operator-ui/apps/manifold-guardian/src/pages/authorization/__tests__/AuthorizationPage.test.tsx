@@ -86,6 +86,9 @@ describe('AuthorizationPage', () => {
     renderPage();
 
     await screen.findByText('No badge connected');
+    expect(
+      screen.getByText(/^Get found by new federations and earn from seats\. Add a Trusted badge/)
+    ).toBeTruthy();
     expect(screen.queryByText(/Not approved/i)).toBeNull();
     expect(screen.queryByText('Update authorization')).toBeNull();
 

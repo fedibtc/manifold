@@ -147,6 +147,7 @@ fn directory(fleet: &crate::fleet::Fleet) -> tokio::sync::watch::Receiver<Direct
         service_nostr_pubkey: fleet.identity().derive_service_nostr_keys().public_key(),
         onboarding: crate::directory::OnboardingStatus::Checking,
         latest_mg_version: None,
+        going_seat_price: None,
     });
     // The receiver reads what was last published; nothing publishes again here.
     std::mem::forget(tx);

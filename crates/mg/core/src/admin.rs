@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
-use crate::directory::{DirectoryPresence, OnboardingStatus};
+use crate::directory::{DirectoryPresence, GoingSeatPrice, OnboardingStatus};
 use crate::facts::CompletionCallbackStatus;
 use crate::fleet::{Fleet, PaymentFederationStatus};
 use crate::guardian_fee::{
@@ -59,6 +59,9 @@ pub enum AdminRequest {
     ShowCapacity,
     /// The latest new-seat readiness report, absent before the first run.
     ShowSeatReadiness,
+    /// What other guardians currently ask for a seat, read only while this
+    /// host has no badge.
+    ShowGoingSeatPrice,
     /// Replace the operator's admission ceiling without moving it below
     /// active seats. `null` is automatic: the memory and policy limits decide.
     SetCapacity {
@@ -550,6 +553,12 @@ pub(crate) async fn dispatch(
             fleet.ready_for_new_seats().await,
             fleet.seat_readiness(),
         )),
+        AdminRequest::ShowGoingSeatPrice => Ok(going_seat_price_json(
+            directory.borrow().going_seat_price,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        )),
         AdminRequest::SetCapacity { max_seats } => {
             fleet.set_max_seats(max_seats).await?;
             Ok(capacity_json(&fleet.availability_snapshot().await))
@@ -757,6 +766,19 @@ pub(crate) fn answered_data_budget(budget: MonthlyDataBudget) -> anyhow::Result<
 
 pub fn seat_readiness_json(ready_for_new_seats: bool, report: Option<ReadinessReport>) -> Value {
     json!({ "ready_for_new_seats": ready_for_new_seats, "report": report })
+}
+
+/// The going seat price while its read stands, else `null`: none read yet,
+/// fewer than three guardians, or a read too old to stand.
+pub fn going_seat_price_json(price: Option<GoingSeatPrice>, now: u64) -> Value {
+    let price = price.and_then(|price| price.current(now)).map(|price| {
+        json!({
+            "price_msats": price.price_msats,
+            "guardians": price.guardians,
+            "checked_at": price.checked_at,
+        })
+    });
+    json!({ "going_seat_price": price })
 }
 
 pub fn payment_federations_json(statuses: Vec<PaymentFederationStatus>) -> Value {

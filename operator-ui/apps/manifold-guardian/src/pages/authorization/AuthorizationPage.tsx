@@ -46,7 +46,7 @@ export const AuthorizationPage = () => {
   const intro = authorized
     ? `This host has a Trusted badge, so Federation Ambassadors can find and select it for Fedi-verified federations.${alsoCodes} The code below is your Manifold Fedimint Guardian ID.`
     : badgeless
-      ? 'This host runs without a badge and takes seats through guardian codes. Add a Trusted badge from a Fedi signer to also let Federation Ambassadors find and select it for Fedi-verified federations, and to set a seat price.'
+      ? 'Get found by new federations and earn from seats. Add a Trusted badge from a Fedi signer so Federation Ambassadors can find and select this host for Fedi-verified federations, and set a seat price. Until then, this host takes seats through guardian codes.'
       : 'This host needs to be approved before Federation Ambassadors can discover and use it. Scan the code below with the PeerBadge app to approve it.';
   const guideTitle = authorized ? 'Renew your approval' : 'Add a badge';
 

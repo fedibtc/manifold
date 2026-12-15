@@ -41,6 +41,7 @@ import mgEcashPayoutAlreadySpentJson from '../../fixtures/mg_ecash_payout_alread
 import mgEcashPayoutIssuedJson from '../../fixtures/mg_ecash_payout_issued.json';
 import mgEcashPayoutJobConfirmedJson from '../../fixtures/mg_ecash_payout_job_confirmed.json';
 import mgEcashPayoutReclaimedJson from '../../fixtures/mg_ecash_payout_reclaimed.json';
+import mgGoingSeatPriceJson from '../../fixtures/mg_going_seat_price.json';
 import mgGuardianFeesJson from '../../fixtures/mg_guardian_fees.json';
 import mgGuardianFeesPolicyErrorJson from '../../fixtures/mg_guardian_fees_policy_error.json';
 import mgGuardianLinkJson from '../../fixtures/mg_guardian_link.json';
@@ -105,6 +106,7 @@ import type {
   SeatReport,
   SeatStatusResponse,
   SendSupportMessageResponse,
+  ShowGoingSeatPriceResponse,
   ShowMnemonicResponse,
   ShowPlansResponse,
   ShowSeatReadinessResponse,
@@ -291,6 +293,7 @@ const adminRequestsMirror = {
   SetPrice: { SetPrice: { price_msats: 50_000_000 } },
   ShowCapacity: 'ShowCapacity',
   ShowSeatReadiness: 'ShowSeatReadiness',
+  ShowGoingSeatPrice: 'ShowGoingSeatPrice',
   SetCapacity: { SetCapacity: { max_seats: 4 } },
   SetDataBudget: { SetDataBudget: { monthly_data_budget: '500' } },
   ConfigureInitialOffer: {
@@ -371,6 +374,10 @@ const mgAdminErrorMirror = {
 } satisfies AdminError;
 
 const mgPlansMirror = { plans: [PLAN] } satisfies ShowPlansResponse;
+
+const mgGoingSeatPriceMirror = {
+  going_seat_price: { price_msats: 50_000_000, guardians: 3, checked_at: 1_760_000_000 }
+} satisfies ShowGoingSeatPriceResponse;
 
 const mgSeatReadinessMirror = {
   ready_for_new_seats: false,
@@ -981,6 +988,10 @@ describe('committed MG fixtures match their type-checked mirrors', () => {
 
   it('should keep mg_plans.json equal to the typed mirror', () => {
     expect(mgPlansJson).toEqual(mgPlansMirror);
+  });
+
+  it('should keep mg_going_seat_price.json equal to the typed mirror', () => {
+    expect(mgGoingSeatPriceJson).toEqual(mgGoingSeatPriceMirror);
   });
 
   it('should keep mg_seat_readiness.json equal to the typed mirror', () => {

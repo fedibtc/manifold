@@ -697,6 +697,34 @@ async fn holder_trust_badge_to_concrete_fa_selection_flow() {
             "unsupported_federation_size",
         ])
     );
+
+    // The going seat price a badgeless MG reads counts the same seven: the
+    // advertisement whose badge names another subject does not count.
+    let prices = query
+        .verified_advertised_prices(&requirements, discovery_options)
+        .await
+        .expect("every eligible advertisement's badge is checked before the deadline");
+    assert_eq!(
+        prices
+            .iter()
+            .map(|price| price.mg_id)
+            .collect::<BTreeSet<_>>(),
+        preview
+            .seats()
+            .iter()
+            .map(|seat| seat.candidate().mg_id())
+            .collect::<BTreeSet<_>>()
+    );
+    assert_eq!(
+        prices
+            .iter()
+            .map(|price| price.holder)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        7
+    );
+    assert!(prices.iter().all(|price| price.price_msats == 10_000_000));
+
     for seat in preview.seats() {
         assert_eq!(
             seat.candidate().badge().issuer(),

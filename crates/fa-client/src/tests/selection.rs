@@ -2418,3 +2418,92 @@ async fn walk_fills_the_inclusive_custom_size_ceiling() {
         usize::from(MAX_FEDERATION_SIZE_EXCLUSIVE - 1)
     );
 }
+
+/// An ad for `mg` vouched by `holder`'s badge, at `price_msats`.
+fn holder_ad(mg: &Keys, holder: &Keys, price_msats: u64) -> Event {
+    ad_event(
+        mg,
+        priced_payload(
+            mg,
+            vec![envelope_with_issuer(
+                holder,
+                mg.public_key(),
+                &issuer_keys(0),
+            )],
+            price_msats,
+            1,
+        ),
+    )
+}
+
+fn holder_keys_at(index: u64) -> Keys {
+    Keys::parse(&format!("{:064x}", 0x5000 + index)).expect("test holder key parses")
+}
+
+#[tokio::test]
+async fn advertised_prices_count_each_verified_holder_once_at_their_lowest_price() {
+    let shared_holder = holder_keys_at(1);
+    let revoked = mg_keys(4);
+    let events = vec![
+        // One holder vouching two MGs counts once, at the cheaper offer.
+        holder_ad(&mg_keys(1), &shared_holder, 30_000),
+        holder_ad(&mg_keys(2), &shared_holder, 10_000),
+        holder_ad(&mg_keys(3), &holder_keys_at(2), 50_000),
+        // A badge that does not verify does not count, however cheap.
+        holder_ad(&revoked, &holder_keys_at(3), 1),
+        holder_ad(&mg_keys(5), &holder_keys_at(4), 20_000),
+    ];
+
+    let prices = crate::advertised_prices::verified_advertised_prices_with(
+        &registry(events),
+        &StubBadgeVerifier::rejecting(revoked.public_key()),
+        &requirements(),
+        generous_deadline(),
+        NOW,
+    )
+    .await
+    .expect("verification completes");
+
+    let counted = prices
+        .iter()
+        .map(|price| (price.mg_id, price.holder, price.price_msats))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        counted,
+        vec![
+            (mg_keys(2).public_key(), shared_holder.public_key(), 10_000),
+            (
+                mg_keys(5).public_key(),
+                holder_keys_at(4).public_key(),
+                20_000
+            ),
+            (
+                mg_keys(3).public_key(),
+                holder_keys_at(2).public_key(),
+                50_000
+            ),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn advertised_prices_cut_off_by_the_deadline_are_an_error_not_a_partial_list() {
+    let events = (1..=3)
+        .map(|index| holder_ad(&mg_keys(index), &holder_keys_at(u64::from(index)), 1_000))
+        .collect::<Vec<_>>();
+    // Each verification takes a second and succeeds; the deadline allows
+    // only part of them.
+    let verifier = StubBadgeVerifier::slowly_rejecting([], Duration::from_secs(1));
+
+    let error = crate::advertised_prices::verified_advertised_prices_with(
+        &registry(events),
+        &verifier,
+        &requirements(),
+        Instant::now() + Duration::from_millis(1_500),
+        NOW,
+    )
+    .await
+    .expect_err("the deadline cuts verification short");
+
+    assert!(matches!(error, FaError::Timeout(_)), "{error}");
+}

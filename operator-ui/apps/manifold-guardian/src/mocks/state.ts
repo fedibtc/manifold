@@ -2,6 +2,7 @@ import type {
   EcashPayoutsAvailability,
   FederationId,
   FeePolicy,
+  GoingSeatPrice,
   GuardianLinkResponse,
   MonthlyDataBudget,
   OnboardingResponse,
@@ -113,6 +114,10 @@ export interface MockState {
   /** The latest readiness run since the daemon started; null before one
    *  completes. */
   seatReadiness: ReadinessReport | null;
+  /** What other guardians ask for a seat, read by `ShowGoingSeatPrice`. The
+   *  daemon reads it only on a host without a badge, and answers null below
+   *  three guardians. */
+  goingSeatPrice: Omit<GoingSeatPrice, 'checked_at'> | null;
   /** Whether the deployment has a Fedi support key; false is production today. */
   supportAvailable: boolean;
   guardianLink: GuardianLinkResponse;

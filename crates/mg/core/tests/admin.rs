@@ -334,6 +334,7 @@ async fn admin_socket_round_trips_operator_verbs() {
         service_nostr_pubkey: fleet.identity().derive_service_nostr_keys().public_key(),
         onboarding: OnboardingStatus::Checking,
         latest_mg_version: None,
+        going_seat_price: None,
     });
     let phase = OperatorPhase::fleet(
         fleet.clone(),
@@ -550,6 +551,35 @@ async fn admin_socket_round_trips_operator_verbs() {
     let onboarding = ask(AdminRequest::Onboarding).await.unwrap();
     assert_eq!(onboarding["fman_version"]["latest"], "0.2.0");
     assert_eq!(onboarding["fman_version"]["update_required"], true);
+
+    // The going seat price is whatever the runtime last read, while that
+    // read is recent enough to stand.
+    assert_eq!(
+        ask(AdminRequest::ShowGoingSeatPrice).await.unwrap(),
+        serde_json::json!({ "going_seat_price": null })
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    presence_tx.send_modify(|presence| {
+        presence.going_seat_price =
+            crate::directory::GoingSeatPrice::from_prices(vec![3_000, 1_000, 2_000, 9_000], now);
+    });
+    assert_eq!(
+        ask(AdminRequest::ShowGoingSeatPrice).await.unwrap(),
+        serde_json::json!({
+            "going_seat_price": { "price_msats": 2_000, "guardians": 4, "checked_at": now }
+        })
+    );
+    presence_tx.send_modify(|presence| {
+        presence.going_seat_price =
+            crate::directory::GoingSeatPrice::from_prices(vec![1, 2, 3], now - 3 * 60 * 60);
+    });
+    assert_eq!(
+        ask(AdminRequest::ShowGoingSeatPrice).await.unwrap(),
+        serde_json::json!({ "going_seat_price": null })
+    );
 
     let refreshed = ask(AdminRequest::RefreshHolderAuthorizations)
         .await
