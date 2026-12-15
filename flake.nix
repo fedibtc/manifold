@@ -25,11 +25,11 @@
     # with slow idle Aleph rounds and the 0.13 kill switches on `Features`.
     # It takes part in DKG as 0.12.0+fedi, so it forms federations with 0.12
     # MGs.
-    fedimint.url = "github:fedibtc/fedimint/fedi/fedimintd-guardian-library-metrics-fedi3.4";
+    fedimint.url = "github:fedibtc/fedimint/v0.13.1-fedi6";
     # Stability Pool v2 module crates. MG bundles the server module; FLIP and
     # fa-client use the client.
     stability-pool = {
-      url = "github:fedibtc/stability-pool/212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
+      url = "github:fedibtc/stability-pool/121c299fa3aa6a2ce52c766e64ed5f4659c52f9a";
       flake = false;
     };
     # Source of the fedi-social server module that MG bundles, and the
@@ -183,25 +183,15 @@
             done
           fi
         '';
-        # Cargo links this exact source, rather than a tracing-side filter, so
-        # the upstream payment retry site cannot format payment authorization,
-        # invoice metadata, gateway metadata, or remote error text. Keep the
-        # patch adjacent to the pinned input and make every Cargo consumer use
-        # the same patched source. Mint recovery retries slice and hash
-        # fetches forever without logging, so a stalled recovery is silent;
-        # its patch warns, at most once a minute per slice and with only a
-        # fixed failure category, when slice downloads fail, and while a slice
-        # hash stays pending. The other patches change only Fedimint's
-        # test environment: an E2E DKG pause point, and a 5s instead of 60s
-        # wait after a scheduled shutdown's last session.
+        # Patch Fedimint's test environment with an E2E DKG pause point.
+        # (Lightning payment log redaction, mint recovery stall logging, and
+        # the 5s scheduled-shutdown test wait are all upstreamed in
+        # v0.13.1-fedi6.)
         fedimintPatched = pkgs.applyPatches {
-          name = "fedimint-redacted-lightning-payment-logs";
+          name = "fedimint-dkg-test-pause";
           src = fedimint;
           patches = [
-            ./patches/fedimint-redact-lightning-payment-logs.patch
-            ./patches/fedimint-mint-recovery-stall-logs.patch
             ./patches/fedimint-dkg-test-pause.patch
-            ./patches/fedimint-test-scheduled-shutdown-wait.patch
           ];
         };
         # RocksDB's `OptimisticTransactionDB` defaults to 2^20 commit lock
@@ -233,8 +223,6 @@
           src = stability-pool;
           patches = [
             ./patches/stability-pool-config-version.patch
-            # Adapts the stability-pool module to the Fedimint 0.13 API.
-            ./patches/stability-pool-fedimint-0.13.patch
           ];
         };
         linkExternalDeps = pkgs.writeShellScriptBin "link-external-deps" ''
@@ -322,7 +310,7 @@
           "crates"
           # The cloud telemetry policy checks its reviewed source manifest from
           # Rust tests, so it must be present in the filtered Nix build source.
-          "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.4.tsv"
+          "docs/telemetry/fedimint-metrics-v0.13.1-fedi6.tsv"
           # Same arrangement for the captured guardian response those tests
           # replay through the shipped policy. The manifest above records what
           # the pinned source registers; this records what a running producer
@@ -1041,16 +1029,16 @@
         # the package README, and the OCI label. DKG uses a separate typed
         # major/minor/vendor identity, independent of the fork tag revision: this
         # 0.13 line advertises the 0.12 one, so it forms federations with 0.12 MGs.
-        fedimintdRelease = "0.13.1-fedi3.4";
+        fedimintdRelease = "0.13.1-fedi6";
         # The `fedimint` input's ref: the release tag, or until the next tag
         # exists, the reviewed fork branch the release builds from.
-        fedimintSourceRef = "fedi/fedimintd-guardian-library-metrics-fedi3.4";
+        fedimintSourceRef = "v0.13.1-fedi6";
         fedimintdDkgVersion = "0.12.0+fedi";
         # `fedimintd` exports this upstream package version in `app_start_ts`.
         # It deliberately differs from the Fedi release tag above.
         fedimintdMetricVersion = "0.13.1";
-        fedimintSourceRev = "afcb2d988a87023687197d38c4ea8bb39c2b9891";
-        stabilityPoolSourceRev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d";
+        fedimintSourceRev = "05814538b3cc0b5bb30f01bcefc3147eb8dcb1a7";
+        stabilityPoolSourceRev = "121c299fa3aa6a2ce52c766e64ed5f4659c52f9a";
         fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
         # Nextest, CLI checks, and OCI runtime-contract checks all stay on the
@@ -1262,7 +1250,7 @@
             ''
               set -euo pipefail
 
-              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.4.tsv}
+              manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi6.tsv}
               privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
               source=${fedimint.outPath}
               stability_pool_source=${stabilityPoolPatched}

@@ -897,16 +897,16 @@
         "wild": "wild_2"
       },
       "locked": {
-        "lastModified": 1797012556,
-        "narHash": "sha256-Ta4bM7STCMiKycKOVZHVnshOIFKNGiWI4yGi6D66ylg=",
+        "lastModified": 1797319517,
+        "narHash": "sha256-wVRxp6XMrNTaOVYEb4letyRBZPiPhYZm4y3Bk45nHAk=",
         "owner": "fedibtc",
         "repo": "fedimint",
-        "rev": "afcb2d988a87023687197d38c4ea8bb39c2b9891",
+        "rev": "05814538b3cc0b5bb30f01bcefc3147eb8dcb1a7",
         "type": "github"
       },
       "original": {
         "owner": "fedibtc",
-        "ref": "fedi/fedimintd-guardian-library-metrics-fedi3.4",
+        "ref": "v0.13.1-fedi6",
         "repo": "fedimint",
         "type": "github"
       }
@@ -2472,17 +2472,17 @@
     "stability-pool": {
       "flake": false,
       "locked": {
-        "lastModified": 1795617363,
-        "narHash": "sha256-uYCeYgHxK8XzkvrKAU3iaTd5nRHgIJ6RsexQ8BX0ij0=",
+        "lastModified": 1797320019,
+        "narHash": "sha256-cHG0T6ZS0UnUL9Sz5nyYbkjiRgn2tl9wkNRA0n5ynmM=",
         "owner": "fedibtc",
         "repo": "stability-pool",
-        "rev": "212c29d7e09f1fd7eee44e0132ca2092d41efa8d",
+        "rev": "121c299fa3aa6a2ce52c766e64ed5f4659c52f9a",
         "type": "github"
       },
       "original": {
         "owner": "fedibtc",
         "repo": "stability-pool",
-        "rev": "212c29d7e09f1fd7eee44e0132ca2092d41efa8d",
+        "rev": "121c299fa3aa6a2ce52c766e64ed5f4659c52f9a",
         "type": "github"
       }
     },
