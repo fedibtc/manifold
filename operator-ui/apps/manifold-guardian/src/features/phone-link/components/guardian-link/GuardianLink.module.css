@@ -28,9 +28,6 @@
 .actions {
   @apply uActionsRow flex-wrap;
 }
-.buttonIcon {
-  @apply inline-flex items-center gap-2;
-}
 .confirm {
   @apply flex flex-wrap items-center justify-between gap-3 rounded-card border border-muted p-4;
 }

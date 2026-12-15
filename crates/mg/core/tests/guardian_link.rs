@@ -214,6 +214,32 @@ async fn link(harness: &Harness) -> GuardianLinkRpc {
     rpc
 }
 
+/// Link phone `n` through the RPC without a hook, the way a current app does.
+async fn pull_link(harness: &Harness, n: u8) -> GuardianLinkRpc {
+    let rpc = GuardianLinkRpc::new(harness.fleet.clone(), device(n));
+    let invite = harness.fleet.create_guardian_link_offer().unwrap();
+    pull_link_with(&rpc, invite.secret).await.unwrap();
+    rpc
+}
+
+async fn pull_link_with(rpc: &GuardianLinkRpc, secret: LinkSecret) -> GuardianLinkResult<()> {
+    rpc.link_device_without_hook(LinkDeviceWithoutHookRequest {
+        version: ProtocolV1,
+        secret,
+        device_label: "iPhone".to_owned(),
+    })
+    .await
+    .map(drop)
+}
+
+async fn ask(rpc: &GuardianLinkRpc) -> GuardianLinkResult<Option<AttentionOnsetId>> {
+    rpc.get_attention(GetAttentionRequest {
+        version: ProtocolV1,
+    })
+    .await
+    .map(|response| response.onset)
+}
+
 #[tokio::test]
 async fn reasons_are_failing_health_checks_a_recommended_update_and_unread_support() {
     let h = harness(Some(ORIGIN)).await;
@@ -378,7 +404,6 @@ async fn notifier_retries_transient_failures_and_parks_terminal_ones() {
     h.invoker.answer(CallbackAttemptOutcome::Delivered);
     assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
     assert_eq!(h.invoker.calls().len(), 3);
-    assert!(h.fleet.test_guardian_link_notification().await.is_err());
     h.fleet.shutdown().await;
 }
 
@@ -399,12 +424,6 @@ async fn an_inactive_phone_keeps_being_retried_and_recovers_on_delivery() {
     assert_eq!(link.delivery, GuardianLinkDelivery::Inactive);
     assert!(link.callback.is_some(), "the hook is kept for the retry");
     assert!(link.notified_reasons.is_empty(), "nothing was told yet");
-
-    // A test alert is still allowed and reports the same.
-    assert_eq!(
-        h.fleet.test_guardian_link_notification().await.unwrap(),
-        CallbackAttemptOutcome::Retryable(CompletionCallbackReason::TargetInactive)
-    );
 
     // The app re-registered: the pending alert gets through on the retry.
     backoff.as_mut().unwrap().1 = tokio::time::Instant::now();
@@ -573,7 +592,6 @@ async fn a_policy_that_turns_phone_link_off_stops_linking_and_alerts() {
         .unwrap_err(),
         GuardianLinkError::InvalidInvite
     );
-    assert!(h.fleet.test_guardian_link_notification().await.is_err());
     let mut backoff = None;
     assert!(!tick(&h.fleet, Some(&off), &mut backoff).await.unwrap());
     assert!(h.invoker.calls().is_empty());
@@ -591,13 +609,30 @@ async fn a_policy_that_turns_phone_link_off_stops_linking_and_alerts() {
 }
 
 #[tokio::test]
-async fn offers_need_a_gateway_and_expire() {
+async fn offers_need_no_gateway_and_expire() {
+    // Without a push gateway a phone still links, without a hook; only the
+    // older hook link is refused.
     let h = harness(None).await;
-    assert!(h.fleet.create_guardian_link_offer().is_err());
     assert_eq!(
         h.fleet.guardian_link_status().await.unwrap().availability,
-        GuardianLinkAvailability::NoPushGateway
+        GuardianLinkAvailability::Ready
     );
+    let invite = h.fleet.create_guardian_link_offer().unwrap();
+    let rpc = GuardianLinkRpc::new(h.fleet.clone(), device(1));
+    assert!(matches!(
+        rpc.link_device(LinkDeviceRequest {
+            version: ProtocolV1,
+            secret: invite.secret.clone(),
+            device_label: "Pixel".to_owned(),
+            callback: hook("h/s"),
+        })
+        .await
+        .unwrap_err(),
+        GuardianLinkError::PushGatewayUnusable(_)
+    ));
+    pull_link_with(&rpc, invite.secret).await.unwrap();
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(link.delivery, GuardianLinkDelivery::Pull);
     h.fleet.shutdown().await;
 
     let h = harness(Some(ORIGIN)).await;
@@ -623,7 +658,7 @@ async fn offers_need_a_gateway_and_expire() {
 }
 
 #[tokio::test]
-async fn relinking_replaces_the_phone_and_test_notifies_it() {
+async fn relinking_replaces_the_phone() {
     let h = harness(Some(ORIGIN)).await;
     let rpc = link(&h).await;
     let invite = h.fleet.create_guardian_link_offer().unwrap();
@@ -643,15 +678,7 @@ async fn relinking_replaces_the_phone_and_test_notifies_it() {
             .callback_url()
             .ends_with("/hooks/h3/s3")
     );
-    assert_eq!(
-        h.fleet.test_guardian_link_notification().await.unwrap(),
-        CallbackAttemptOutcome::Delivered
-    );
-    assert_eq!(h.invoker.calls().len(), 1);
-    // A test is not a reason the phone was told about.
-    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
-    assert!(link.notified_reasons.is_empty());
-    assert_eq!(link.notification_seq, 1);
+    assert_eq!(link.device_endpoint_id, Some(device(1)));
     assert!(h.fleet.revoke_guardian_link().await.unwrap());
     assert!(!h.fleet.revoke_guardian_link().await.unwrap());
     h.fleet.shutdown().await;
@@ -743,6 +770,323 @@ async fn a_restart_does_not_retell_a_reason_whose_source_is_not_read_yet() {
         "{:?}",
         link.notified_reasons
     );
+    h.fleet.shutdown().await;
+}
+
+/// The edge detector of a pulling link: each reason that appears untold
+/// mints one fresh onset, which the phone reads; asking again does not mint
+/// another, and once every told reason clears there is nothing to alert on.
+#[tokio::test]
+async fn a_pulling_phone_reads_one_onset_per_new_reason_and_none_once_they_clear() {
+    let h = harness(Some(ORIGIN)).await;
+    let rpc = pull_link(&h, 1).await;
+    let mut backoff = None;
+    assert_eq!(ask(&rpc).await.unwrap(), None);
+
+    // The notifier sees the reason appear; nothing is invoked.
+    h.fleet
+        .set_seat_readiness(readiness(&["relay"]))
+        .await
+        .unwrap();
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    let first = ask(&rpc)
+        .await
+        .unwrap()
+        .expect("a relay failure is an onset");
+    assert_eq!(
+        ask(&rpc).await.unwrap(),
+        Some(first),
+        "asking again is no new onset"
+    );
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    assert_eq!(ask(&rpc).await.unwrap(), Some(first), "nor is another tick");
+
+    // A second reason while the first holds is a new onset; the first staying
+    // set is not.
+    support_message(&h.fleet, '1').await;
+    let second = ask(&rpc).await.unwrap().expect("support wrote");
+    assert_ne!(second, first);
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(
+        link.notified_reasons,
+        [
+            AttentionReason::RelayCheckFailed,
+            AttentionReason::SupportMessage
+        ]
+    );
+    assert_eq!(link.attention_onset, Some(second));
+
+    // Support read, relay still failing: the latest onset still stands.
+    h.fleet
+        .db()
+        .mark_support_read(&["1".repeat(64)])
+        .await
+        .unwrap();
+    assert_eq!(ask(&rpc).await.unwrap(), Some(second));
+    // Everything clear: nothing to alert on, though the id is kept.
+    h.fleet.set_seat_readiness(readiness(&[])).await.unwrap();
+    assert_eq!(ask(&rpc).await.unwrap(), None);
+    // The reason returning is told again, under a new id.
+    h.fleet
+        .set_seat_readiness(readiness(&["relay"]))
+        .await
+        .unwrap();
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    let third = ask(&rpc).await.unwrap().expect("the relay failed again");
+    assert!(third != first && third != second);
+    assert!(
+        h.invoker.calls().is_empty(),
+        "a pulling link is never pushed"
+    );
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(link.delivery, GuardianLinkDelivery::Pull);
+    assert!(link.callback.is_none());
+    assert!(link.last_notified_at_ms.is_none());
+    h.fleet.shutdown().await;
+}
+
+/// A reason that comes and goes between two asks is told when it returns,
+/// because the notifier, not the ask, forgets a cleared reason.
+#[tokio::test]
+async fn a_reason_that_clears_and_returns_between_asks_is_a_new_onset() {
+    let h = harness(Some(ORIGIN)).await;
+    let rpc = pull_link(&h, 1).await;
+    let mut backoff = None;
+    h.fleet
+        .set_seat_readiness(readiness(&["uptime"]))
+        .await
+        .unwrap();
+    let first = ask(&rpc).await.unwrap().unwrap();
+    h.fleet.set_seat_readiness(readiness(&[])).await.unwrap();
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    h.fleet
+        .set_seat_readiness(readiness(&["uptime"]))
+        .await
+        .unwrap();
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    let again = ask(&rpc).await.unwrap().unwrap();
+    assert_ne!(again, first);
+    h.fleet.shutdown().await;
+}
+
+/// A phone that linked with a hook is pushed to until it first asks. That
+/// ask ends the pushes for good: the hook is forgotten, what the push already
+/// told is not told again, and a late outcome of an earlier send changes
+/// nothing, so the link never turns terminal or inactive from a push.
+#[tokio::test]
+async fn the_first_ask_over_a_pushed_link_ends_its_pushes_for_good() {
+    let h = harness(Some(ORIGIN)).await;
+    let rpc = link(&h).await;
+    let mut backoff = None;
+    h.fleet
+        .set_seat_readiness(readiness(&["relay"]))
+        .await
+        .unwrap();
+    assert!(tick(&h.fleet, None, &mut backoff).await.unwrap());
+    assert_eq!(h.invoker.calls().len(), 1);
+    // Snapshot of the link as a send in flight right now would hold it.
+    let pushed = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(pushed.delivery, GuardianLinkDelivery::Active);
+    assert!(pushed.last_checked_at_ms.is_none());
+
+    let before_ms = crate::db::now_ms();
+    assert_eq!(ask(&rpc).await.unwrap(), None, "the push told it already");
+    let pulled = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(pulled.delivery, GuardianLinkDelivery::Pull);
+    assert!(pulled.callback.is_none(), "the hook is forgotten");
+    assert_eq!(pulled.device_endpoint_id, Some(device(1)));
+    assert_eq!(pulled.linked_at_ms, pushed.linked_at_ms);
+    assert_eq!(pulled.notified_reasons, [AttentionReason::RelayCheckFailed]);
+    assert!(pulled.last_checked_at_ms.is_some_and(|at| before_ms <= at));
+
+    // Late outcomes of a send made before the ask leave the link pulling.
+    let told = BTreeSet::from([AttentionReason::SupportMessage]);
+    for outcome in [
+        CallbackAttemptOutcome::Delivered,
+        CallbackAttemptOutcome::Retryable(CompletionCallbackReason::TargetInactive),
+        CallbackAttemptOutcome::Terminal(CompletionCallbackReason::HookExpiredOrRevoked),
+    ] {
+        h.fleet
+            .record_guardian_link_outcome(&pushed, outcome, &told)
+            .await
+            .unwrap();
+        let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+        assert_eq!(link.delivery, GuardianLinkDelivery::Pull, "{outcome:?}");
+        assert_eq!(link.device_endpoint_id, Some(device(1)), "{outcome:?}");
+        assert_eq!(
+            link.notification_seq, pushed.notification_seq,
+            "{outcome:?}"
+        );
+        assert_eq!(link.notified_reasons, [AttentionReason::RelayCheckFailed]);
+    }
+
+    // New reasons are now onsets for the phone to read, never pushes.
+    support_message(&h.fleet, '1').await;
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    assert_eq!(h.invoker.calls().len(), 1);
+    assert!(ask(&rpc).await.unwrap().is_some());
+    // The phone's recovery calls work as before.
+    assert_eq!(
+        recovery_answers(&rpc).await,
+        [
+            GuardianLinkError::RecoveryNotFound,
+            GuardianLinkError::RecoveryNotFound
+        ]
+    );
+    h.fleet.shutdown().await;
+}
+
+/// A pushed phone whose alert never got through (the gateway held it as
+/// inactive) reads that alert as an onset on its first ask.
+#[tokio::test]
+async fn an_alert_the_push_never_delivered_is_read_on_the_first_ask() {
+    let h = harness(Some(ORIGIN)).await;
+    let rpc = link(&h).await;
+    let mut backoff = None;
+    h.fleet
+        .set_seat_readiness(readiness(&["bitcoin"]))
+        .await
+        .unwrap();
+    h.invoker.answer(CallbackAttemptOutcome::Retryable(
+        CompletionCallbackReason::TargetInactive,
+    ));
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    assert_eq!(
+        h.fleet
+            .db()
+            .guardian_link()
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery,
+        GuardianLinkDelivery::Inactive
+    );
+    assert!(ask(&rpc).await.unwrap().is_some());
+    // The pending retry finds a pulling link and sends nothing.
+    backoff.as_mut().unwrap().1 = tokio::time::Instant::now();
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    assert_eq!(h.invoker.calls().len(), 1);
+    assert!(backoff.is_none());
+    h.fleet.shutdown().await;
+}
+
+/// Only the endpoint the current link was made from may ask, and only while
+/// the guardian link is on. A link from before device keys cannot ask, so
+/// it keeps being pushed until that phone links again.
+#[tokio::test]
+async fn only_the_linked_endpoint_may_ask_while_the_link_is_on() {
+    let h = harness(Some(ORIGIN)).await;
+    let (publish, policies) = watch::channel(None);
+    h.fleet.bind_feature_policy(policies);
+    let stranger = GuardianLinkRpc::new(h.fleet.clone(), device(9));
+    assert_eq!(ask(&stranger).await, Err(GuardianLinkError::NotLinked));
+
+    let first = pull_link(&h, 1).await;
+    assert_eq!(ask(&stranger).await, Err(GuardianLinkError::NotLinked));
+    assert_eq!(ask(&first).await, Ok(None));
+
+    // Off, nobody may ask and nothing is recorded; the link is kept.
+    support_message(&h.fleet, '1').await;
+    publish.send_replace(Some(flagged(false)));
+    let checked = h
+        .fleet
+        .db()
+        .guardian_link()
+        .await
+        .unwrap()
+        .unwrap()
+        .last_checked_at_ms;
+    assert_eq!(ask(&first).await, Err(GuardianLinkError::NotLinked));
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(link.last_checked_at_ms, checked);
+    assert!(link.notified_reasons.is_empty());
+    publish.send_replace(Some(flagged(true)));
+    assert!(ask(&first).await.unwrap().is_some());
+
+    // Another phone links: the first may no longer ask.
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let second = pull_link(&h, 2).await;
+    assert_eq!(ask(&first).await, Err(GuardianLinkError::NotLinked));
+    assert!(
+        ask(&second).await.unwrap().is_some(),
+        "a new link is told the reasons that hold"
+    );
+
+    // A link stored before links held a device key.
+    sqlx::query(
+        "UPDATE guardian_link SET device_endpoint_id = NULL, delivery = 'active', \
+         callback = ?, attention_onset = NULL WHERE id = 1",
+    )
+    .bind(serde_json::to_string(&hook("h0/s0")).unwrap())
+    .execute(h.fleet.db().pool())
+    .await
+    .unwrap();
+    for rpc in [&first, &second, &stranger] {
+        assert_eq!(ask(rpc).await, Err(GuardianLinkError::NotLinked));
+    }
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(link.delivery, GuardianLinkDelivery::Active);
+    assert!(link.callback.is_some(), "it is still pushed to");
+    h.fleet.shutdown().await;
+}
+
+/// The ask and the notifier share one edge detector, so a reason they both
+/// see appear mints a single onset.
+#[tokio::test]
+async fn an_ask_racing_the_notifier_mints_one_onset() {
+    let h = harness(Some(ORIGIN)).await;
+    let rpc = pull_link(&h, 1).await;
+    for round in 0..20u8 {
+        h.fleet
+            .set_seat_readiness(readiness(if round % 2 == 0 { &["relay"] } else { &[] }))
+            .await
+            .unwrap();
+        let mut backoff = None;
+        let (ticked, asked) = tokio::join!(tick(&h.fleet, None, &mut backoff), ask(&rpc));
+        ticked.unwrap();
+        let stored = h.fleet.db().guardian_link().await.unwrap().unwrap();
+        if round % 2 == 0 {
+            assert_eq!(asked.unwrap(), stored.attention_onset, "round {round}");
+            assert_eq!(ask(&rpc).await.unwrap(), stored.attention_onset);
+        } else {
+            assert_eq!(asked.unwrap(), None, "round {round}");
+        }
+    }
+    h.fleet.shutdown().await;
+}
+
+/// After a restart the told reasons are on disk while their sources are not
+/// read yet: the phone is answered the onset it already saw, not a new one.
+#[tokio::test]
+async fn a_restart_does_not_mint_a_new_onset_for_a_reason_not_read_yet() {
+    // A fresh fleet has read no readiness report: as after a restart.
+    let h = harness(Some(ORIGIN)).await;
+    let rpc = pull_link(&h, 1).await;
+    let linked_at_ms = h
+        .fleet
+        .db()
+        .guardian_link()
+        .await
+        .unwrap()
+        .unwrap()
+        .linked_at_ms;
+    let seen = AttentionOnsetId::from_bytes([3; 16]);
+    assert!(
+        h.fleet
+            .db()
+            .record_guardian_link_onset(linked_at_ms, seen, &[AttentionReason::BitcoinCheckFailed])
+            .await
+            .unwrap()
+    );
+    assert_eq!(ask(&rpc).await.unwrap(), Some(seen));
+    h.fleet
+        .set_seat_readiness(readiness(&["bitcoin"]))
+        .await
+        .unwrap();
+    assert_eq!(ask(&rpc).await.unwrap(), Some(seen));
+    // Once read, a source that no longer holds clears it.
+    h.fleet.set_seat_readiness(readiness(&[])).await.unwrap();
+    assert_eq!(ask(&rpc).await.unwrap(), None);
     h.fleet.shutdown().await;
 }
 
@@ -938,6 +1282,42 @@ async fn the_iroh_handler_links_and_authorizes_the_dialing_endpoint() {
     };
     assert_eq!(video(&phone).await, GuardianLinkError::RecoveryNotFound);
     assert_eq!(video(&other).await, GuardianLinkError::NotLinked);
+
+    // Only the dialing endpoint may ask; its ask over Iroh ends the pushes.
+    let ask = |client: &GuardianLinkServiceClient| {
+        let client = client.clone();
+        async move {
+            client
+                .get_attention(GetAttentionRequest {
+                    version: ProtocolV1,
+                })
+                .await
+        }
+    };
+    assert_eq!(ask(&other).await.unwrap_err(), GuardianLinkError::NotLinked);
+    assert_eq!(ask(&phone).await.unwrap().onset, None);
+    assert_eq!(
+        h.fleet
+            .db()
+            .guardian_link()
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery,
+        GuardianLinkDelivery::Pull
+    );
+    // And a phone links without a hook over Iroh too.
+    let invite = h.fleet.create_guardian_link_offer().unwrap();
+    other
+        .link_device_without_hook(LinkDeviceWithoutHookRequest {
+            version: ProtocolV1,
+            secret: invite.secret,
+            device_label: "iPhone".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(ask(&phone).await.unwrap_err(), GuardianLinkError::NotLinked);
+    assert_eq!(ask(&other).await.unwrap().onset, None);
 
     router.shutdown().await.unwrap();
     phone_endpoint.close().await;

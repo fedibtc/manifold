@@ -909,3 +909,230 @@ async fn seat_unlock_migration_starts_the_clock_with_the_active_seats() {
         assert_eq!(after, epoch, "{active} epoch");
     }
 }
+
+/// Migration 0026 rebuilds `guardian_link` to allow pulling links: every
+/// stored pushed, inactive, terminal, and pre-device-key row is kept as it
+/// was and still reads, and the table refuses a pulling row that holds a
+/// hook or no device key.
+#[tokio::test]
+async fn guardian_link_pull_migration_keeps_every_stored_link() {
+    let device = fedi_iroh_rpc::iroh::SecretKey::from_bytes(&[4; 32])
+        .public()
+        .to_string();
+    let callback = r#"{"callback_url":"https://push.example.com/hooks/h/s","idempotency_key":"k"}"#;
+    // (delivery, delivery_reason, callback, device_endpoint_id)
+    type StoredLink<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+    let rows: [StoredLink<'_>; 4] = [
+        ("active", None, Some(callback), Some(device.as_str())),
+        ("inactive", None, Some(callback), Some(device.as_str())),
+        ("terminal", Some("hook_expired_or_revoked"), None, None),
+        // Linked before links held a device key.
+        ("active", None, Some(callback), None),
+    ];
+    for (delivery, reason, callback, device) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("mg.sqlite"))
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(options).await.unwrap();
+        for migration in MIGRATIONS_BEFORE_SEAT_UNLOCK.into_iter().chain([
+            include_str!("../migrations/0024_seat_unlock.sql"),
+            include_str!("../migrations/0025_rollout_seed.sql"),
+        ]) {
+            sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO guardian_link (id, device_label, callback, linked_at_ms, \
+             notification_seq, notified_reasons, last_notified_at_ms, delivery, \
+             delivery_reason, device_endpoint_id) \
+             VALUES (1, 'Pixel', ?, 1700000000000, 3, '[\"support_message\"]', 1700000360000, ?, ?, ?)",
+        )
+        .bind(callback)
+        .bind(delivery)
+        .bind(reason)
+        .bind(device)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let read = "SELECT device_label, callback, linked_at_ms, notification_seq, \
+                    notified_reasons, last_notified_at_ms, delivery, delivery_reason, \
+                    device_endpoint_id FROM guardian_link";
+        type Row = (
+            String,
+            Option<String>,
+            i64,
+            i64,
+            String,
+            Option<i64>,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let before: Row = sqlx::query_as(read).fetch_one(&pool).await.unwrap();
+
+        sqlx::raw_sql(include_str!("../migrations/0026_guardian_link_pull.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let after: Row = sqlx::query_as(read).fetch_one(&pool).await.unwrap();
+        assert_eq!(after, before, "{delivery} {device:?}");
+        let added: (Option<String>, Option<i64>) =
+            sqlx::query_as("SELECT attention_onset, last_checked_at_ms FROM guardian_link")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(added, (None, None));
+        // A pulling row holds no hook and always a device key.
+        let pull = |callback: Option<&str>, device: Option<&str>| {
+            sqlx::query(
+                "UPDATE guardian_link SET delivery = 'pull', delivery_reason = NULL, \
+                 callback = ?, device_endpoint_id = ? WHERE id = 1",
+            )
+            .bind(callback.map(str::to_owned))
+            .bind(device.map(str::to_owned))
+        };
+        let key = fedi_iroh_rpc::iroh::SecretKey::from_bytes(&[4; 32])
+            .public()
+            .to_string();
+        assert!(
+            pull(Some(callback_json()), Some(&key))
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(pull(None, None).execute(&pool).await.is_err());
+        pull(None, Some(&key)).execute(&pool).await.unwrap();
+        assert!(
+            sqlx::query("UPDATE guardian_link SET attention_onset = 'abc' WHERE id = 1")
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+    }
+}
+
+fn callback_json() -> &'static str {
+    r#"{"callback_url":"https://push.example.com/hooks/h/s","idempotency_key":"k"}"#
+}
+
+/// Each delivery state reads back from the migrated schema as itself, and a
+/// row in no known state is refused rather than guessed at.
+#[tokio::test]
+async fn guardian_link_rows_decode_in_every_delivery_state() {
+    use crate::db::GuardianLinkDelivery;
+    use crate::facts::CompletionCallbackReason;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path()).await.unwrap();
+    let key = fedi_iroh_rpc::iroh::SecretKey::from_bytes(&[4; 32]).public();
+    let write = |delivery: &'static str,
+                 reason: Option<&'static str>,
+                 callback: Option<&'static str>,
+                 device: Option<String>,
+                 onset: Option<String>| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query("DELETE FROM guardian_link")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO guardian_link (id, device_label, callback, linked_at_ms, delivery, \
+                 delivery_reason, device_endpoint_id, attention_onset, last_checked_at_ms) \
+                 VALUES (1, 'Pixel', ?, 5, ?, ?, ?, ?, 7000)",
+            )
+            .bind(callback)
+            .bind(delivery)
+            .bind(reason)
+            .bind(device)
+            .bind(onset)
+            .execute(&pool)
+            .await
+        }
+    };
+    let onset = "0f".repeat(16);
+    for (delivery, reason, callback, device, expected) in [
+        (
+            "active",
+            None,
+            Some(callback_json()),
+            Some(key.to_string()),
+            GuardianLinkDelivery::Active,
+        ),
+        (
+            "inactive",
+            None,
+            Some(callback_json()),
+            None,
+            GuardianLinkDelivery::Inactive,
+        ),
+        (
+            "terminal",
+            Some("hook_expired_or_revoked"),
+            None,
+            None,
+            GuardianLinkDelivery::Terminal(CompletionCallbackReason::HookExpiredOrRevoked),
+        ),
+        (
+            "pull",
+            None,
+            None,
+            Some(key.to_string()),
+            GuardianLinkDelivery::Pull,
+        ),
+    ] {
+        write(
+            delivery,
+            reason,
+            callback,
+            device.clone(),
+            Some(onset.clone()),
+        )
+        .await
+        .unwrap();
+        let link = db.guardian_link().await.unwrap().unwrap();
+        assert_eq!(link.delivery, expected);
+        assert_eq!(link.device_endpoint_id.map(|id| id.to_string()), device);
+        assert_eq!(
+            link.attention_onset.map(|id| id.to_string()),
+            Some(onset.clone())
+        );
+        assert_eq!(link.last_checked_at_ms, Some(7000));
+    }
+    // States the schema allows but the code never writes are corrupt.
+    write(
+        "terminal",
+        Some("hook_expired_or_revoked"),
+        None,
+        Some(key.to_string()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(db.guardian_link().await.is_err());
+    write(
+        "pull",
+        Some("hook_expired_or_revoked"),
+        None,
+        Some(key.to_string()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(db.guardian_link().await.is_err());
+    write("active", None, None, Some(key.to_string()), None)
+        .await
+        .unwrap();
+    assert!(db.guardian_link().await.is_err());
+    write(
+        "pull",
+        None,
+        None,
+        Some(key.to_string()),
+        Some("zz".repeat(16)),
+    )
+    .await
+    .unwrap();
+    assert!(db.guardian_link().await.is_err());
+}

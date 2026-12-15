@@ -45,7 +45,7 @@ import mgGoingSeatPriceJson from '../../fixtures/mg_going_seat_price.json';
 import mgGuardianFeesJson from '../../fixtures/mg_guardian_fees.json';
 import mgGuardianFeesPolicyErrorJson from '../../fixtures/mg_guardian_fees_policy_error.json';
 import mgGuardianLinkJson from '../../fixtures/mg_guardian_link.json';
-import mgGuardianLinkTestJson from '../../fixtures/mg_guardian_link_test.json';
+import mgGuardianLinkPullJson from '../../fixtures/mg_guardian_link_pull.json';
 import mgGuardianLinkUnlinkedJson from '../../fixtures/mg_guardian_link_unlinked.json';
 import mgHolderAuthorizationRefreshJson from '../../fixtures/mg_holder_authorization_refresh.json';
 import mgMarkSupportReadJson from '../../fixtures/mg_mark_support_read.json';
@@ -87,7 +87,6 @@ import type {
   GetHealthResponse,
   GuardianFeesResponse,
   GuardianLinkResponse,
-  GuardianLinkTestResponse,
   ListPaymentFederationsResponse,
   ListPayoutsResponse,
   ListSeatGrantsResponse,
@@ -328,7 +327,6 @@ const adminRequestsMirror = {
   GuardianLink: 'GuardianLink',
   CreateGuardianLinkOffer: 'CreateGuardianLinkOffer',
   RevokeGuardianLink: 'RevokeGuardianLink',
-  TestGuardianLinkNotification: 'TestGuardianLinkNotification',
   SupportChat: 'SupportChat',
   SendSupportMessage: { SendSupportMessage: { body: 'Seat 2 stopped after the update.' } },
   MarkSupportRead: { MarkSupportRead: { ids: ['c'.repeat(64)] } },
@@ -943,6 +941,7 @@ const guardianLinkMirror = {
   link: {
     delivery: { reason: 'hook_expired_or_revoked', state: 'terminal' },
     device_label: 'Pixel 8',
+    last_checked_at: null,
     last_notified_at: 1700003600,
     linked_at: 1700000000,
     notified_reasons: ['uptime_check_failed', 'support_message']
@@ -953,25 +952,33 @@ const guardianLinkMirror = {
     expires_at: 1700004200
   }
 } satisfies GuardianLinkResponse;
+const guardianLinkPullMirror = {
+  availability: 'ready',
+  link: {
+    delivery: { reason: null, state: 'pull' },
+    device_label: 'iPhone',
+    last_checked_at: 1700007200,
+    last_notified_at: null,
+    linked_at: 1700000000,
+    notified_reasons: ['update_recommended']
+  },
+  offer: null
+} satisfies GuardianLinkResponse;
 const guardianLinkUnlinkedMirror = {
-  availability: 'no_push_gateway',
+  availability: 'ready',
   link: null,
   offer: null
 } satisfies GuardianLinkResponse;
-const guardianLinkTestMirror = {
-  outcome: 'retryable',
-  reason: 'max_uses_exceeded'
-} satisfies GuardianLinkTestResponse;
 
 describe('committed MG fixtures match their type-checked mirrors', () => {
-  it('should keep guardian-link status and notification outcomes equal to the typed mirrors', () => {
+  it('should keep guardian-link statuses equal to the typed mirrors', () => {
     const redacted = {
       ...mgGuardianLinkJson,
       offer: { ...mgGuardianLinkJson.offer, uri: '' }
     };
     expect(redacted).toEqual(guardianLinkMirror);
     expect(mgGuardianLinkUnlinkedJson).toEqual(guardianLinkUnlinkedMirror);
-    expect(mgGuardianLinkTestJson).toEqual(guardianLinkTestMirror);
+    expect(mgGuardianLinkPullJson).toEqual(guardianLinkPullMirror);
   });
 
   it('should keep mg_admin_requests.json equal to the typed mirror', () => {

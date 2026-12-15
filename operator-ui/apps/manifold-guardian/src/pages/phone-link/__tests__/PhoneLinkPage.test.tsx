@@ -11,6 +11,7 @@ const phone: NonNullable<GuardianLinkResponse['link']> = {
   device_label: 'Pixel 8',
   linked_at: 1700000000,
   last_notified_at: null,
+  last_checked_at: null,
   notified_reasons: [],
   delivery: { state: 'active', reason: null }
 };
@@ -66,15 +67,6 @@ it('should send the host away and mint nothing where the policy keeps mobile not
   expect(adminCall).not.toHaveBeenCalledWith('CreateGuardianLinkOffer');
 });
 
-it('should say the network has no push gateway, without minting a code', async () => {
-  const adminCall = renderPage({ ...unlinked, availability: 'no_push_gateway' });
-  expect(await screen.findByText("Mobile notifications aren't available")).toBeInTheDocument();
-  expect(
-    screen.getByText('This network has no push gateway for the Fedi app.')
-  ).toBeInTheDocument();
-  expect(adminCall).not.toHaveBeenCalledWith('CreateGuardianLinkOffer');
-});
-
 it('should mint a code as soon as the page opens with no phone linked', async () => {
   const adminCall = renderPage(unlinked);
   await waitFor(() => expect(adminCall).toHaveBeenCalledWith('CreateGuardianLinkOffer'));
@@ -101,7 +93,8 @@ it('should show the linked device and never claim a notification was sent when n
   expect(await screen.findByText('Pixel 8')).toBeInTheDocument();
   expect(screen.getByText('None yet')).toBeInTheDocument();
   expect(screen.getByText('Notifications active')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Send a test alert' })).toBeInTheDocument();
+  // The dashboard has no test alert: a phone that asks shows when it last did.
+  expect(screen.queryByRole('button', { name: /test alert/ })).not.toBeInTheDocument();
   // Links have no end date to show.
   expect(screen.queryByText('Link expires')).not.toBeInTheDocument();
   const notified = within(screen.getByRole('list', { name: 'What you’ll get notified about' }));
@@ -111,6 +104,7 @@ it('should show the linked device and never claim a notification was sent when n
     'Support writes to you'
   ]);
   expect(screen.getByText(/one alert when a problem starts/)).toBeInTheDocument();
+  expect(screen.getByText(/checks for alerts every few hours/)).toBeInTheDocument();
 });
 
 it('should say Today only for a notification within the current local day', async () => {
@@ -137,11 +131,9 @@ it('should ask on the page before unlinking and name the phone', async () => {
   expect(
     screen.getByText('Unlink Pixel 8? It stops getting alerts from this guardian.')
   ).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Send a test alert' })).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(adminCall).not.toHaveBeenCalledWith('RevokeGuardianLink');
-  expect(screen.getByRole('button', { name: 'Send a test alert' })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', { name: 'Unlink' }));
   fireEvent.click(screen.getByRole('button', { name: 'Unlink' }));
@@ -155,7 +147,6 @@ it('should offer only Reconnect on a stopped phone and mint when pressed, not be
   expect(screen.getByText('Notifications stopped')).toBeInTheDocument();
   expect(screen.queryByText('Notifications active')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Unlink' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Send a test alert' })).not.toBeInTheDocument();
   expect(adminCall).not.toHaveBeenCalledWith('CreateGuardianLinkOffer');
 
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect phone' }));
@@ -211,19 +202,4 @@ it('should announce a stopped phone replaced by a new scan', async () => {
   await act(() => client.invalidateQueries());
   expect(await screen.findByText('Phone connected')).toBeInTheDocument();
   expect(screen.getByText('Notifications active')).toBeInTheDocument();
-});
-
-it.each([
-  ['delivered', null, 'Test alert sent. Check your phone.'],
-  ['retryable', 'network', 'Test alert could not be sent. Try again.'],
-  ['retryable', 'rate_limited', "You've used this hour's test alerts. Try again later."],
-  ['terminal', 'hook_not_found', 'Notifications stopped. Reconnect your phone.']
-] as const)('should show the %s %s test alert outcome', async (outcome, reason, message) => {
-  const adminCall = renderPage(linked);
-  adminCall.mockImplementation(async (request) =>
-    request === 'TestGuardianLinkNotification' ? ({ outcome, reason } as never) : (linked as never)
-  );
-  fireEvent.click(await screen.findByRole('button', { name: 'Send a test alert' }));
-  expect(await screen.findByRole('status')).toHaveTextContent(message);
-  expect(adminCall).toHaveBeenCalledWith('TestGuardianLinkNotification');
 });

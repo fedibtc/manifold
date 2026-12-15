@@ -55,7 +55,6 @@ use mg_core::payout_wire::{
     PayoutJobStatusWire, PayoutJobWire, PayoutMethodWire, PayoutNativeStatusWire, PayoutScopeWire,
     PayoutsWire, WalletDrainStatusWire,
 };
-use mg_core::push_callback::CallbackAttemptOutcome;
 use mg_core::remittance_metadata::{RemittanceBreakdownItem, RemittanceMetadata};
 use mg_core::seat::{PaymentClaimStatus, SeatBackupStatus, SeatPhase, SeatReport, SeatSummary};
 use mg_core::seat_readiness::{
@@ -108,7 +107,7 @@ pub const FIXTURE_NAMES: &[&str] = &[
     "mg_collect_guardian_fees_incomplete_refresh",
     "mg_guardian_link",
     "mg_guardian_link_unlinked",
-    "mg_guardian_link_test",
+    "mg_guardian_link_pull",
     "mg_onboarding",
     "mg_holder_authorization_refresh",
     "mg_mnemonic",
@@ -257,15 +256,10 @@ pub fn fixture_json() -> Vec<(&'static str, String)> {
             collect_guardian_fees_incomplete_refresh_fixture(),
         ),
         ("mg_guardian_link", guardian_link_fixture()),
+        ("mg_guardian_link_pull", guardian_link_pull_fixture()),
         (
             "mg_guardian_link_unlinked",
             guardian_link_unlinked_fixture(),
-        ),
-        (
-            "mg_guardian_link_test",
-            admin::guardian_link_test_json(CallbackAttemptOutcome::Retryable(
-                CompletionCallbackReason::MaxUsesExceeded,
-            )),
         ),
         ("mg_onboarding", onboarding_fixture()),
         ("mg_holder_authorization_refresh", onboarding_fixture()),
@@ -518,8 +512,7 @@ fn after(request: &AdminRequest) -> Option<AdminRequest> {
         AdminRequest::SweepGuardianFees { .. } => AdminRequest::GuardianLink,
         AdminRequest::GuardianLink => AdminRequest::CreateGuardianLinkOffer,
         AdminRequest::CreateGuardianLinkOffer => AdminRequest::RevokeGuardianLink,
-        AdminRequest::RevokeGuardianLink => AdminRequest::TestGuardianLinkNotification,
-        AdminRequest::TestGuardianLinkNotification => AdminRequest::Onboarding,
+        AdminRequest::RevokeGuardianLink => AdminRequest::Onboarding,
         AdminRequest::Onboarding => AdminRequest::RefreshHolderAuthorizations,
         AdminRequest::RefreshHolderAuthorizations => AdminRequest::SkipHolderAuthorization,
         AdminRequest::SkipHolderAuthorization => AdminRequest::ConfigureInitialOffer {
@@ -574,7 +567,6 @@ pub fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::GuardianLink => "GuardianLink",
         AdminRequest::CreateGuardianLinkOffer => "CreateGuardianLinkOffer",
         AdminRequest::RevokeGuardianLink => "RevokeGuardianLink",
-        AdminRequest::TestGuardianLinkNotification => "TestGuardianLinkNotification",
         AdminRequest::Onboarding => "Onboarding",
         AdminRequest::RefreshHolderAuthorizations => "RefreshHolderAuthorizations",
         AdminRequest::SkipHolderAuthorization => "SkipHolderAuthorization",
@@ -1083,6 +1075,8 @@ pub fn guardian_link_fixture() -> Value {
             delivery: GuardianLinkDelivery::Terminal(
                 CompletionCallbackReason::HookExpiredOrRevoked,
             ),
+            attention_onset: None,
+            last_checked_at_ms: None,
         }),
         offer: Some(LinkOfferStatus {
             uri: GuardianLinkInvite {
@@ -1097,10 +1091,36 @@ pub fn guardian_link_fixture() -> Value {
     })
 }
 
-/// A host with no push gateway configured: nothing linked, no offer possible.
+/// A phone that asks for attention itself and last asked an hour after its
+/// latest onset: no hook, no offer open.
+pub fn guardian_link_pull_fixture() -> Value {
+    admin::guardian_link_json(GuardianLinkStatus {
+        availability: GuardianLinkAvailability::Ready,
+        link: Some(GuardianLinkRecord {
+            device_label: "iPhone".to_owned(),
+            device_endpoint_id: Some(iroh::SecretKey::from_bytes(&[8; 32]).public()),
+            callback: None,
+            linked_at_ms: 1_700_000_000_000,
+            notification_seq: 0,
+            notified_reasons: vec![AttentionReason::UpdateRecommended],
+            last_notified_at_ms: None,
+            delivery: GuardianLinkDelivery::Pull,
+            attention_onset: Some(
+                fedi_decentralized_service_manifold_guardian::AttentionOnsetId::from_bytes(
+                    [0xe; 16],
+                ),
+            ),
+            last_checked_at_ms: Some(1_700_007_200_000),
+        }),
+        offer: None,
+    })
+}
+
+/// A host with the guardian link on and nothing linked yet: the dashboard
+/// mints an offer next.
 pub fn guardian_link_unlinked_fixture() -> Value {
     admin::guardian_link_json(GuardianLinkStatus {
-        availability: GuardianLinkAvailability::NoPushGateway,
+        availability: GuardianLinkAvailability::Ready,
         link: None,
         offer: None,
     })

@@ -6,9 +6,10 @@
 //!
 //! - **Linking.** The dashboard asks for a link offer: a one-time secret the
 //!   fleet keeps in memory for ten minutes and shows as a QR code. The app
-//!   dials the [`GUARDIAN_LINK_ALPN`] service with that secret and its
-//!   push-gateway hook; [`GuardianLinkRpc`] consumes the secret and stores
-//!   the link with the Iroh endpoint the phone dialed from, its device key.
+//!   dials the [`GUARDIAN_LINK_ALPN`] service with that secret;
+//!   [`GuardianLinkRpc`] consumes the secret and stores the link with the
+//!   Iroh endpoint the phone dialed from, its device key. An app that
+//!   predates pulling also hands over a push-gateway hook.
 //! - **Social recovery.** Over a connection from that endpoint, the phone
 //!   fetches a member's recovery video and approves the recovery; the fleet
 //!   finds the seat holding it and calls its `fedimintd` with the seat's own
@@ -20,13 +21,15 @@
 //!   the latest readiness report (the Health page's checks), the
 //!   setup-payment policy's recommended release, and unread support
 //!   messages.
-//! - **Notifying.** [`spawn_notifier`] wakes when one of those sources
+//! - **Telling.** [`spawn_notifier`] wakes when one of those sources
 //!   changes, or the link does, and runs the edge detector: when a reason
-//!   appears that the device has not been told about, it invokes the hook
-//!   once, through the same origin-pinned capability the FI completion
-//!   callbacks use. Nothing runs on a timer except the retry of a failed
-//!   send. The invocation carries no data: title and body are fixed by the
-//!   app when it creates the hook, and the dashboard shows why.
+//!   appears that the device has not been told about, it mints a fresh onset
+//!   id, which the device reads with `get_attention` and alerts on once. A
+//!   pushed link instead invokes the hook once, through the same
+//!   origin-pinned capability the FI completion callbacks use, until its
+//!   device first asks, which ends the pushes for good. Nothing runs on a
+//!   timer except the retry of a failed send. Neither carries data: the
+//!   app's alert text is fixed, and the dashboard shows why.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -34,11 +37,12 @@ use std::time::Duration;
 
 use fedi_decentralized_domain::{AdmittedFeaturePolicy, ProtocolV1};
 use fedi_decentralized_service_manifold_guardian::{
-    ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, DEVICE_LABEL_MAX_CHARS,
-    DkgCompletionCallback, DkgCompletionCallbackInput, ForwardRefusal,
-    GetSocialRecoveryVideoRequest, GetSocialRecoveryVideoResponse, GuardianLinkError,
-    GuardianLinkInvite, GuardianLinkResult, GuardianLinkService, GuardianLinkServiceServer,
-    LinkDeviceRequest, LinkDeviceResponse, LinkSecret, SocialRecoveryId,
+    ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, AttentionOnsetId,
+    DEVICE_LABEL_MAX_CHARS, DkgCompletionCallback, DkgCompletionCallbackInput, ForwardRefusal,
+    GetAttentionRequest, GetAttentionResponse, GetSocialRecoveryVideoRequest,
+    GetSocialRecoveryVideoResponse, GuardianLinkError, GuardianLinkInvite, GuardianLinkResult,
+    GuardianLinkService, GuardianLinkServiceServer, LinkDeviceRequest, LinkDeviceResponse,
+    LinkDeviceWithoutHookRequest, LinkDeviceWithoutHookResponse, LinkSecret, SocialRecoveryId,
 };
 use fedi_iroh_rpc::iroh::EndpointId;
 use fedi_iroh_rpc::{RpcConnectionContext, RpcError, RpcResult, RpcServiceHandler};
@@ -91,6 +95,9 @@ pub(crate) struct LinkOffer {
 #[derive(Default)]
 pub(crate) struct GuardianLinkState {
     offer: Mutex<Option<LinkOffer>>,
+    /// Serializes the edge detector between the notifier and the device's
+    /// asks, so one appearance of a reason mints one onset.
+    told: tokio::sync::Mutex<()>,
     /// Wakes the notifier after a link, a revoke, or a new readiness report.
     pub(crate) changed: tokio::sync::Notify,
     /// Ticks on every link, revoke and terminal delivery, so an open forward
@@ -105,8 +112,6 @@ pub enum GuardianLinkAvailability {
     /// environment's default without one, turns the feature off: the
     /// dashboard hides it, and nothing links or notifies.
     Disabled,
-    /// On, but this deployment has no push gateway, so it cannot notify.
-    NoPushGateway,
     Ready,
 }
 
@@ -114,7 +119,6 @@ impl GuardianLinkAvailability {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
-            Self::NoPushGateway => "no_push_gateway",
             Self::Ready => "ready",
         }
     }
@@ -149,27 +153,20 @@ impl Fleet {
     }
 
     pub fn guardian_link_availability(&self) -> GuardianLinkAvailability {
-        if !self.guardian_link_enabled() {
-            GuardianLinkAvailability::Disabled
-        } else if self.config().push_gateway_origin.is_none() {
-            GuardianLinkAvailability::NoPushGateway
-        } else {
+        if self.guardian_link_enabled() {
             GuardianLinkAvailability::Ready
+        } else {
+            GuardianLinkAvailability::Disabled
         }
     }
 
     /// Hand out a fresh link offer, replacing any open one. Needs the Iroh
     /// endpoint id the daemon binds once its router is up.
     pub fn create_guardian_link_offer(&self) -> anyhow::Result<GuardianLinkInvite> {
-        match self.guardian_link_availability() {
-            GuardianLinkAvailability::Disabled => {
-                anyhow::bail!("mobile notifications are not enabled on this network")
-            }
-            GuardianLinkAvailability::NoPushGateway => {
-                anyhow::bail!("this network has no push gateway, so it cannot notify a phone")
-            }
-            GuardianLinkAvailability::Ready => {}
-        }
+        anyhow::ensure!(
+            self.guardian_link_availability() == GuardianLinkAvailability::Ready,
+            "mobile notifications are not enabled on this network"
+        );
         let iroh_endpoint_id = self
             .iroh_endpoint_id()
             .ok_or_else(|| anyhow::anyhow!("the daemon is still starting"))?;
@@ -215,7 +212,7 @@ impl Fleet {
         true
     }
 
-    /// The link, the open offer, and whether notifying is possible here.
+    /// The link, the open offer, and whether linking is possible here.
     pub async fn guardian_link_status(&self) -> anyhow::Result<GuardianLinkStatus> {
         let link = self.db().guardian_link().await?;
         let offer = {
@@ -298,7 +295,7 @@ impl Fleet {
         )
     }
 
-    /// Validate a device's hook against the deployment's gateway origin.
+    /// Validate a pushed link's hook against the deployment's gateway origin.
     fn validate_guardian_link_callback(
         &self,
         callback: &DkgCompletionCallback,
@@ -387,32 +384,6 @@ impl Fleet {
             );
         }
         invoker.invoke(&validated).await
-    }
-
-    /// The host's test: notify the linked device now. Consumes one of the
-    /// gateway's hourly invocations and tells it nothing new.
-    pub async fn test_guardian_link_notification(&self) -> anyhow::Result<CallbackAttemptOutcome> {
-        anyhow::ensure!(
-            self.guardian_link_enabled(),
-            "mobile notifications are not enabled on this network"
-        );
-        let link = self
-            .db()
-            .guardian_link()
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("no phone is linked"))?;
-        anyhow::ensure!(
-            !matches!(link.delivery, GuardianLinkDelivery::Terminal(_)),
-            "the linked phone's hook was rejected by the gateway; link the phone again"
-        );
-        let outcome = self.send_guardian_link_notification(&link).await;
-        self.record_guardian_link_outcome(
-            &link,
-            outcome,
-            &link.notified_reasons.iter().copied().collect(),
-        )
-        .await?;
-        Ok(outcome)
     }
 
     async fn record_guardian_link_outcome(
@@ -546,6 +517,7 @@ async fn tick(
     policy: Option<&AdmittedFeaturePolicy>,
     backoff: &mut Backoff,
 ) -> anyhow::Result<bool> {
+    let _told = fleet.guardian_link.told.lock().await;
     // Off, nothing is told and nothing is recorded as told: when the policy
     // turns it on, the next tick tells what is current then.
     if !fleet.guardian_link_enabled_by(policy) {
@@ -556,37 +528,19 @@ async fn tick(
         *backoff = None;
         return Ok(false);
     };
-    if matches!(link.delivery, GuardianLinkDelivery::Terminal(_)) {
-        *backoff = None;
-        return Ok(false);
+    match link.delivery {
+        GuardianLinkDelivery::Terminal(_) => {
+            *backoff = None;
+            return Ok(false);
+        }
+        GuardianLinkDelivery::Pull => {
+            *backoff = None;
+            fleet.tell_pulling_device(&link, policy).await?;
+            return Ok(false);
+        }
+        GuardianLinkDelivery::Active | GuardianLinkDelivery::Inactive => {}
     }
-    let current = fleet.attention_reasons(policy).await?;
-    // A source not read yet since start (no readiness report, no policy) is
-    // unknown, not cleared: its told reasons stay told, so a restart does not
-    // tell them again.
-    let readiness_known = fleet.seat_readiness().is_some();
-    let unread = |reason: &AttentionReason| match reason {
-        AttentionReason::RelayCheckFailed
-        | AttentionReason::DiscoveryCheckFailed
-        | AttentionReason::BitcoinCheckFailed
-        | AttentionReason::VersionCheckFailed
-        | AttentionReason::UptimeCheckFailed => !readiness_known,
-        AttentionReason::UpdateRecommended => policy.is_none(),
-        AttentionReason::SupportMessage => false,
-    };
-    let told: BTreeSet<_> = link.notified_reasons.iter().copied().collect();
-    let still_told: BTreeSet<_> = told
-        .iter()
-        .copied()
-        .filter(|reason| current.contains(reason) || unread(reason))
-        .collect();
-    if still_told != told {
-        let narrowed: Vec<_> = still_told.iter().copied().collect();
-        fleet
-            .db()
-            .set_guardian_link_notified_reasons(link.linked_at_ms, &narrowed)
-            .await?;
-    }
+    let (current, still_told) = fleet.narrow_told(&link, policy).await?;
     if current.difference(&still_told).next().is_none() {
         *backoff = None;
         return Ok(false);
@@ -608,6 +562,109 @@ async fn tick(
         _ => None,
     };
     Ok(outcome == CallbackAttemptOutcome::Delivered)
+}
+
+impl Fleet {
+    /// The reasons that hold now, and the link's told reasons narrowed to
+    /// those that still hold, so a reason that returns is told again. The
+    /// narrowing is stored. A source not read yet since start (no readiness
+    /// report, no policy) is unknown, not cleared: its told reasons stay
+    /// told, so a restart does not tell them again.
+    async fn narrow_told(
+        &self,
+        link: &GuardianLinkRecord,
+        policy: Option<&AdmittedFeaturePolicy>,
+    ) -> anyhow::Result<(BTreeSet<AttentionReason>, BTreeSet<AttentionReason>)> {
+        let current = self.attention_reasons(policy).await?;
+        let readiness_known = self.seat_readiness().is_some();
+        let unread = |reason: &AttentionReason| match reason {
+            AttentionReason::RelayCheckFailed
+            | AttentionReason::DiscoveryCheckFailed
+            | AttentionReason::BitcoinCheckFailed
+            | AttentionReason::VersionCheckFailed
+            | AttentionReason::UptimeCheckFailed => !readiness_known,
+            AttentionReason::UpdateRecommended => policy.is_none(),
+            AttentionReason::SupportMessage => false,
+        };
+        let told: BTreeSet<_> = link.notified_reasons.iter().copied().collect();
+        let still_told: BTreeSet<_> = told
+            .iter()
+            .copied()
+            .filter(|reason| current.contains(reason) || unread(reason))
+            .collect();
+        if still_told != told {
+            let narrowed: Vec<_> = still_told.iter().copied().collect();
+            self.db()
+                .set_guardian_link_notified_reasons(link.linked_at_ms, &narrowed)
+                .await?;
+        }
+        Ok((current, still_told))
+    }
+
+    /// The edge detector of a pulling link: a reason that appears untold
+    /// mints a fresh onset. Answers the onset the device should alert on:
+    /// the latest, while any told reason still holds.
+    async fn tell_pulling_device(
+        &self,
+        link: &GuardianLinkRecord,
+        policy: Option<&AdmittedFeaturePolicy>,
+    ) -> anyhow::Result<Option<AttentionOnsetId>> {
+        let (current, still_told) = self.narrow_told(link, policy).await?;
+        if current.difference(&still_told).next().is_none() {
+            // Told reasons a push told before the device first asked have no
+            // onset: that device was alerted already.
+            return Ok(link.attention_onset.filter(|_| !still_told.is_empty()));
+        }
+        let onset = AttentionOnsetId::from_bytes(rand::random());
+        let told: Vec<_> = current.union(&still_told).copied().collect();
+        self.db()
+            .record_guardian_link_onset(link.linked_at_ms, onset, &told)
+            .await?;
+        tracing::info!("guardian link attention onset");
+        Ok(Some(onset))
+    }
+
+    /// The linked device asks for attention. Its first ask over a pushed link
+    /// turns the link to pull for good; every ask is recorded for the
+    /// dashboard, and runs the edge detector so the answer is current.
+    async fn answer_attention(
+        &self,
+        caller: &EndpointId,
+    ) -> anyhow::Result<Result<Option<AttentionOnsetId>, GuardianLinkError>> {
+        let _told = self.guardian_link.told.lock().await;
+        let policy = self.feature_policy();
+        if !self.guardian_link_enabled_by(policy.as_ref()) {
+            return Ok(Err(GuardianLinkError::NotLinked));
+        }
+        let Some(link) = self.db().guardian_link().await? else {
+            return Ok(Err(GuardianLinkError::NotLinked));
+        };
+        if link.device_endpoint_id.as_ref() != Some(caller) {
+            return Ok(Err(GuardianLinkError::NotLinked));
+        }
+        if matches!(
+            link.delivery,
+            GuardianLinkDelivery::Active | GuardianLinkDelivery::Inactive
+        ) && self
+            .db()
+            .record_guardian_link_pull(link.linked_at_ms)
+            .await?
+        {
+            tracing::info!("guardian link device now asks; pushes to it end");
+        }
+        self.db()
+            .record_guardian_link_checked(link.linked_at_ms)
+            .await?;
+        let link = self
+            .db()
+            .guardian_link()
+            .await?
+            .filter(|now| now.linked_at_ms == link.linked_at_ms)
+            .ok_or_else(|| anyhow::anyhow!("the link changed while it was read"))?;
+        self.tell_pulling_device(&link, policy.as_ref())
+            .await
+            .map(Ok)
+    }
 }
 
 /// The Iroh service the operator's app talks to, for one call: it knows the
@@ -704,30 +761,83 @@ fn recovery_id(id: SocialRecoveryId) -> RecoveryId {
     )
 }
 
+impl GuardianLinkRpc {
+    /// Link the caller with the offer's `secret`: pushed to through
+    /// `callback`, or pulling without one.
+    async fn link(
+        &self,
+        verb: &'static str,
+        secret: &LinkSecret,
+        device_label: &str,
+        callback: Option<&DkgCompletionCallback>,
+    ) -> GuardianLinkResult<()> {
+        if !self.fleet.guardian_link_enabled() {
+            return Err(GuardianLinkError::InvalidInvite);
+        }
+        validate_device_label(device_label)?;
+        if let Some(callback) = callback {
+            self.fleet.validate_guardian_link_callback(callback)?;
+        }
+        if !self.fleet.consume_guardian_link_offer(secret) {
+            return Err(GuardianLinkError::InvalidInvite);
+        }
+        self.fleet
+            .db()
+            .replace_guardian_link(device_label.trim(), self.caller, callback)
+            .await
+            .map_err(|error| internal(verb, &error))?;
+        self.fleet.guardian_link.changed.notify_one();
+        self.fleet.guardian_link.linked_device.send_replace(());
+        tracing::info!(pushed = callback.is_some(), "guardian link established");
+        Ok(())
+    }
+}
+
 impl GuardianLinkService for GuardianLinkRpc {
     async fn link_device(
         &self,
         request: LinkDeviceRequest,
     ) -> GuardianLinkResult<LinkDeviceResponse> {
-        if !self.fleet.guardian_link_enabled() {
-            return Err(GuardianLinkError::InvalidInvite);
-        }
-        validate_device_label(&request.device_label)?;
-        self.fleet
-            .validate_guardian_link_callback(&request.callback)?;
-        if !self.fleet.consume_guardian_link_offer(&request.secret) {
-            return Err(GuardianLinkError::InvalidInvite);
-        }
-        self.fleet
-            .db()
-            .replace_guardian_link(request.device_label.trim(), self.caller, &request.callback)
-            .await
-            .map_err(|error| internal("link_device", &error))?;
-        self.fleet.guardian_link.changed.notify_one();
-        self.fleet.guardian_link.linked_device.send_replace(());
-        tracing::info!("guardian link established");
+        self.link(
+            "link_device",
+            &request.secret,
+            &request.device_label,
+            Some(&request.callback),
+        )
+        .await?;
         Ok(LinkDeviceResponse {
             version: ProtocolV1,
+        })
+    }
+
+    async fn link_device_without_hook(
+        &self,
+        request: LinkDeviceWithoutHookRequest,
+    ) -> GuardianLinkResult<LinkDeviceWithoutHookResponse> {
+        self.link(
+            "link_device_without_hook",
+            &request.secret,
+            &request.device_label,
+            None,
+        )
+        .await?;
+        Ok(LinkDeviceWithoutHookResponse {
+            version: ProtocolV1,
+        })
+    }
+
+    async fn get_attention(
+        &self,
+        _request: GetAttentionRequest,
+    ) -> GuardianLinkResult<GetAttentionResponse> {
+        let onset = self
+            .fleet
+            .answer_attention(&self.caller)
+            .await
+            .map_err(|error| internal("get_attention", &error))??;
+        Ok(GetAttentionResponse {
+            version: ProtocolV1,
+            onset,
         })
     }
 

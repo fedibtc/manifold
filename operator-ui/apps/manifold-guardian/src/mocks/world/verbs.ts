@@ -688,7 +688,6 @@ const guardianLink: Verb<'GuardianLink'> = () => {
 const createGuardianLinkOffer: Verb<'CreateGuardianLinkOffer'> = () => {
   const status = getState().guardianLink;
   if (status.availability === 'disabled') throw new Error('mobile notifications are not enabled');
-  if (status.availability === 'no_push_gateway') throw new Error('no push gateway configured');
   status.offer = mockGuardianLinkOffer();
   return guardianLink(undefined);
 };
@@ -698,19 +697,6 @@ const revokeGuardianLink: Verb<'RevokeGuardianLink'> = () => {
   status.link = null;
   status.offer = null;
   return guardianLink(undefined);
-};
-
-const testGuardianLinkNotification: Verb<'TestGuardianLinkNotification'> = () => {
-  const link = getState().guardianLink.link;
-  if (!link) throw new Error('no phone linked');
-  if (link.delivery.state === 'terminal') {
-    return { outcome: 'terminal', reason: link.delivery.reason };
-  }
-  if (link.delivery.state === 'inactive') {
-    return { outcome: 'retryable', reason: 'target_inactive' };
-  }
-  link.last_notified_at = Math.floor(Date.now() / 1000);
-  return { outcome: 'delivered', reason: null };
 };
 
 const showMnemonic: Verb<'ShowMnemonic'> = () => ({
@@ -855,7 +841,6 @@ const fleetHandlers: VerbTable<Exclude<AdminRequestName, OnboardingVerbName>> = 
   GuardianLink: guardianLink,
   CreateGuardianLinkOffer: createGuardianLinkOffer,
   RevokeGuardianLink: revokeGuardianLink,
-  TestGuardianLinkNotification: testGuardianLinkNotification,
   SupportChat: supportChat,
   SendSupportMessage: sendSupportMessage,
   MarkSupportRead: markSupportRead,
@@ -910,8 +895,7 @@ const mutatingVerbNames: readonly AdminRequestName[] = [
   'SendSupportMessage',
   'MarkSupportRead',
   'CreateGuardianLinkOffer',
-  'RevokeGuardianLink',
-  'TestGuardianLinkNotification'
+  'RevokeGuardianLink'
 ];
 
 // Exposed over `string` because the caller holds a name read off the wire.

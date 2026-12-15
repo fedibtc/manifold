@@ -18,12 +18,16 @@ const renderLink = () => {
   return client;
 };
 
-const linkedPhone = (state: 'active' | 'inactive' | 'terminal'): GuardianLinkResponse => ({
+const linkedPhone = (
+  state: 'active' | 'inactive' | 'terminal' | 'pull',
+  lastCheckedAt: number | null = null
+): GuardianLinkResponse => ({
   availability: 'ready',
   link: {
     device_label: 'Pixel 8',
     linked_at: 1700003900,
     last_notified_at: null,
+    last_checked_at: lastCheckedAt,
     notified_reasons: [],
     delivery: { state, reason: state === 'terminal' ? 'hook_target_gone' : null }
   },
@@ -96,22 +100,39 @@ it('should drop the connected banner once the new phone stops getting alerts', a
 it('should ask to open the Fedi app while alerts are not reaching the phone', async () => {
   const call = vi
     .spyOn(adminCallModule, 'adminCall')
-    .mockImplementation(async (request) =>
-      request === 'TestGuardianLinkNotification'
-        ? ({ outcome: 'retryable', reason: 'target_inactive' } as never)
-        : (linkedPhone('inactive') as never)
-    );
+    .mockResolvedValue(linkedPhone('inactive') as never);
   renderLink();
 
   expect(await screen.findByText('Not reaching your phone')).toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('Open the Fedi app on your phone');
   expect(screen.queryByText('Notifications active')).not.toBeInTheDocument();
-  // Still linked: no new code, and the test alert and Unlink stay.
+  // Still linked: no new code, and Unlink stays.
   expect(screen.queryByRole('button', { name: 'Reconnect phone' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Unlink' })).toBeInTheDocument();
-  screen.getByRole('button', { name: 'Send a test alert' }).click();
-  expect(await screen.findByRole('status')).toHaveTextContent(
-    'Test alert did not reach your phone. Open the Fedi app on it.'
-  );
   expect(call).not.toHaveBeenCalledWith('CreateGuardianLinkOffer');
+});
+
+it('should show when a phone that asks for alerts last checked, and offer no test alert', async () => {
+  vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue(
+    linkedPhone('pull', 1700004000 - 120) as never
+  );
+  renderLink();
+
+  expect(await screen.findByText('Notifications active')).toBeInTheDocument();
+  expect(screen.getByText('Last checked')).toBeInTheDocument();
+  expect(screen.getByText(/^Today, \d\d:\d\d$/)).toBeInTheDocument();
+  // It is never pushed to, so there is no notification time to show.
+  expect(screen.queryByText('Last notification')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /test alert/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('should not call a phone that has not checked yet active', async () => {
+  vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue(linkedPhone('pull') as never);
+  renderLink();
+
+  expect(await screen.findByText('Waiting for your phone')).toBeInTheDocument();
+  expect(screen.queryByText('Notifications active')).not.toBeInTheDocument();
+  expect(screen.getByText('Not yet')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Unlink' })).toBeInTheDocument();
 });

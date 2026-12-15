@@ -1,15 +1,20 @@
-//! Guardian link: the operator's Fedi app linked to this MG so the daemon
-//! can notify it through the push gateway when something needs attention
+//! Guardian link: the operator's Fedi app linked to this MG, which asks the
+//! MG now and then whether something needs the operator's attention
 //! ([`SPEC-guardian-link`](../../mg/specs/SPEC-guardian-link.md)).
 //!
 //! This is its own Iroh ALPN beside the FI-facing service and the telemetry
 //! service: the caller is the operator's phone, not an FI. The phone links
-//! with `link_device`, authorized by the one-time secret the dashboard shows
-//! as a QR code; the MG then holds the Iroh endpoint id the phone dialed from
-//! as its device key. Every later call must come over a connection from that
-//! endpoint: the social-recovery verbs, through which the operator reviews and
-//! approves a member's recovery on the seat that holds it, and the web UIs on
-//! its host that it opens over [`GUARDIAN_LINK_FORWARD_ALPN`].
+//! with `link_device_without_hook`, authorized by the one-time secret the
+//! dashboard shows as a QR code; the MG then holds the Iroh endpoint id the
+//! phone dialed from as its device key. Every later call must come over a
+//! connection from that endpoint: `get_attention`, which the phone calls on
+//! its own schedule; the social-recovery verbs, through which the operator
+//! reviews and approves a member's recovery on the seat that holds it; and the
+//! web UIs on its host that it opens over [`GUARDIAN_LINK_FORWARD_ALPN`].
+//!
+//! `link_device` is the older link, which hands the MG a push-gateway hook to
+//! invoke instead. An app that predates the pull link still uses it, and a
+//! link made with it is pushed to until that phone's first `get_attention`.
 
 use fedi_decentralized_services::domain::ProtocolV1;
 use fedi_iroh_rpc::service;
@@ -354,7 +359,9 @@ impl GuardianLinkInvite {
     }
 }
 
-/// Link the calling device. Unsigned: the one-time secret authorizes it.
+/// Link the calling device with a push-gateway hook the MG invokes: the link
+/// of apps that predate [`LinkDeviceWithoutHookRequest`]. Unsigned: the
+/// one-time secret authorizes it.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkDeviceRequest {
@@ -379,6 +386,115 @@ impl core::fmt::Debug for LinkDeviceRequest {
 #[serde(deny_unknown_fields)]
 pub struct LinkDeviceResponse {
     pub version: ProtocolV1,
+}
+
+/// Link the calling device, which then asks for attention itself with
+/// [`GetAttentionRequest`]: the MG holds no hook and calls nothing. Unsigned:
+/// the one-time secret authorizes it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkDeviceWithoutHookRequest {
+    pub version: ProtocolV1,
+    pub secret: LinkSecret,
+    /// Operator-facing name of the phone, at most [`DEVICE_LABEL_MAX_CHARS`].
+    pub device_label: String,
+}
+
+impl core::fmt::Debug for LinkDeviceWithoutHookRequest {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("LinkDeviceWithoutHookRequest")
+            .field("device_label", &self.device_label)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkDeviceWithoutHookResponse {
+    pub version: ProtocolV1,
+}
+
+/// One onset of attention: the MG mints a fresh random id each time a reason
+/// appears that the linked device has not been told about. The device alerts
+/// the operator once per id it has not seen, so the id carries nothing but
+/// its own identity.
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub struct AttentionOnsetId([u8; 16]);
+
+/// An onset id that is not 32 hex characters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("invalid attention onset id")]
+pub struct InvalidAttentionOnsetId;
+
+impl AttentionOnsetId {
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl core::fmt::Display for AttentionOnsetId {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str(&hex::encode(self.0))
+    }
+}
+
+impl core::fmt::Debug for AttentionOnsetId {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(formatter, "AttentionOnsetId({self})")
+    }
+}
+
+impl core::str::FromStr for AttentionOnsetId {
+    type Err = InvalidAttentionOnsetId;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let bytes = hex::decode(value).map_err(|_| InvalidAttentionOnsetId)?;
+        bytes
+            .try_into()
+            .map(Self)
+            .map_err(|_| InvalidAttentionOnsetId)
+    }
+}
+
+impl Serialize for AttentionOnsetId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for AttentionOnsetId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        value
+            .parse()
+            .map_err(|_| serde::de::Error::custom("invalid attention onset id"))
+    }
+}
+
+/// Ask whether the MG wants the operator to look at its dashboard. The first
+/// call over a link made with [`LinkDeviceRequest`] also ends the MG's pushes
+/// to it for good: the MG forgets its hook and leaves the asking to the device.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetAttentionRequest {
+    pub version: ProtocolV1,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetAttentionResponse {
+    pub version: ProtocolV1,
+    /// The latest onset while any reason it was minted for, or a later one,
+    /// still holds; `None` when nothing needs attention. No reason, seat,
+    /// federation, or amount is named: the dashboard shows why.
+    pub onset: Option<AttentionOnsetId>,
 }
 
 /// A member's social-recovery id, as their recovery QR code carries it: the
@@ -454,15 +570,15 @@ pub enum GuardianLinkError {
     /// The secret is unknown, used, or expired: scan a fresh code.
     #[error("link invite is not valid")]
     InvalidInvite,
-    /// The daemon cannot invoke hooks: no push gateway origin is configured,
-    /// or the hook is not under it.
+    /// The daemon cannot invoke the hook of a [`LinkDeviceRequest`]: no push
+    /// gateway origin is configured, or the hook is not under it.
     #[error("push gateway not usable: {0}")]
     PushGatewayUnusable(String),
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
     /// The caller is not the linked device: no phone is linked, another one
-    /// is, or this one linked before links held a device key. Link again
-    /// from the dashboard.
+    /// is, this one linked before links held a device key, or the guardian
+    /// link is switched off. Link again from the dashboard.
     #[error("this device is not linked")]
     NotLinked,
     /// No federation this MG guards holds a recovery with this id.
@@ -488,14 +604,31 @@ pub type GuardianLinkResult<T> = Result<T, GuardianLinkError>;
 /// The operator's app ↔ MG service on [`GUARDIAN_LINK_ALPN`].
 #[service]
 pub trait GuardianLinkService {
-    /// Link the calling device with the dashboard's one-time secret. A new
-    /// link replaces the previous device. The MG keeps the caller's endpoint
-    /// id as the device key, which alone may then make the later calls and
-    /// use [`GUARDIAN_LINK_FORWARD_ALPN`].
+    /// Link the calling device with the dashboard's one-time secret and a
+    /// push-gateway hook the MG invokes. Kept for apps that predate
+    /// [`Self::link_device_without_hook`]; otherwise the same.
     async fn link_device(
         &self,
         request: LinkDeviceRequest,
     ) -> GuardianLinkResult<LinkDeviceResponse>;
+
+    /// Link the calling device with the dashboard's one-time secret. A new
+    /// link replaces the previous device. The MG keeps the caller's endpoint
+    /// id as the device key, which alone may then make the later calls and
+    /// use [`GUARDIAN_LINK_FORWARD_ALPN`]. An MG that predates this verb
+    /// answers that it has no such method.
+    async fn link_device_without_hook(
+        &self,
+        request: LinkDeviceWithoutHookRequest,
+    ) -> GuardianLinkResult<LinkDeviceWithoutHookResponse>;
+
+    /// The linked device asks whether the operator should look at the
+    /// dashboard. An MG that predates this verb answers that it has no such
+    /// method; it pushes instead.
+    async fn get_attention(
+        &self,
+        request: GetAttentionRequest,
+    ) -> GuardianLinkResult<GetAttentionResponse>;
 
     /// The linked device fetches a member's recovery video to review it.
     async fn get_social_recovery_video(
@@ -588,6 +721,43 @@ mod tests {
         let announced: ForwardTargets =
             serde_json::from_str(r#"{"targets":[{"name":"later","port":9}]}"#).unwrap();
         assert_eq!(announced.targets[0].name, "later");
+    }
+
+    #[test]
+    fn onset_ids_are_hex_on_the_wire_and_requests_reject_unknown_fields() {
+        let onset = AttentionOnsetId::from_bytes([0x5a; 16]);
+        let json = serde_json::to_string(&onset).unwrap();
+        assert_eq!(json, format!("\"{}\"", "5a".repeat(16)));
+        assert_eq!(
+            serde_json::from_str::<AttentionOnsetId>(&json).unwrap(),
+            onset
+        );
+        assert!(serde_json::from_str::<AttentionOnsetId>("\"5a5a\"").is_err());
+        assert!(
+            serde_json::from_str::<AttentionOnsetId>(&format!("\"{}\"", "zz".repeat(16))).is_err()
+        );
+        let response = GetAttentionResponse {
+            version: ProtocolV1,
+            onset: Some(onset),
+        };
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            serde_json::json!({ "version": 1, "onset": "5a".repeat(16) })
+        );
+        // A link request that carries a hook is the older verb's, not this one.
+        let with_hook = serde_json::json!({
+            "version": 1,
+            "secret": "ab".repeat(32),
+            "device_label": "Pixel",
+            "callback": { "callback_url": "https://push.example.com/hooks/a/b", "idempotency_key": "k" },
+        });
+        assert!(serde_json::from_value::<LinkDeviceWithoutHookRequest>(with_hook.clone()).is_err());
+        let mut without = with_hook;
+        without.as_object_mut().unwrap().remove("callback");
+        assert!(serde_json::from_value::<LinkDeviceWithoutHookRequest>(without.clone()).is_ok());
+        // And the older verb's request cannot be read without its hook, which
+        // is why an app does not send this one to an MG that predates it.
+        assert!(serde_json::from_value::<LinkDeviceRequest>(without).is_err());
     }
 
     #[test]

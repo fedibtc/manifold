@@ -131,6 +131,5 @@
       "method": "ecash",
       "request_id": "fixture-payment-payout"
     }
-  },
-  "TestGuardianLinkNotification": "TestGuardianLinkNotification"
+  }
 }

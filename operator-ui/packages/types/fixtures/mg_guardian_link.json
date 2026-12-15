@@ -6,6 +6,7 @@
       "state": "terminal"
     },
     "device_label": "Pixel 8",
+    "last_checked_at": null,
     "last_notified_at": 1700003600,
     "linked_at": 1700000000,
     "notified_reasons": [
