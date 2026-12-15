@@ -800,6 +800,30 @@ fn bitcoin_rpc_inventory_is_exact() {
             .admit_until(body.as_bytes(), identity(), None)
             .is_ok()
     );
+    // Every method Fedimint 0.13's tracked backend records. One missing
+    // method once dropped the whole family from every 0.13 seat.
+    let mut body = release_marker().to_owned();
+    for method in [
+        "get_block_count",
+        "get_block_count_and_initial_block_download",
+        "get_block_hash",
+        "get_block",
+        "get_feerate",
+        "submit_transaction",
+        "get_sync_progress",
+        "get_mempool_txids",
+        "get_mempool_tx",
+        "get_chain_id",
+    ] {
+        body.push_str(&format!(
+            "fm_server_bitcoin_rpc_requests_total{{method=\"{method}\",name=\"server\",result=\"success\"}} 1\n"
+        ));
+    }
+    let admitted = policy()
+        .admit_until(body.as_bytes(), identity(), None)
+        .unwrap();
+    assert!(!admitted.discarded_invalid_admitted);
+    assert_eq!(admitted.samples.len(), 11);
     let hostile = format!(
         "{}fm_server_bitcoin_rpc_requests_total{{method=\"raw\",name=\"server\",result=\"success\"}} 1",
         release_marker()

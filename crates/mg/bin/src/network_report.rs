@@ -205,10 +205,14 @@ fn report(role: &Role, tcp: &TcpTotals) {
     tracing::info!(
         safe_to_share = true,
         process = role.as_str(),
-        tcp_internet_rx_bytes = tcp.internet.rx,
-        tcp_internet_tx_bytes = tcp.internet.tx,
-        tcp_local_rx_bytes = tcp.local.rx,
-        tcp_local_tx_bytes = tcp.local.tx,
+        tcp_internet_rx_bytes = tcp.internet.bytes.rx,
+        tcp_internet_tx_bytes = tcp.internet.bytes.tx,
+        tcp_internet_rx_segments = tcp.internet.segments.rx,
+        tcp_internet_tx_segments = tcp.internet.segments.tx,
+        tcp_local_rx_bytes = tcp.local.bytes.rx,
+        tcp_local_tx_bytes = tcp.local.bytes.tx,
+        tcp_local_rx_segments = tcp.local.segments.rx,
+        tcp_local_tx_segments = tcp.local.segments.tx,
         iroh_relay_rx_bytes = iroh.as_ref().map(|iroh| iroh.relay.rx),
         iroh_relay_tx_bytes = iroh.as_ref().map(|iroh| iroh.relay.tx),
         iroh_direct_rx_bytes = iroh.as_ref().map(|iroh| iroh.direct.rx),
@@ -256,16 +260,50 @@ impl IrohTraffic {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct TcpTotals {
-    internet: Bytes,
-    local: Bytes,
+    internet: TcpCounts,
+    local: TcpCounts,
 }
 
-/// Cumulative TCP payload bytes of this process's sockets.
+/// Payload bytes and segments of TCP traffic. Segments, which include
+/// retransmissions and bare acknowledgements, give the number of packets,
+/// so the header overhead the namespace counters include can be estimated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TcpCounts {
+    bytes: Bytes,
+    segments: Bytes,
+}
+
+impl TcpCounts {
+    /// Add what a socket moved between two reads. The kernel keeps a
+    /// socket's segment counters in 32 bits, so they can wrap.
+    fn add_since(&mut self, now: &TcpCounts, before: &TcpCounts) {
+        let add = |total: &mut u64, delta: u64| *total = total.saturating_add(delta);
+        add(
+            &mut self.bytes.rx,
+            now.bytes.rx.saturating_sub(before.bytes.rx),
+        );
+        add(
+            &mut self.bytes.tx,
+            now.bytes.tx.saturating_sub(before.bytes.tx),
+        );
+        let segments = |now: u64, before: u64| u64::from((now as u32).wrapping_sub(before as u32));
+        add(
+            &mut self.segments.rx,
+            segments(now.segments.rx, before.segments.rx),
+        );
+        add(
+            &mut self.segments.tx,
+            segments(now.segments.tx, before.segments.tx),
+        );
+    }
+}
+
+/// Cumulative TCP traffic of this process's sockets.
 #[derive(Default)]
 struct TcpTraffic {
     totals: TcpTotals,
     /// What each open socket, by inode, had moved at the last read.
-    seen: HashMap<u64, Bytes>,
+    seen: HashMap<u64, TcpCounts>,
 }
 
 impl TcpTraffic {
@@ -290,13 +328,8 @@ impl TcpTraffic {
                 HostClass::Internet | HostClass::Name => &mut self.totals.internet,
             };
             let before = self.seen.get(&socket.inode).copied().unwrap_or_default();
-            class.rx = class
-                .rx
-                .saturating_add(socket.bytes.rx.saturating_sub(before.rx));
-            class.tx = class
-                .tx
-                .saturating_add(socket.bytes.tx.saturating_sub(before.tx));
-            seen.insert(socket.inode, socket.bytes);
+            class.add_since(&socket.counts, &before);
+            seen.insert(socket.inode, socket.counts);
         }
         self.seen = seen;
         Some(())
@@ -307,7 +340,7 @@ impl TcpTraffic {
 struct TcpSocket {
     inode: u64,
     peer: SocketAddr,
-    bytes: Bytes,
+    counts: TcpCounts,
 }
 
 impl TcpSocket {
@@ -334,7 +367,7 @@ impl TcpSocket {
         Some(Self {
             inode: stat.st_ino,
             peer,
-            bytes: info.bytes,
+            counts: info.counts,
         })
     }
 }
@@ -388,18 +421,20 @@ fn peer_addr(fd: RawFd) -> Option<SocketAddr> {
     }
 }
 
-/// The byte counters of the kernel's `struct tcp_info`, which the libc
-/// crate's glibc definition predates.
+/// The byte and segment counters of the kernel's `struct tcp_info`, which
+/// the libc crate's glibc definition predates.
 #[derive(Debug, PartialEq, Eq)]
 struct TcpInfo {
-    bytes: Bytes,
+    counts: TcpCounts,
 }
 
 impl TcpInfo {
     /// Offsets in `struct tcp_info` (`include/uapi/linux/tcp.h`).
-    const BYTES_RECEIVED: usize = 128;
-    const BYTES_SENT: usize = 200;
     const BYTES_ACKED: usize = 120;
+    const BYTES_RECEIVED: usize = 128;
+    const SEGS_OUT: usize = 136;
+    const SEGS_IN: usize = 140;
+    const BYTES_SENT: usize = 200;
     const LEN: usize = 232;
 
     fn read(fd: RawFd) -> Option<Self> {
@@ -422,17 +457,27 @@ impl TcpInfo {
     }
 
     /// Received payload, and sent payload with retransmissions, as on the
-    /// wire. A kernel older than 4.19 has no sent counter, so acknowledged
-    /// bytes stand in.
+    /// wire, with the segments of each direction. A kernel older than 4.19
+    /// has no sent counter, so acknowledged bytes stand in.
     fn parse(info: &[u8]) -> Option<Self> {
         let u64_at = |offset: usize| {
             info.get(offset..offset + 8)
                 .map(|bytes| u64::from_ne_bytes(bytes.try_into().expect("eight bytes")))
         };
+        let u32_at = |offset: usize| {
+            info.get(offset..offset + 4)
+                .map(|bytes| u64::from(u32::from_ne_bytes(bytes.try_into().expect("four bytes"))))
+        };
         Some(Self {
-            bytes: Bytes {
-                rx: u64_at(Self::BYTES_RECEIVED)?,
-                tx: u64_at(Self::BYTES_SENT).or_else(|| u64_at(Self::BYTES_ACKED))?,
+            counts: TcpCounts {
+                bytes: Bytes {
+                    rx: u64_at(Self::BYTES_RECEIVED)?,
+                    tx: u64_at(Self::BYTES_SENT).or_else(|| u64_at(Self::BYTES_ACKED))?,
+                },
+                segments: Bytes {
+                    rx: u32_at(Self::SEGS_IN)?,
+                    tx: u32_at(Self::SEGS_OUT)?,
+                },
             },
         })
     }
@@ -443,7 +488,7 @@ mod tests {
     use std::io::{Read as _, Write as _};
     use std::os::fd::AsRawFd as _;
 
-    use super::{BitcoinBackendKind, Bytes, HostClass, TcpInfo, TcpSocket};
+    use super::{BitcoinBackendKind, Bytes, HostClass, TcpCounts, TcpInfo, TcpSocket};
 
     #[test]
     fn classifies_peer_addresses() {
@@ -502,25 +547,59 @@ mod tests {
     }
 
     #[test]
-    fn parses_tcp_info_byte_counters() {
+    fn parses_tcp_info_counters() {
         let mut info = [0u8; TcpInfo::LEN];
         info[120..128].copy_from_slice(&7u64.to_ne_bytes());
         info[128..136].copy_from_slice(&(5u64 << 32).to_ne_bytes());
+        info[136..140].copy_from_slice(&11u32.to_ne_bytes());
+        info[140..144].copy_from_slice(&u32::MAX.to_ne_bytes());
         info[200..208].copy_from_slice(&9u64.to_ne_bytes());
-        assert_eq!(
-            TcpInfo::parse(&info),
-            Some(TcpInfo {
-                bytes: Bytes { rx: 5 << 32, tx: 9 },
-            })
-        );
+        let counts = |tx_bytes| TcpCounts {
+            bytes: Bytes {
+                rx: 5 << 32,
+                tx: tx_bytes,
+            },
+            segments: Bytes {
+                rx: u64::from(u32::MAX),
+                tx: 11,
+            },
+        };
+        assert_eq!(TcpInfo::parse(&info), Some(TcpInfo { counts: counts(9) }));
         // A kernel before 4.19 stops before the sent counter.
         assert_eq!(
             TcpInfo::parse(&info[..192]),
-            Some(TcpInfo {
-                bytes: Bytes { rx: 5 << 32, tx: 7 },
-            })
+            Some(TcpInfo { counts: counts(7) })
         );
-        assert_eq!(TcpInfo::parse(&info[..104]), None);
+        assert_eq!(TcpInfo::parse(&info[..140]), None);
+    }
+
+    #[test]
+    fn adds_socket_growth_across_a_segment_counter_wrap() {
+        let mut total = TcpCounts::default();
+        let before = TcpCounts {
+            bytes: Bytes { rx: 100, tx: 50 },
+            segments: Bytes {
+                rx: u64::from(u32::MAX) - 1,
+                tx: 10,
+            },
+        };
+        let now = TcpCounts {
+            bytes: Bytes { rx: 160, tx: 50 },
+            segments: Bytes { rx: 3, tx: 12 },
+        };
+        total.add_since(&now, &before);
+        assert_eq!(
+            total,
+            TcpCounts {
+                bytes: Bytes { rx: 60, tx: 0 },
+                // 4294967294 -> 3 wraps through 0: five segments.
+                segments: Bytes { rx: 5, tx: 2 },
+            }
+        );
+        // A socket seen for the first time adds everything it moved.
+        total.add_since(&now, &TcpCounts::default());
+        assert_eq!(total.bytes, Bytes { rx: 220, tx: 50 });
+        assert_eq!(total.segments, Bytes { rx: 8, tx: 14 });
     }
 
     #[test]
@@ -537,7 +616,9 @@ mod tests {
 
         let socket = TcpSocket::read(client.as_raw_fd()).expect("a connected TCP socket");
         assert_eq!(socket.peer, listener.local_addr().unwrap());
-        assert_eq!(socket.bytes, Bytes { rx: 17, tx: 3000 });
+        assert_eq!(socket.counts.bytes, Bytes { rx: 17, tx: 3000 });
+        // At least the data segment each way; acknowledgements add more.
+        assert!(socket.counts.segments.tx >= 1 && socket.counts.segments.rx >= 1);
         assert!(
             TcpSocket::read(listener.as_raw_fd()).is_none(),
             "not connected"
