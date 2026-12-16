@@ -699,6 +699,24 @@ const revokeGuardianLink: Verb<'RevokeGuardianLink'> = () => {
   return guardianLink(undefined);
 };
 
+// Only a dashboard that predates asking sends this; a phone that asks has no
+// hook to test, as on the daemon.
+const testGuardianLinkNotification: Verb<'TestGuardianLinkNotification'> = () => {
+  const link = getState().guardianLink.link;
+  if (!link) throw new Error('no phone is linked');
+  if (link.delivery.state === 'pull') {
+    throw new Error('the linked phone checks for alerts itself; there is no notification to test');
+  }
+  if (link.delivery.state === 'terminal') {
+    return { outcome: 'terminal', reason: link.delivery.reason };
+  }
+  if (link.delivery.state === 'inactive') {
+    return { outcome: 'retryable', reason: 'target_inactive' };
+  }
+  link.last_notified_at = Math.floor(Date.now() / 1000);
+  return { outcome: 'delivered', reason: null };
+};
+
 const showMnemonic: Verb<'ShowMnemonic'> = () => ({
   mnemonic:
     'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
@@ -841,6 +859,7 @@ const fleetHandlers: VerbTable<Exclude<AdminRequestName, OnboardingVerbName>> = 
   GuardianLink: guardianLink,
   CreateGuardianLinkOffer: createGuardianLinkOffer,
   RevokeGuardianLink: revokeGuardianLink,
+  TestGuardianLinkNotification: testGuardianLinkNotification,
   SupportChat: supportChat,
   SendSupportMessage: sendSupportMessage,
   MarkSupportRead: markSupportRead,
@@ -895,7 +914,8 @@ const mutatingVerbNames: readonly AdminRequestName[] = [
   'SendSupportMessage',
   'MarkSupportRead',
   'CreateGuardianLinkOffer',
-  'RevokeGuardianLink'
+  'RevokeGuardianLink',
+  'TestGuardianLinkNotification'
 ];
 
 // Exposed over `string` because the caller holds a name read off the wire.

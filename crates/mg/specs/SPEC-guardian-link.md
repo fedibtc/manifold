@@ -255,7 +255,8 @@ publish `true`. A published `false` turns it off in any environment.
 
 While it is off, `GuardianLink` reports `availability: "disabled"` and the
 dashboard shows neither the Mobile notifications page nor its navigation item, so a
-host does not learn the feature exists. `CreateGuardianLinkOffer` fails,
+host does not learn the feature exists. `CreateGuardianLinkOffer` and
+`TestGuardianLinkNotification` fail,
 `link_device` and `link_device_without_hook` answer `InvalidInvite` even for
 an offer made while it was on, `get_attention` and the social-recovery calls
 answer `NotLinked`, the forward refuses the linked device, and the notifier sends
@@ -269,6 +270,10 @@ linked device's endpoint id, its delivery state, the reasons told, the latest
 onset, and when the phone last asked; the open offer
 is memory only and does not survive a restart. The admin verbs `GuardianLink`,
 `CreateGuardianLinkOffer`, and `RevokeGuardianLink` are the dashboard's whole
-surface ([SPEC-admin-socket](./SPEC-admin-socket.md)). There is no test
-notification: the MG cannot reach a phone that asks, so the dashboard shows
-when it last asked instead.
+surface ([SPEC-admin-socket](./SPEC-admin-socket.md)). The dashboard has no
+test notification: the MG cannot reach a phone that asks, so the dashboard
+shows when it last asked instead, and claims no more than that, since the MG
+cannot tell whether that phone still asks. `TestGuardianLinkNotification`
+stays on the admin surface for dashboards that predate asking: it invokes a
+pushed link's hook once, serialized with the handoff, and fails for a link
+that asks without reaching the gateway.

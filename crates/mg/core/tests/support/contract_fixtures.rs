@@ -55,6 +55,7 @@ use mg_core::payout_wire::{
     PayoutJobStatusWire, PayoutJobWire, PayoutMethodWire, PayoutNativeStatusWire, PayoutScopeWire,
     PayoutsWire, WalletDrainStatusWire,
 };
+use mg_core::push_callback::CallbackAttemptOutcome;
 use mg_core::remittance_metadata::{RemittanceBreakdownItem, RemittanceMetadata};
 use mg_core::seat::{PaymentClaimStatus, SeatBackupStatus, SeatPhase, SeatReport, SeatSummary};
 use mg_core::seat_readiness::{
@@ -107,6 +108,7 @@ pub const FIXTURE_NAMES: &[&str] = &[
     "mg_collect_guardian_fees_incomplete_refresh",
     "mg_guardian_link",
     "mg_guardian_link_unlinked",
+    "mg_guardian_link_test",
     "mg_guardian_link_pull",
     "mg_onboarding",
     "mg_holder_authorization_refresh",
@@ -257,6 +259,12 @@ pub fn fixture_json() -> Vec<(&'static str, String)> {
         ),
         ("mg_guardian_link", guardian_link_fixture()),
         ("mg_guardian_link_pull", guardian_link_pull_fixture()),
+        (
+            "mg_guardian_link_test",
+            admin::guardian_link_test_json(CallbackAttemptOutcome::Retryable(
+                CompletionCallbackReason::MaxUsesExceeded,
+            )),
+        ),
         (
             "mg_guardian_link_unlinked",
             guardian_link_unlinked_fixture(),
@@ -512,7 +520,8 @@ fn after(request: &AdminRequest) -> Option<AdminRequest> {
         AdminRequest::SweepGuardianFees { .. } => AdminRequest::GuardianLink,
         AdminRequest::GuardianLink => AdminRequest::CreateGuardianLinkOffer,
         AdminRequest::CreateGuardianLinkOffer => AdminRequest::RevokeGuardianLink,
-        AdminRequest::RevokeGuardianLink => AdminRequest::Onboarding,
+        AdminRequest::RevokeGuardianLink => AdminRequest::TestGuardianLinkNotification,
+        AdminRequest::TestGuardianLinkNotification => AdminRequest::Onboarding,
         AdminRequest::Onboarding => AdminRequest::RefreshHolderAuthorizations,
         AdminRequest::RefreshHolderAuthorizations => AdminRequest::SkipHolderAuthorization,
         AdminRequest::SkipHolderAuthorization => AdminRequest::ConfigureInitialOffer {
@@ -567,6 +576,7 @@ pub fn request_name(request: &AdminRequest) -> &'static str {
         AdminRequest::GuardianLink => "GuardianLink",
         AdminRequest::CreateGuardianLinkOffer => "CreateGuardianLinkOffer",
         AdminRequest::RevokeGuardianLink => "RevokeGuardianLink",
+        AdminRequest::TestGuardianLinkNotification => "TestGuardianLinkNotification",
         AdminRequest::Onboarding => "Onboarding",
         AdminRequest::RefreshHolderAuthorizations => "RefreshHolderAuthorizations",
         AdminRequest::SkipHolderAuthorization => "SkipHolderAuthorization",

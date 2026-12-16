@@ -55,7 +55,7 @@ use crate::db::{GuardianLinkDelivery, GuardianLinkRecord};
 use crate::facts::CompletionCallbackReason;
 use crate::fleet::Fleet;
 use crate::push_callback::{CallbackAttemptOutcome, retry_delay};
-use crate::seat_readiness::{ReadinessOutcome, this_mg_version};
+use crate::seat_readiness::{ReadinessOutcome, ReadinessReport, this_mg_version};
 
 /// Why the MG wants the host to look. Coarse on purpose; the dashboard has the
 /// detail. Persisted (as snake_case codes) so a restart does not repeat a
@@ -318,9 +318,22 @@ impl Fleet {
         &self,
         policy: Option<&AdmittedFeaturePolicy>,
     ) -> anyhow::Result<BTreeSet<AttentionReason>> {
+        self.attention_reasons_given(self.seat_readiness(), policy)
+            .await
+    }
+
+    /// [`Fleet::attention_reasons`] over one readiness snapshot, so a caller
+    /// that also asks whether readiness is known reads the same report: a
+    /// report landing between two reads would otherwise look like failures
+    /// that cleared.
+    async fn attention_reasons_given(
+        &self,
+        readiness: Option<ReadinessReport>,
+        policy: Option<&AdmittedFeaturePolicy>,
+    ) -> anyhow::Result<BTreeSet<AttentionReason>> {
         let mut reasons = BTreeSet::new();
         // Before the first readiness run nothing is known, so nothing fails.
-        if let Some(report) = self.seat_readiness() {
+        if let Some(report) = readiness {
             let checks: [(ReadinessOutcome, AttentionReason); 5] = [
                 (report.relay, AttentionReason::RelayCheckFailed),
                 (report.discovery, AttentionReason::DiscoveryCheckFailed),
@@ -384,6 +397,42 @@ impl Fleet {
             );
         }
         invoker.invoke(&validated).await
+    }
+
+    /// The host's test from a dashboard that predates asking: notify a pushed
+    /// phone now. Consumes one of the gateway's hourly invocations and tells
+    /// it nothing new. A phone that asks has no hook to invoke, so the test
+    /// fails for it without reaching the gateway.
+    pub async fn test_guardian_link_notification(&self) -> anyhow::Result<CallbackAttemptOutcome> {
+        // Serialized with the handoff, so a test never invokes a hook that an
+        // ask has just dropped.
+        let _told = self.guardian_link.told.lock().await;
+        anyhow::ensure!(
+            self.guardian_link_enabled(),
+            "mobile notifications are not enabled on this network"
+        );
+        let link = self
+            .db()
+            .guardian_link()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no phone is linked"))?;
+        match link.delivery {
+            GuardianLinkDelivery::Active | GuardianLinkDelivery::Inactive => {}
+            GuardianLinkDelivery::Terminal(_) => anyhow::bail!(
+                "the linked phone's hook was rejected by the gateway; link the phone again"
+            ),
+            GuardianLinkDelivery::Pull => anyhow::bail!(
+                "the linked phone checks for alerts itself; there is no notification to test"
+            ),
+        }
+        let outcome = self.send_guardian_link_notification(&link).await;
+        self.record_guardian_link_outcome(
+            &link,
+            outcome,
+            &link.notified_reasons.iter().copied().collect(),
+        )
+        .await?;
+        Ok(outcome)
     }
 
     async fn record_guardian_link_outcome(
@@ -575,8 +624,9 @@ impl Fleet {
         link: &GuardianLinkRecord,
         policy: Option<&AdmittedFeaturePolicy>,
     ) -> anyhow::Result<(BTreeSet<AttentionReason>, BTreeSet<AttentionReason>)> {
-        let current = self.attention_reasons(policy).await?;
-        let readiness_known = self.seat_readiness().is_some();
+        let readiness = self.seat_readiness();
+        let current = self.attention_reasons_given(readiness, policy).await?;
+        let readiness_known = readiness.is_some();
         let unread = |reason: &AttentionReason| match reason {
             AttentionReason::RelayCheckFailed
             | AttentionReason::DiscoveryCheckFailed

@@ -204,6 +204,10 @@ pub enum AdminRequest {
     CreateGuardianLinkOffer,
     /// Forget the linked phone and close any open offer.
     RevokeGuardianLink,
+    /// Send a phone linked by an app that predates asking a notification now.
+    /// Spends one of the gateway's hourly invocations. Fails for a phone that
+    /// asks; kept for dashboards that predate asking.
+    TestGuardianLinkNotification,
     /// Identity material the operator needs for onboarding (registry
     /// listing, holder authorization).
     Onboarding,
@@ -678,6 +682,9 @@ pub(crate) async fn dispatch(
             fleet.revoke_guardian_link().await?;
             Ok(guardian_link_json(fleet.guardian_link_status().await?))
         }
+        AdminRequest::TestGuardianLinkNotification => Ok(guardian_link_test_json(
+            fleet.test_guardian_link_notification().await?,
+        )),
         AdminRequest::Onboarding => Ok(fleet_status_json(fleet, &directory.borrow())),
         AdminRequest::RefreshHolderAuthorizations => {
             authorizations.refresh().await?;
@@ -818,6 +825,20 @@ pub fn guardian_link_json(status: crate::guardian_link::GuardianLinkStatus) -> V
         .offer
         .map(|offer| json!({ "uri": offer.uri, "expires_at": offer.expires_at }));
     json!({ "availability": status.availability.as_str(), "link": link, "offer": offer })
+}
+
+/// `TestGuardianLinkNotification` reports the one attempt it made.
+pub fn guardian_link_test_json(outcome: crate::push_callback::CallbackAttemptOutcome) -> Value {
+    let (outcome, reason) = match outcome {
+        crate::push_callback::CallbackAttemptOutcome::Delivered => ("delivered", None),
+        crate::push_callback::CallbackAttemptOutcome::Retryable(reason) => {
+            ("retryable", Some(reason.as_str()))
+        }
+        crate::push_callback::CallbackAttemptOutcome::Terminal(reason) => {
+            ("terminal", Some(reason.as_str()))
+        }
+    };
+    json!({ "outcome": outcome, "reason": reason })
 }
 
 /// Both `PayoutDestination` and `SetPayoutDestination` answer with the stored

@@ -118,13 +118,51 @@ it('should show when a phone that asks for alerts last checked, and offer no tes
   );
   renderLink();
 
-  expect(await screen.findByText('Notifications active')).toBeInTheDocument();
+  // One ask proves only that the link worked then: no claim that alerts arrive.
+  expect(await screen.findByText('Linked')).toBeInTheDocument();
+  expect(screen.queryByText('Notifications active')).not.toBeInTheDocument();
   expect(screen.getByText('Last checked')).toBeInTheDocument();
   expect(screen.getByText(/^Today, \d\d:\d\d$/)).toBeInTheDocument();
   // It is never pushed to, so there is no notification time to show.
   expect(screen.queryByText('Last notification')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /test alert/ })).not.toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByText(/checks for alerts every few hours/)).toBeInTheDocument();
+});
+
+it('should claim nothing more than the last check for a phone that stopped asking long ago', async () => {
+  // Uninstalled, or linked to another guardian: the MG cannot tell.
+  const monthsAgo = 1700004000 - 90 * 24 * 3600;
+  vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue(linkedPhone('pull', monthsAgo) as never);
+  renderLink();
+
+  expect(await screen.findByText('Linked')).toBeInTheDocument();
+  expect(screen.queryByText('Notifications active')).not.toBeInTheDocument();
+  expect(screen.queryByText(/^Today/)).not.toBeInTheDocument();
+  expect(screen.getByText('Last checked').nextSibling).not.toHaveTextContent('Not yet');
+});
+
+it('should say a newly linked phone will check, not that it will get alerts', async () => {
+  let status: GuardianLinkResponse = { ...unlinked, offer };
+  vi.spyOn(adminCallModule, 'adminCall').mockImplementation(async () => status as never);
+  const client = renderLink();
+  await screen.findByRole('img', { name: 'Guardian link QR code' });
+
+  status = linkedPhone('pull');
+  await client.refetchQueries();
+  const banner = await screen.findByRole('status');
+  expect(banner).toHaveTextContent('Phone linked');
+  expect(banner).toHaveTextContent('will check for guardian alerts every few hours');
+  expect(banner).not.toHaveTextContent('will now get guardian alerts');
+});
+
+it('should keep a phone an older app linked as pushed, without the check cadence', async () => {
+  vi.spyOn(adminCallModule, 'adminCall').mockResolvedValue(linkedPhone('active') as never);
+  renderLink();
+
+  expect(await screen.findByText('Notifications active')).toBeInTheDocument();
+  expect(screen.getByText('Last notification')).toBeInTheDocument();
+  expect(screen.queryByText(/checks for alerts every few hours/)).not.toBeInTheDocument();
 });
 
 it('should not call a phone that has not checked yet active', async () => {

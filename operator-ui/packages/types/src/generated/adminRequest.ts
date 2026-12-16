@@ -32,7 +32,7 @@ request_id: string,
 /**
  * Absent means Lightning.
  */
-method?: "lightning" | "ecash", } } | "GuardianLink" | "CreateGuardianLinkOffer" | "RevokeGuardianLink" | "Onboarding" | "RefreshHolderAuthorizations" | "SkipHolderAuthorization" | { "ConfigureInitialOffer": { max_seats: number | null, price_msats: number | null, monthly_data_budget: "not_set" | "unlimited" | `${number}`, } } | "ShowMnemonic" | { "OnboardAsNew": {
+method?: "lightning" | "ecash", } } | "GuardianLink" | "CreateGuardianLinkOffer" | "RevokeGuardianLink" | "TestGuardianLinkNotification" | "Onboarding" | "RefreshHolderAuthorizations" | "SkipHolderAuthorization" | { "ConfigureInitialOffer": { max_seats: number | null, price_msats: number | null, monthly_data_budget: "not_set" | "unlimited" | `${number}`, } } | "ShowMnemonic" | { "OnboardAsNew": {
 /**
  * Whether "this host is already onboarded" is success rather than a
  * refusal. Set by orchestrators whose want is *ensure onboarded* —

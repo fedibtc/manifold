@@ -483,6 +483,24 @@ describe('guardian link', () => {
     });
   });
 
+  it('should test only a phone an older app linked, never one that asks', () => {
+    resetState('fedi-app-unlinked');
+    expect(dispatch('TestGuardianLinkNotification')).toEqual({
+      Err: { kind: 'other', message: 'no phone is linked' }
+    });
+    resetState('fedi-app-active');
+    expect(dispatch('TestGuardianLinkNotification')).toEqual({
+      Err: {
+        kind: 'other',
+        message: 'the linked phone checks for alerts itself; there is no notification to test'
+      }
+    });
+    resetState('fedi-app-pushed');
+    expect(dispatch('TestGuardianLinkNotification')).toEqual({
+      Ok: { outcome: 'delivered', reason: null }
+    });
+  });
+
   it('should not create an offer where the policy keeps mobile notifications off', () => {
     resetState('fedi-app-disabled');
     expect(dispatch('CreateGuardianLinkOffer')).toEqual({

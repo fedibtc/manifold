@@ -51,7 +51,9 @@ const NOTIFIED_ABOUT: { text: string; icon: ReactNode }[] = [
   }
 ];
 
-const notifiedAbout = (
+// A phone linked by an older Fedi app is still pushed, so the check cadence is
+// not true for it; a phone linked from now on asks.
+const notifiedAbout = (asks: boolean) => (
   <section className={styles.card}>
     <h2 className={styles.cardTitle}>What you’ll get notified about</h2>
 
@@ -65,9 +67,9 @@ const notifiedAbout = (
     </ul>
 
     <p className={styles.note}>
-      Your phone checks for alerts every few hours and whenever you open the Fedi app, so an alert
-      can come a few hours after a problem starts. You get one alert when a problem starts, and no
-      reminders after that.
+      {asks &&
+        'Your phone checks for alerts every few hours and whenever you open the Fedi app, so an alert can come hours after a problem starts, or later while the phone is off. A problem that clears before the next check sends no alert. '}
+      You get one alert when a problem starts, and no reminders after that.
     </p>
   </section>
 );
@@ -99,7 +101,8 @@ export const GuardianLink = (_props: GuardianLinkProps) => {
   const offer = status.data?.offer;
   const terminal = link?.delivery.state === 'terminal';
   const inactive = link?.delivery.state === 'inactive';
-  // The phone asks for alerts itself; until it first does, nothing says it can.
+  // The phone asks for alerts itself; until it first does, nothing says it can,
+  // and after that the MG knows only when it last asked.
   const pull = link?.delivery.state === 'pull';
   const awaitingCheck = pull && link?.last_checked_at == null;
   const { busy, creating, createFailed, handleCreate, handleRevoke, error } =
@@ -123,7 +126,7 @@ export const GuardianLink = (_props: GuardianLinkProps) => {
             <div role="status">
               <Banner
                 variant="success"
-                title="Phone connected"
+                title={pull ? 'Phone linked' : 'Phone connected'}
                 action={
                   <button
                     type="button"
@@ -135,7 +138,9 @@ export const GuardianLink = (_props: GuardianLinkProps) => {
                   </button>
                 }
               >
-                {link.device_label} will now get guardian alerts.
+                {pull
+                  ? `${link.device_label} will check for guardian alerts every few hours and when you open the Fedi app.`
+                  : `${link.device_label} will now get guardian alerts.`}
               </Banner>
             </div>
           )}
@@ -155,6 +160,10 @@ export const GuardianLink = (_props: GuardianLinkProps) => {
                   <Chip tone="warn">Not reaching your phone</Chip>
                 ) : awaitingCheck ? (
                   <Chip tone="neutral">Waiting for your phone</Chip>
+                ) : pull ? (
+                  // The MG cannot tell whether the phone still checks or shows
+                  // alerts, so it claims only the link; "Last checked" is the fact.
+                  <Chip tone="neutral">Linked</Chip>
                 ) : (
                   <Chip tone="ok">Notifications active</Chip>
                 )}
@@ -306,7 +315,7 @@ export const GuardianLink = (_props: GuardianLinkProps) => {
               {error}
             </p>
           )}
-          {notifiedAbout}
+          {notifiedAbout(!link || pull)}
         </div>
       )}
     </QuerySurface>

@@ -776,6 +776,47 @@ async fn a_restart_does_not_retell_a_reason_whose_source_is_not_read_yet() {
 /// The edge detector of a pulling link: each reason that appears untold
 /// mints one fresh onset, which the phone reads; asking again does not mint
 /// another, and once every told reason clears there is nothing to alert on.
+/// A dashboard that predates asking can still test a pushed phone, and its
+/// request still decodes; once the phone asks, the test fails without
+/// reaching the gateway.
+#[tokio::test]
+async fn the_legacy_test_notification_reaches_a_pushed_phone_and_never_a_pulling_one() {
+    let request: crate::admin::AdminRequest =
+        serde_json::from_str("\"TestGuardianLinkNotification\"").unwrap();
+    assert!(matches!(
+        request,
+        crate::admin::AdminRequest::TestGuardianLinkNotification
+    ));
+
+    let h = harness(Some(ORIGIN)).await;
+    let rpc = link(&h).await;
+    assert_eq!(
+        h.fleet.test_guardian_link_notification().await.unwrap(),
+        CallbackAttemptOutcome::Delivered
+    );
+    assert_eq!(h.invoker.calls().len(), 1);
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert!(link.notified_reasons.is_empty(), "a test tells no reason");
+    assert_eq!(link.notification_seq, 1);
+
+    assert_eq!(ask(&rpc).await, Ok(None));
+    let error = h.fleet.test_guardian_link_notification().await.unwrap_err();
+    assert!(
+        error.to_string().contains("checks for alerts itself"),
+        "{error}"
+    );
+    assert_eq!(
+        h.invoker.calls().len(),
+        1,
+        "nothing is sent after the handoff"
+    );
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(link.delivery, GuardianLinkDelivery::Pull);
+    assert!(link.callback.is_none());
+    assert_eq!(link.notification_seq, 1);
+    h.fleet.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_pulling_phone_reads_one_onset_per_new_reason_and_none_once_they_clear() {
     let h = harness(Some(ORIGIN)).await;

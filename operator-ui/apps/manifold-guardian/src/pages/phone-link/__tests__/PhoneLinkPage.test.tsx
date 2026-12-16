@@ -86,6 +86,8 @@ it('should show an open offer as a QR with the scan steps and never the URI', as
   expect(screen.queryByText(/Scanning it replaces/)).not.toBeInTheDocument();
   expect(screen.queryByText(offer.uri)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+  // A phone linked from now on asks, so the cadence is said before it links.
+  expect(screen.getByText(/checks for alerts every few hours/)).toBeInTheDocument();
 });
 
 it('should show the linked device and never claim a notification was sent when none was', async () => {
@@ -104,7 +106,8 @@ it('should show the linked device and never claim a notification was sent when n
     'Support writes to you'
   ]);
   expect(screen.getByText(/one alert when a problem starts/)).toBeInTheDocument();
-  expect(screen.getByText(/checks for alerts every few hours/)).toBeInTheDocument();
+  // A phone an older app linked is still pushed: it does not check on a schedule.
+  expect(screen.queryByText(/checks for alerts every few hours/)).not.toBeInTheDocument();
 });
 
 it('should say Today only for a notification within the current local day', async () => {

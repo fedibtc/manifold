@@ -46,6 +46,7 @@ import mgGuardianFeesJson from '../../fixtures/mg_guardian_fees.json';
 import mgGuardianFeesPolicyErrorJson from '../../fixtures/mg_guardian_fees_policy_error.json';
 import mgGuardianLinkJson from '../../fixtures/mg_guardian_link.json';
 import mgGuardianLinkPullJson from '../../fixtures/mg_guardian_link_pull.json';
+import mgGuardianLinkTestJson from '../../fixtures/mg_guardian_link_test.json';
 import mgGuardianLinkUnlinkedJson from '../../fixtures/mg_guardian_link_unlinked.json';
 import mgHolderAuthorizationRefreshJson from '../../fixtures/mg_holder_authorization_refresh.json';
 import mgMarkSupportReadJson from '../../fixtures/mg_mark_support_read.json';
@@ -87,6 +88,7 @@ import type {
   GetHealthResponse,
   GuardianFeesResponse,
   GuardianLinkResponse,
+  GuardianLinkTestResponse,
   ListPaymentFederationsResponse,
   ListPayoutsResponse,
   ListSeatGrantsResponse,
@@ -327,6 +329,7 @@ const adminRequestsMirror = {
   GuardianLink: 'GuardianLink',
   CreateGuardianLinkOffer: 'CreateGuardianLinkOffer',
   RevokeGuardianLink: 'RevokeGuardianLink',
+  TestGuardianLinkNotification: 'TestGuardianLinkNotification',
   SupportChat: 'SupportChat',
   SendSupportMessage: { SendSupportMessage: { body: 'Seat 2 stopped after the update.' } },
   MarkSupportRead: { MarkSupportRead: { ids: ['c'.repeat(64)] } },
@@ -952,6 +955,11 @@ const guardianLinkMirror = {
     expires_at: 1700004200
   }
 } satisfies GuardianLinkResponse;
+const guardianLinkTestMirror = {
+  outcome: 'retryable',
+  reason: 'max_uses_exceeded'
+} satisfies GuardianLinkTestResponse;
+
 const guardianLinkPullMirror = {
   availability: 'ready',
   link: {
@@ -971,7 +979,7 @@ const guardianLinkUnlinkedMirror = {
 } satisfies GuardianLinkResponse;
 
 describe('committed MG fixtures match their type-checked mirrors', () => {
-  it('should keep guardian-link statuses equal to the typed mirrors', () => {
+  it('should keep guardian-link statuses and the legacy test outcome equal to the typed mirrors', () => {
     const redacted = {
       ...mgGuardianLinkJson,
       offer: { ...mgGuardianLinkJson.offer, uri: '' }
@@ -979,6 +987,7 @@ describe('committed MG fixtures match their type-checked mirrors', () => {
     expect(redacted).toEqual(guardianLinkMirror);
     expect(mgGuardianLinkUnlinkedJson).toEqual(guardianLinkUnlinkedMirror);
     expect(mgGuardianLinkPullJson).toEqual(guardianLinkPullMirror);
+    expect(mgGuardianLinkTestJson).toEqual(guardianLinkTestMirror);
   });
 
   it('should keep mg_admin_requests.json equal to the typed mirror', () => {

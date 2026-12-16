@@ -563,6 +563,12 @@ export interface GuardianLinkResponse {
   } | null;
   offer: { uri: string; expires_at: number } | null;
 }
+// Only for a phone linked by an app that predates asking; the dashboard no
+// longer sends it.
+export interface GuardianLinkTestResponse {
+  outcome: 'delivered' | 'retryable' | 'terminal';
+  reason: string | null;
+}
 export interface SendSupportMessageResponse {
   message: SupportMessage;
 }
@@ -676,6 +682,7 @@ export interface AdminResponseByName {
   GuardianLink: GuardianLinkResponse;
   CreateGuardianLinkOffer: GuardianLinkResponse;
   RevokeGuardianLink: GuardianLinkResponse;
+  TestGuardianLinkNotification: GuardianLinkTestResponse;
   SupportChat: SupportChatResponse;
   SendSupportMessage: SendSupportMessageResponse;
   MarkSupportRead: MarkSupportReadResponse;
