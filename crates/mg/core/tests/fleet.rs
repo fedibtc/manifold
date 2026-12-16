@@ -1977,6 +1977,7 @@ fn readiness(ready: bool) -> ReadinessReport {
         max_ordering_latency_6h_ms: None,
         uptime: ReadinessOutcome::Pass,
         uptime_comparison: None,
+        uptime_history_wait_secs: 0,
     }
 }
 
@@ -2061,8 +2062,8 @@ async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
         .unwrap();
     assert_eq!(
         fleet.uptime().await.unwrap(),
-        UptimeScores::START,
-        "a new MG starts at 95%"
+        None,
+        "a new MG has no history"
     );
     fleet.set_offered_price(Some(Msats(0))).await.unwrap();
     let mut low = readiness(true);
@@ -2071,10 +2072,16 @@ async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
     assert!(!fleet.availability_snapshot().await.accepting_seats);
     // Setup before the first up slot does not count.
     assert_eq!(
-        fleet.record_uptime_slot(slot(0), false).await.unwrap(),
-        UptimeScores::START
+        fleet.record_uptime_slot(slot(0), false, 0).await.unwrap(),
+        None
     );
-    let started = fleet.record_uptime_slot(slot(1), true).await.unwrap();
+    // It starts at 95% at the first up slot.
+    let started = fleet
+        .record_uptime_slot(slot(1), true, 0)
+        .await
+        .unwrap()
+        .unwrap()
+        .scores;
     assert!((0.95..0.951).contains(&started.week), "{started:?}");
     fleet.shutdown().await;
     drop(fleet);
@@ -2084,7 +2091,12 @@ async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
         .unwrap();
     // A day passes unrecorded; the slot after it is up.
     let day = 24 * 60 * 60 / UPTIME_SLOT_SECS;
-    let scores = fleet.record_uptime_slot(slot(1 + day), true).await.unwrap();
+    let history = fleet
+        .record_uptime_slot(slot(1 + day), true, 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let scores = history.scores;
     for (score, start, days) in [
         (scores.day, started.day, 1.0f64),
         (scores.week, started.week, 7.0),
@@ -2095,7 +2107,7 @@ async fn uptime_survives_restart_and_counts_unrecorded_slots_down() {
             "{scores:?}"
         );
     }
-    assert_eq!(fleet.uptime().await.unwrap(), scores);
+    assert_eq!(fleet.uptime().await.unwrap(), Some(history));
     fleet.shutdown().await;
 }
 
@@ -2121,6 +2133,7 @@ async fn uptime_records_alongside_concurrent_writes() {
                 .record_uptime_slot(
                     start + std::time::Duration::from_secs(n * UPTIME_SLOT_SECS),
                     true,
+                    0,
                 )
                 .await
                 .map(|_| ())
@@ -2398,7 +2411,7 @@ async fn the_readiness_worker_follows_the_policy_gates_and_keeps_uptime_up() {
             "{min_mg_version:?}"
         );
         // An up slot raises the persisted score; a down one would lower it.
-        let day = fleet.uptime().await.unwrap().day;
+        let day = fleet.uptime().await.unwrap().unwrap().scores.day;
         if let Some(previous) = previous_day_score {
             assert!(day > previous, "{min_mg_version:?}: {day} after {previous}");
         }
@@ -2406,6 +2419,207 @@ async fn the_readiness_worker_follows_the_policy_gates_and_keeps_uptime_up() {
     }
     worker.abort();
     fleet.shutdown().await;
+}
+
+/// A required uptime history keeps a new MG from advertising and quoting
+/// until it is long enough, while guardian codes still quote, and the wait is
+/// not a failure the operator has to act on. Without the requirement the same
+/// MG sells at once.
+#[tokio::test]
+async fn the_readiness_worker_waits_out_a_required_uptime_history() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::seat_readiness::{ReadinessProbe, run};
+    use fedi_decentralized_domain::AdmittedSetupPaymentFederations;
+
+    /// Passing prerequisites, one run per step, each in the next slot.
+    struct SteppedProbe {
+        slot: Arc<AtomicU64>,
+        steps: tokio::sync::mpsc::Receiver<()>,
+    }
+
+    #[async_trait::async_trait]
+    impl ReadinessProbe for SteppedProbe {
+        async fn probe(&mut self) -> ReadinessReport {
+            if self.steps.recv().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+            ReadinessReport {
+                checked_at_ms: self.slot.fetch_add(1, Ordering::SeqCst) + 1,
+                ..readiness(true)
+            }
+        }
+    }
+
+    let policy = |days: u32| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"999.0.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations","min_uptime_history_days":{days}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+        .features()
+        .clone()
+    };
+    for days in [0, 1] {
+        let temp = TempDir::new().unwrap();
+        let fleet = Arc::new(
+            open_fleet(
+                config(&temp, 2, reserved_port_base(2)).await,
+                Arc::new(NoWallet),
+            )
+            .await
+            .unwrap(),
+        );
+        fleet.set_offered_price(Some(Msats(0))).await.unwrap();
+        let first_slot = 3_000_000;
+        let slot = Arc::new(AtomicU64::new(first_slot));
+        let clock = {
+            let slot = slot.clone();
+            move || {
+                std::time::UNIX_EPOCH
+                    + Duration::from_secs(slot.load(Ordering::SeqCst) * UPTIME_SLOT_SECS)
+            }
+        };
+        let (step, steps) = tokio::sync::mpsc::channel(1);
+        let (publish, policies) = tokio::sync::watch::channel(Some(policy(days)));
+        let worker = tokio::spawn(run(
+            SteppedProbe {
+                slot: slot.clone(),
+                steps,
+            },
+            fleet.clone(),
+            policies,
+            clock,
+            None::<fn() -> anyhow::Result<crate::host_pressure::PressureTotals>>,
+            None::<SeatReadings>,
+        ));
+        // A day is 144 slots.
+        let day = 24 * 60 * 60 / UPTIME_SLOT_SECS;
+        for run_index in 1..=day + 1 {
+            // Publishing again ends the worker's wait, and the step lets one
+            // run go.
+            if run_index > 1 {
+                publish.send_replace(Some(policy(days)));
+            }
+            step.send(()).await.unwrap();
+            let checked = first_slot + run_index;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while fleet.seat_readiness().map(|report| report.checked_at_ms) != Some(checked) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the run's report was applied");
+            let report = fleet.seat_readiness().unwrap();
+            // The first run's slot is the history's first, so run `n` has
+            // `n` slots of it.
+            let measured = run_index * UPTIME_SLOT_SECS;
+            let waiting = days == 1 && measured < 24 * 60 * 60;
+            let expected = if waiting {
+                ReadinessOutcome::UptimeHistoryShort
+            } else {
+                ReadinessOutcome::Pass
+            };
+            if [1, day - 1, day, day + 1].contains(&run_index) {
+                assert_eq!(report.uptime, expected, "{days} days, run {run_index}");
+                assert_eq!(
+                    report.uptime_history_wait_secs,
+                    if waiting { 24 * 60 * 60 - measured } else { 0 },
+                    "{days} days, run {run_index}"
+                );
+                assert_eq!(report.only_waiting_for_uptime_history(), waiting);
+                assert!(
+                    fleet.attention_reasons(None).await.unwrap().is_empty(),
+                    "{days} days, run {run_index}"
+                );
+                // The verdict is stored after the report is visible.
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while fleet.ready_for_new_seats().await == waiting {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("the run's verdict was stored");
+                assert_eq!(fleet.quote_offer().await.is_some(), !waiting);
+                assert!(
+                    fleet.seat_grant_quote_epoch().await.is_some(),
+                    "guardian codes quote either way"
+                );
+            }
+        }
+        worker.abort();
+        fleet.shutdown().await;
+    }
+}
+
+/// A daemon holds new seats back before it serves anything when the retained
+/// policy requires a longer uptime history than this MG has, even if it was
+/// ready before, and changes nothing without a requirement or once the
+/// history is long enough.
+#[tokio::test]
+async fn a_retained_history_requirement_closes_a_young_mg_before_serving() {
+    use fedi_decentralized_domain::AdmittedSetupPaymentFederations;
+
+    let policy = |days: u32| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"999.0.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations","min_uptime_history_days":{days}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+        .features()
+        .clone()
+    };
+    let at = |slot: u64| std::time::UNIX_EPOCH + Duration::from_secs(slot * UPTIME_SLOT_SECS);
+    let day = 24 * 60 * 60 / UPTIME_SLOT_SECS;
+    let always = |_: u64| true;
+    // Down for all of the first day after the first slot, then up.
+    let day_one_down = move |n: u64| n == 1 || n > 1 + day;
+    // (policy days, slots of history recorded without a requirement, which
+    // of them were up): whether the MG stays ready.
+    let cases: [(Option<u32>, u64, &dyn Fn(u64) -> bool, bool); 7] = [
+        (None, 1, &always, true),
+        (Some(0), 1, &always, true),
+        (Some(1), 0, &always, false),
+        (Some(1), 1, &always, false),
+        (Some(1), day, &always, true),
+        (Some(7), 7 * day, &always, true),
+        // Long enough, but under the week minimum once judged on what it
+        // measured rather than on the head start it was recorded with.
+        (Some(7), 7 * day, &day_one_down, false),
+    ];
+    for (days, history_slots, up, stays_ready) in cases {
+        let temp = TempDir::new().unwrap();
+        let fleet = Arc::new(
+            open_fleet(
+                config(&temp, 2, reserved_port_base(2)).await,
+                Arc::new(NoWallet),
+            )
+            .await
+            .unwrap(),
+        );
+        fleet.set_offered_price(Some(Msats(0))).await.unwrap();
+        for n in 1..=history_slots {
+            fleet
+                .record_uptime_slot(at(999 + n), up(n), 0)
+                .await
+                .unwrap();
+        }
+        fleet.set_seat_readiness(readiness(true)).await.unwrap();
+        assert!(fleet.quote_offer().await.is_some());
+        let (_publish, policies) = tokio::sync::watch::channel(days.map(policy));
+        fleet.bind_feature_policy(policies);
+
+        fleet.hold_new_seats_for_uptime_history().await.unwrap();
+        let case = format!("{days:?} days, {history_slots} slots");
+        assert_eq!(fleet.ready_for_new_seats().await, stays_ready, "{case}");
+        assert_eq!(fleet.quote_offer().await.is_some(), stays_ready, "{case}");
+        assert!(fleet.seat_grant_quote_epoch().await.is_some(), "{case}");
+        fleet.shutdown().await;
+    }
 }
 
 /// The ordering latency check: it does not apply without running seats, nor
@@ -2508,13 +2722,20 @@ async fn the_ordering_latency_check_closes_new_seats_without_costing_uptime() {
 
     let fleet = open().await;
     let (stepper, worker) = start(fleet.clone());
-    let mut day = fleet.uptime().await.unwrap().day;
+    let day_score = async |fleet: &Fleet| {
+        fleet
+            .uptime()
+            .await
+            .unwrap()
+            .map_or(UptimeScores::START.day, |uptime| uptime.scores.day)
+    };
+    let mut day = day_score(&fleet).await;
     let mut run_once = async |totals: &[(u8, f64, f64)]| {
         readings.set(totals);
         let report = step(&fleet, &stepper, &slot).await;
         // Every run's slot is up, whatever the ordering latency check says.
         assert!(report.prerequisites_passed());
-        let after = fleet.uptime().await.unwrap().day;
+        let after = day_score(&fleet).await;
         assert!(after > day, "{after} after {day}");
         day = after;
         assert_eq!(fleet.ready_for_new_seats().await, report.ready());

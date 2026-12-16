@@ -150,6 +150,11 @@ impl SeatUnlock {
     }
 }
 
+/// Longest uptime history a publication may require of an MG before it sells
+/// new seats, in days: the longest uptime window. A longer wait would keep a
+/// new MG closed for weeks after its scores have settled.
+pub const SETUP_PAYMENT_MAX_MIN_UPTIME_HISTORY_DAYS: u32 = 30;
+
 /// Smallest and largest maximum pressure a publication may set, in percent
 /// of wall time. Zero would close every MG; pressure is a share of time, so no
 /// average exceeds 100.
@@ -429,6 +434,14 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_uptime_percent: Option<MinUptimePercent>,
 
+    /// Days of its own uptime history an MG needs before it sells new seats,
+    /// from 0 to [`SETUP_PAYMENT_MAX_MIN_UPTIME_HISTORY_DAYS`]. Until then it
+    /// judges the slots it has, without the scores' head start. Optional on
+    /// the wire: absent means 0, no wait. Omitted when unset, like
+    /// [`Self::seat_memory_budget_mib`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_uptime_history_days: Option<u32>,
+
     /// Longest absence before a guardian qualifies for replacement, in seconds.
     /// Omitted by older policies; those use [`DEFAULT_MAX_GUARDIAN_OFFLINE_SECS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,6 +669,7 @@ pub struct AdmittedFeaturePolicy {
     mg_version: MgVersion,
 
     min_uptime_percent: MinUptimePercent,
+    min_uptime_history_days: u32,
     max_guardian_offline_secs: u64,
     support_nostr_pubkey: Option<nostr::PublicKey>,
     seat_memory_budget_mib: u32,
@@ -907,6 +921,10 @@ impl FeaturePolicy {
         {
             return Err(SetupPaymentFederationsContentError::MinUptimeTooHigh);
         }
+        let min_uptime_history_days = content.min_uptime_history_days.unwrap_or(0);
+        if min_uptime_history_days > SETUP_PAYMENT_MAX_MIN_UPTIME_HISTORY_DAYS {
+            return Err(SetupPaymentFederationsContentError::MinUptimeHistoryTooLong);
+        }
 
         let mg_version = content.mg_version;
         if content
@@ -926,6 +944,7 @@ impl FeaturePolicy {
         Ok(AdmittedFeaturePolicy {
             mg_version,
             min_uptime_percent,
+            min_uptime_history_days,
             max_guardian_offline_secs,
             support_nostr_pubkey: content.support_nostr_pubkey,
             seat_memory_budget_mib: content
@@ -977,6 +996,13 @@ impl AdmittedFeaturePolicy {
     #[must_use]
     pub fn min_uptime_percent(&self) -> MinUptimePercent {
         self.min_uptime_percent
+    }
+
+    /// Return the days of its own uptime history an MG needs before it sells
+    /// new seats; 0, as when the field is omitted, means no wait.
+    #[must_use]
+    pub fn min_uptime_history_days(&self) -> u32 {
+        self.min_uptime_history_days
     }
 
     /// Return the absence limit for guardian replacement, in seconds.
@@ -1199,6 +1225,10 @@ pub enum PolicyContentError {
     /// A published minimum uptime is above 100%, which no MG can reach.
     MinUptimeTooHigh,
 
+    /// The published uptime history an MG needs is longer than
+    /// [`SETUP_PAYMENT_MAX_MIN_UPTIME_HISTORY_DAYS`].
+    MinUptimeHistoryTooLong,
+
     /// The published minimum MG release is above the latest release the
     /// same event names, which no MG can run.
     MinMgVersionAboveLatest,
@@ -1258,6 +1288,9 @@ impl core::fmt::Display for PolicyContentError {
             Self::ZeroOfflineDuration => "guardian absence limit must be positive",
             Self::MinUptimeTooHigh => {
                 "setup-payment federation set sets a minimum uptime above 100%"
+            }
+            Self::MinUptimeHistoryTooLong => {
+                "setup-payment federation set requires an uptime history above the admitted maximum"
             }
             Self::MinMgVersionAboveLatest => {
                 "setup-payment federation set sets a minimum MG release above the latest one"

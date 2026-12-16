@@ -108,6 +108,7 @@ async fn rpc_with_network(
             max_ordering_latency_6h_ms: None,
             uptime: ReadinessOutcome::Pass,
             uptime_comparison: None,
+            uptime_history_wait_secs: 0,
         })
         .await
         .unwrap();
@@ -771,6 +772,7 @@ async fn a_seat_grant_redeems_a_free_seat_past_price_sizes_and_readiness() {
             max_ordering_latency_6h_ms: None,
             uptime: ReadinessOutcome::Pass,
             uptime_comparison: None,
+            uptime_history_wait_secs: 0,
         })
         .await
         .unwrap();

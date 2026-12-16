@@ -163,6 +163,7 @@ impl SeatReadiness {
             max_ordering_latency_6h_ms: None,
             uptime: Outcome::NotApplicable,
             uptime_comparison: None,
+            uptime_history_wait_secs: 0,
         }
     }
 

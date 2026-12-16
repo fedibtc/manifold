@@ -28,6 +28,7 @@ fn content(invites: &[&str]) -> String {
         legacy_features: fedi_decentralized_domain::FeaturePolicy {
             mg_version: "0.1.0".parse().expect("valid MG version"),
             min_uptime_percent: None,
+            min_uptime_history_days: None,
             max_guardian_offline_secs: None,
             support_nostr_pubkey: None,
             seat_memory_budget_mib: None,

@@ -205,6 +205,28 @@ fn manifest_keeps_the_ecash_payouts_disabled_switch() {
     }
 }
 
+#[test]
+fn manifest_keeps_the_uptime_history_wait() {
+    let temp = TempDir::new().unwrap();
+    let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+    content["min_uptime_history_days"] = serde_json::json!(7);
+    let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+    let read = read_content(&path).unwrap();
+    assert_eq!(read.legacy_features.min_uptime_history_days, Some(7));
+    assert_eq!(
+        serde_json::to_value(&read).unwrap()["min_uptime_history_days"],
+        serde_json::json!(7),
+        "the signed content carries the wait"
+    );
+    content["min_uptime_history_days"] = serde_json::json!(31);
+    let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+    let read = read_content(&path).unwrap();
+    assert!(
+        setup_payment_federations_event_builder(&read).is_err(),
+        "a wait over 30 days is refused before signing"
+    );
+}
+
 /// A partial uptime minimum is published with the defaults filled in, while a
 /// misspelled or future window is refused rather than signed as a default.
 #[test]

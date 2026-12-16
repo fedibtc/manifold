@@ -198,6 +198,7 @@ pub fn fixture_json() -> Vec<(&'static str, String)> {
                             month: 0,
                         },
                     }),
+                    uptime_history_wait_secs: 0,
                 }),
             ),
         ),

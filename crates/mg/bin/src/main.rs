@@ -704,6 +704,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     );
 
     fleet.bind_feature_policy(nostr.subscribe_features());
+    // A required uptime history in the retained policy is in force before
+    // any seat RPC is served or an offer published.
+    fleet.hold_new_seats_for_uptime_history().await?;
     // The retained policy's limits are in force before any seat RPC is
     // served, so no quote settles under limits it does not allow.
     let runtime_seat_limits = mg_core::seat_capacity::start_runtime_seat_limits(

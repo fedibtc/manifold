@@ -5,7 +5,7 @@ import type {
   ShowSeatReadinessResponse
 } from '@operator-ui/types';
 import { readOfferPriceMsat } from '@/shared/utils/offerPrice';
-import { failedChecks, labels } from '@/shared/utils/seatReadiness';
+import { failedChecks, labels, onlyWaitingForUptimeHistory } from '@/shared/utils/seatReadiness';
 
 export const WALLET_RECOVERING = 'Wallet recovering; balance temporarily unavailable';
 
@@ -94,10 +94,22 @@ export const deriveOverview = ({
     });
   }
 
+  // A new host proving its uptime is not advertised either, but nothing is wrong
+  // and nothing needs doing: the wait ends by itself.
+  const provingUptime =
+    seatReadiness?.ready_for_new_seats === false &&
+    onlyWaitingForUptimeHistory(seatReadiness.report);
+
   // The daemon has stopped advertising and quoting. Nothing else on the page
   // would show it: the offer still reads as set, and running seats are fine.
-  if (seatReadiness?.ready_for_new_seats === false) {
-    const failed = seatReadiness.report ? failedChecks(seatReadiness.report) : [];
+  if (seatReadiness?.ready_for_new_seats === false && !provingUptime) {
+    const { report } = seatReadiness;
+    // A required uptime history still running is a wait, not a failure to name.
+    const failed = report
+      ? failedChecks(report).filter(
+          (check) => !(check === 'uptime' && report.uptime === 'uptime_history_short')
+        )
+      : [];
     attention.push({
       key: 'not-ready-for-new-seats',
       title: 'Not accepting new seats',
@@ -116,7 +128,9 @@ export const deriveOverview = ({
         ? 'Needs your attention'
         : badgeless
           ? 'Healthy · taking seats through guardian codes'
-          : 'Advertised and healthy',
+          : provingUptime
+            ? 'Healthy · proving uptime before new seats'
+            : 'Advertised and healthy',
     attention
   };
 };

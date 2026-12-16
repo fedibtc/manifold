@@ -56,7 +56,9 @@ use crate::seat::{
     SeatVerbError,
 };
 use crate::seat_process::{RespawnPolicy, SeatProcessConfig, SeatProcessSpawner};
-use crate::seat_readiness::{ReadinessReport, UPTIME_SLOT_SECS, UptimeScores};
+use crate::seat_readiness::{
+    ReadinessOutcome, ReadinessReport, UPTIME_SLOT_SECS, Uptime, UptimeGate,
+};
 
 // No `Debug`: [`SeatProcessConfig`] may hold a bitcoind password.
 #[derive(Clone)]
@@ -1170,14 +1172,49 @@ impl Fleet {
         Ok(())
     }
 
-    /// Record the current slot of uptime, up or not, and return the uptime
-    /// scores. Slots since the last record count as down; slots before the
-    /// first up one do not count.
+    /// Close the readiness verdict when the held feature policy requires an
+    /// uptime history that the stored one does not pass: too short, or
+    /// failing a minimum once judged on what it measured. The daemon calls it
+    /// before it serves a seat RPC or publishes, so an MG that was ready
+    /// under an earlier policy or release does not sell until its first
+    /// readiness run says so. A history measured since an upgrade has no age
+    /// before that run, so an upgraded MG starts closed under a required
+    /// history. Without one nothing changes.
+    pub async fn hold_new_seats_for_uptime_history(&self) -> anyhow::Result<()> {
+        let Some(policy) = self.feature_policy() else {
+            return Ok(());
+        };
+        let min_history_days = policy.min_uptime_history_days();
+        if min_history_days == 0 {
+            return Ok(());
+        }
+        let gate = UptimeGate::new(self.uptime().await?, min_history_days);
+        if gate.outcome(policy.min_uptime_percent()) == ReadinessOutcome::Pass {
+            return Ok(());
+        }
+        let update = SeatsConfigUpdate {
+            ready_for_new_seats: Some(false),
+            ..SeatsConfigUpdate::default()
+        };
+        if self.update_seats_config(update).await? {
+            tracing::warn!(
+                safe_to_share = true,
+                "uptime history does not pass the required one; not accepting new seats"
+            );
+        }
+        Ok(())
+    }
+
+    /// Record the current slot of uptime, up or not, under a required uptime
+    /// history of `min_history_days`, and return the uptime history, `None`
+    /// before the first up slot. Slots since the last record count as down;
+    /// slots before the first up one do not count.
     pub async fn record_uptime_slot(
         &self,
         now: SystemTime,
         up: bool,
-    ) -> anyhow::Result<UptimeScores> {
+        min_history_days: u32,
+    ) -> anyhow::Result<Option<Uptime>> {
         let slot = now
             .duration_since(UNIX_EPOCH)
             .expect("system clock is after the Unix epoch")
@@ -1185,19 +1222,13 @@ impl Fleet {
             / UPTIME_SLOT_SECS;
         Ok(self
             .db
-            .record_uptime_slot(slot, up)
-            .await?
-            .map_or(UptimeScores::START, |uptime| uptime.scores))
+            .record_uptime_slot(slot, up, min_history_days)
+            .await?)
     }
 
-    /// How much of the recent past this MG was up, or
-    /// [`UptimeScores::START`] without history.
-    pub async fn uptime(&self) -> anyhow::Result<UptimeScores> {
-        Ok(self
-            .db
-            .uptime()
-            .await?
-            .map_or(UptimeScores::START, |uptime| uptime.scores))
+    /// The uptime history, `None` before the first up slot.
+    pub async fn uptime(&self) -> anyhow::Result<Option<Uptime>> {
+        Ok(self.db.uptime().await?)
     }
 
     /// Account for this run's pressure reading, `None` when the counters

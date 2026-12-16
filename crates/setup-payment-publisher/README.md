@@ -159,6 +159,14 @@ understand the minimum, set
 Those MGs keep running their seats and show that an update is needed; their
 uptime is not affected. Omitted, there is no minimum.
 
+To make a new MG prove its own uptime before it sells new seats, set
+`"min_uptime_history_days": 7` (0 to 30). MGs from 0.1.26 on then judge the
+slots they have recorded, without the 95% head start new uptime histories
+otherwise get, and sell no new seat until their history is that many days
+long. An MG that was at least that old when it upgraded to 0.1.26 counts as
+proven and only has to meet `min_uptime_percent`. Guardian codes are not
+affected. Omitted or 0, there is no wait.
+
 MGs from 0.1.16 on stop taking new seats while their seats keep waiting for
 CPU, disk or memory. Omitted, `max_pressure_percent` means
 `{"cpu": {"6h": 15, "3.5d": 10}, "io": {"6h": 25, "3.5d": 15}, "memory": {"6h": 70, "3.5d": 70}}`: each value is

@@ -67,11 +67,21 @@ pub enum ReadinessOutcome {
     /// The thirty-day uptime score is under the setup-payment policy minimum.
     #[serde(rename = "uptime_30d_low")]
     MonthUptimeLow,
+    /// This MG's uptime history is shorter than the setup-payment policy
+    /// requires before it sells new seats, while its scores so far pass. A
+    /// wait, not a fault: it raises no attention.
+    UptimeHistoryShort,
 }
 
 impl ReadinessOutcome {
     pub fn passed(self) -> bool {
         matches!(self, Self::Pass | Self::NotApplicable)
+    }
+
+    /// Whether the operator should look at this outcome: every failure but
+    /// the wait for a long enough uptime history, which ends by itself.
+    pub fn needs_attention(self) -> bool {
+        !self.passed() && self != Self::UptimeHistoryShort
     }
 
     /// The serialized code, for tracing fields.
@@ -94,6 +104,7 @@ impl ReadinessOutcome {
             Self::DayUptimeLow => "uptime_1d_low",
             Self::WeekUptimeLow => "uptime_7d_low",
             Self::MonthUptimeLow => "uptime_30d_low",
+            Self::UptimeHistoryShort => "uptime_history_short",
         }
     }
 }
@@ -132,9 +143,14 @@ pub struct ReadinessReport {
     pub max_ordering_latency_6h_ms: Option<u32>,
     pub uptime: ReadinessOutcome,
     /// The uptime scores this run compared and the minimums it compared them
-    /// against; `None` before the run records its slot, or when recording it
-    /// failed.
+    /// against; `None` before the run records its slot, when recording it
+    /// failed, or while a required uptime history has no slot yet.
     pub uptime_comparison: Option<UptimeComparison>,
+    /// How much longer this MG's uptime history must run before it may sell
+    /// new seats, in seconds; zero when it is long enough or the policy
+    /// requires none.
+    #[ts(type = "number")]
+    pub uptime_history_wait_secs: u64,
 }
 
 /// One figure per uptime window, in per-mille: the 0.1% the gate compares at.
@@ -219,6 +235,18 @@ impl ReadinessReport {
             && self.uptime.passed()
     }
 
+    /// Whether the only thing keeping this MG from new seats is the wait for
+    /// a long enough uptime history. Retrying sooner than the next slot
+    /// cannot end it.
+    pub fn only_waiting_for_uptime_history(&self) -> bool {
+        self.uptime == ReadinessOutcome::UptimeHistoryShort
+            && Self {
+                uptime: ReadinessOutcome::Pass,
+                ..*self
+            }
+            .ready()
+    }
+
     /// Whether the probed prerequisites passed. These decide whether a
     /// slot counts as up, so the uptime gate cannot keep itself closed. The
     /// version, pressure and ordering latency checks are not among them: an
@@ -290,6 +318,13 @@ impl UptimeScores {
         month: 0.95,
     };
 
+    /// The scores of no slot at all, which measured averages start from.
+    pub const ZERO: Self = Self {
+        day: 0.0,
+        week: 0.0,
+        month: 0.0,
+    };
+
     /// The readiness outcome of these scores against the policy minimums,
     /// naming the shortest window that fails. Scores compare at the 0.1%
     /// telemetry reports: up slots approach 1 without reaching it, so an
@@ -299,7 +334,8 @@ impl UptimeScores {
     }
 
     /// These scores rounded to the 0.1% the gate compares at, so what the
-    /// operator sees is exactly what the gate decided on.
+    /// operator sees is exactly what the gate decided on, beside the minimums
+    /// and the up time each window needs to reach its minimum.
     pub fn comparison(self, min: MinUptimePercent) -> UptimeComparison {
         UptimeComparison {
             scores: self.permille(),
@@ -321,10 +357,25 @@ impl UptimeScores {
             month: permille(self.month),
         }
     }
+
+    /// Each score through `f`, with its window's time constant in days.
+    fn map(self, f: impl Fn(f64, f64) -> f64) -> Self {
+        Self {
+            day: f(self.day, WINDOW_DAYS[0]),
+            week: f(self.week, WINDOW_DAYS[1]),
+            month: f(self.month, WINDOW_DAYS[2]),
+        }
+    }
 }
 
 /// Time constants of the day, week and month scores, in days.
 const WINDOW_DAYS: [f64; 3] = [1.0, 7.0, 30.0];
+
+/// The share of a score that is left after `slots` more slots: each slot
+/// multiplies it by `exp(-slot / tau)`.
+fn keep(slots: u64, days: f64) -> f64 {
+    (-(slots as f64) * UPTIME_SLOT_SECS as f64 / (days * DAY_SECS)).exp()
+}
 
 /// How long a score must see only up slots before the gate passes it at
 /// `min_percent`, rounded up to whole slots. Each up slot multiplies the
@@ -335,52 +386,304 @@ fn wait_secs(score: f64, min_percent: u8, days: f64) -> u64 {
     if score >= target {
         return 0;
     }
-    let keep = (-(UPTIME_SLOT_SECS as f64) / (days * DAY_SECS)).exp();
-    let slots = ((1.0 - target) / (1.0 - score)).ln() / keep.ln();
+    let slots = ((1.0 - target) / (1.0 - score)).ln() / keep(1, days).ln();
     slots.ceil() as u64 * UPTIME_SLOT_SECS
 }
 
 /// The durable uptime history: the scores after the last recorded slot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Uptime {
+    /// The moving averages: from [`UptimeScores::START`] at the first up
+    /// slot, until a required history replaces that head start with what
+    /// the MG measured.
     pub scores: UptimeScores,
     /// The last recorded slot, in Unix time divided by [`UPTIME_SLOT_SECS`].
     pub slot: u64,
+    pub history: UptimeHistory,
+}
+
+/// What this MG measured without the head start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UptimeHistory {
+    /// An earlier release kept only the scores. Measuring starts at this
+    /// release's first recorded slot; the MG identity was created at
+    /// `identity_created_secs`, in Unix time.
+    UpgradePending {
+        identity_created_secs: u64,
+    },
+    Measuring(MeasuredUptime),
+}
+
+/// Where measuring began.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UptimeOrigin {
+    /// At this MG's first up slot.
+    FirstUpSlot,
+    /// At the upgrade from a release that kept only the scores, when this
+    /// MG had existed for `age_secs`.
+    Upgrade { age_secs: u64 },
+}
+
+/// What an MG recorded since it started measuring, without a head start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeasuredUptime {
+    pub origin: UptimeOrigin,
+    /// The slot measuring starts after.
+    pub since: u64,
+    /// How many slots since then were up.
+    pub up_slots: u64,
+    /// The moving averages of those slots from 0, before bias correction.
+    pub recent: UptimeScores,
+    /// The longest required history, in days, whose completion replaced
+    /// the scores with these figures; 0 while they still carry the head
+    /// start.
+    pub proven_days: u32,
+}
+
+impl MeasuredUptime {
+    fn start(origin: UptimeOrigin, since: u64) -> Self {
+        Self {
+            origin,
+            since,
+            up_slots: 0,
+            recent: UptimeScores::ZERO,
+            proven_days: 0,
+        }
+    }
+
+    /// Whether the scores already hold a record of `required_secs`: an
+    /// upgraded MG that was that old at the upgrade, or a history whose
+    /// completion at that length or longer replaced them.
+    fn proven(&self, required_secs: u64) -> bool {
+        let at_upgrade =
+            matches!(self.origin, UptimeOrigin::Upgrade { age_secs } if age_secs >= required_secs);
+        at_upgrade || u64::from(self.proven_days) * DAY_SECS as u64 >= required_secs
+    }
+
+    /// The real figures after `slot`, `None` before the first measured slot.
+    pub fn scores(&self, slot: u64) -> Option<UptimeScores> {
+        let slots = slot.saturating_sub(self.since);
+        (slots > 0).then(|| {
+            self.recent
+                .map(|recent, days| self.window(slots, 0, recent, days))
+        })
+    }
+
+    /// One window's real figure after `slots` measured slots and `ups` more
+    /// up ones: the share of slots that were up, or the window's recent
+    /// average where that is lower, so an outage at the end counts as fully
+    /// as it would for an MG with a long record. The recent average is
+    /// bias-corrected: its slots carry `1 - exp(-slots / tau)` of weight.
+    fn window(&self, slots: u64, ups: u64, recent: f64, days: f64) -> f64 {
+        let share = (self.up_slots + ups) as f64 / (slots + ups) as f64;
+        let recent = recent * keep(ups, days) + (1.0 - keep(ups, days));
+        share.min(recent / (1.0 - keep(slots + ups, days)))
+    }
+
+    /// The scores against `min` after `slot`, with the up time each window
+    /// needs to pass, while the history is shorter than `required_slots`:
+    /// the real figures until the history is long enough, and from the slot
+    /// that completes it the moving averages carrying on from them.
+    fn comparison(
+        &self,
+        slot: u64,
+        required_slots: u64,
+        min: MinUptimePercent,
+    ) -> Option<UptimeComparison> {
+        let scores = self.scores(slot)?;
+        let slots = slot - self.since;
+        let remaining = required_slots.saturating_sub(slots);
+        let wait = |recent: f64, min_percent: u8, days: f64| {
+            let target = (f64::from(min_percent) * 10.0 - 0.5) / 1000.0;
+            for ups in 0..remaining {
+                if self.window(slots, ups, recent, days) >= target {
+                    return ups * UPTIME_SLOT_SECS;
+                }
+            }
+            let proven = self.window(slots, remaining, recent, days);
+            remaining * UPTIME_SLOT_SECS + wait_secs(proven, min_percent, days)
+        };
+        Some(UptimeComparison {
+            scores: scores.permille(),
+            minimums: min.into(),
+            wait_secs: UptimeWaitSecs {
+                day: wait(self.recent.day, min.day, WINDOW_DAYS[0]),
+                week: wait(self.recent.week, min.week, WINDOW_DAYS[1]),
+                month: wait(self.recent.month, min.month, WINDOW_DAYS[2]),
+            },
+        })
+    }
 }
 
 impl Uptime {
-    /// Account for `slot`, which counts as up when `up`. Every slot since the
-    /// last recorded one counts as down: no daemon ran to record it. A slot at
-    /// or before the last recorded one changes nothing. History starts at the
-    /// first up slot, so setup before the MG first passes its prerequisites
-    /// costs it nothing.
-    pub fn record(previous: Option<Self>, slot: u64, up: bool) -> Option<Self> {
+    /// Account for `slot`, which counts as up when `up`, under a required
+    /// history of `min_history_days`. Every slot since the last recorded one
+    /// counts as down: no daemon ran to record it. A slot at or before the
+    /// last recorded one changes nothing. History starts at the first up
+    /// slot, so setup before the MG first passes its prerequisites costs it
+    /// nothing.
+    ///
+    /// Once the measured history is as long as required, its real figures
+    /// replace the scores, and the moving averages carry on from them: the
+    /// head start is gone for good. A longer requirement later replaces them
+    /// again once the history is that long.
+    pub fn record(
+        previous: Option<Self>,
+        slot: u64,
+        up: bool,
+        min_history_days: u32,
+    ) -> Option<Self> {
         let previous = match previous {
             Some(previous) => previous,
             None if up => Self {
                 scores: UptimeScores::START,
                 slot: slot.saturating_sub(1),
+                history: UptimeHistory::Measuring(MeasuredUptime::start(
+                    UptimeOrigin::FirstUpSlot,
+                    slot.saturating_sub(1),
+                )),
             },
             None => return None,
         };
         if slot <= previous.slot {
             return Some(previous);
         }
-        let gap = slot - previous.slot;
-        let update = |score: f64, days: f64| {
-            let keep =
-                |slots: u64| (-(slots as f64) * UPTIME_SLOT_SECS as f64 / (days * DAY_SECS)).exp();
-            score * keep(gap) + if up { 1.0 - keep(1) } else { 0.0 }
+        let fold = |scores: UptimeScores, gap: u64| {
+            scores.map(|score, days| {
+                score * keep(gap, days) + if up { 1.0 - keep(1, days) } else { 0.0 }
+            })
         };
-        let scores = previous.scores;
+        let mut measured = match previous.history {
+            // The slots before the upgrade are the scores' alone, so the time
+            // an MG was stopped for it neither counts towards its wait nor
+            // makes it younger.
+            UptimeHistory::UpgradePending {
+                identity_created_secs,
+            } => MeasuredUptime::start(
+                UptimeOrigin::Upgrade {
+                    age_secs: (slot * UPTIME_SLOT_SECS).saturating_sub(identity_created_secs),
+                },
+                slot - 1,
+            ),
+            UptimeHistory::Measuring(measured) => measured,
+        };
+        measured.up_slots += u64::from(up);
+        measured.recent = fold(measured.recent, slot - previous.slot.max(measured.since));
+        let mut scores = fold(previous.scores, slot - previous.slot);
+        let required_secs = u64::from(min_history_days) * DAY_SECS as u64;
+        if required_secs > 0
+            && !measured.proven(required_secs)
+            && (slot - measured.since) * UPTIME_SLOT_SECS >= required_secs
+        {
+            scores = measured
+                .scores(slot)
+                .expect("a measured slot was just recorded");
+            measured.proven_days = min_history_days;
+        }
         Some(Self {
-            scores: UptimeScores {
-                day: update(scores.day, WINDOW_DAYS[0]),
-                week: update(scores.week, WINDOW_DAYS[1]),
-                month: update(scores.month, WINDOW_DAYS[2]),
-            },
+            scores,
             slot,
+            history: UptimeHistory::Measuring(measured),
         })
+    }
+}
+
+/// What one run's uptime check compares, under the setup-payment policy's
+/// required uptime history.
+///
+/// Without a requirement, the scores. With one, an MG is judged on what it
+/// measured, with no head start, until the history is long enough; then the
+/// scores carry on from those figures ([`Uptime::record`]). An MG that was
+/// already as old as the requirement when it upgraded keeps its scores,
+/// which hold its record from before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UptimeGate {
+    /// `None` while a required history has no measured slot yet.
+    pub scores: Option<UptimeScores>,
+    /// How much longer the history must run, in seconds.
+    pub history_wait_secs: u64,
+    /// While waiting: the history after its last slot and the slots it
+    /// needs, so the up time each window needs follows the history.
+    waiting: Option<(MeasuredUptime, u64, u64)>,
+}
+
+impl UptimeGate {
+    /// The gate for `history`, `None` before the first up slot, when the
+    /// policy requires `min_history_days` of it.
+    pub fn new(history: Option<Uptime>, min_history_days: u32) -> Self {
+        let required_secs = u64::from(min_history_days) * DAY_SECS as u64;
+        let judged = |scores| Self {
+            scores: Some(scores),
+            history_wait_secs: 0,
+            waiting: None,
+        };
+        let to_come = Self {
+            scores: None,
+            history_wait_secs: required_secs,
+            waiting: None,
+        };
+        if required_secs == 0 {
+            return judged(history.map_or(UptimeScores::START, |history| history.scores));
+        }
+        let Some(history) = history else {
+            return to_come;
+        };
+        let measured = match history.history {
+            // Measuring starts at the first record of this release.
+            UptimeHistory::UpgradePending { .. } => return to_come,
+            UptimeHistory::Measuring(measured) => measured,
+        };
+        if measured.proven(required_secs) {
+            return judged(history.scores);
+        }
+        let measured_secs = history.slot.saturating_sub(measured.since) * UPTIME_SLOT_SECS;
+        let Some(scores) = measured.scores(history.slot) else {
+            return to_come;
+        };
+        if measured_secs >= required_secs {
+            // Long enough, though not recorded under this requirement yet:
+            // the figures its next slot carries on from.
+            return judged(scores);
+        }
+        Self {
+            scores: Some(scores),
+            history_wait_secs: required_secs - measured_secs,
+            waiting: Some((measured, history.slot, required_secs / UPTIME_SLOT_SECS)),
+        }
+    }
+
+    /// The gate when a run could not record its slot: zeros, with a required
+    /// history all still to come, so it stays closed even under minimums of
+    /// 0.
+    pub fn unrecorded(min_history_days: u32) -> Self {
+        Self {
+            scores: Some(UptimeScores::ZERO),
+            ..Self::new(None, min_history_days)
+        }
+    }
+
+    /// The readiness outcome against the policy minimums: a failing window
+    /// first, so a real outage during the wait is reported as one, then the
+    /// wait.
+    pub fn outcome(self, min: MinUptimePercent) -> ReadinessOutcome {
+        // Without scores the history has no slot yet, so it is still short.
+        let low = self
+            .scores
+            .map_or(ReadinessOutcome::Pass, |scores| scores.outcome(min));
+        if low == ReadinessOutcome::Pass && self.history_wait_secs > 0 {
+            ReadinessOutcome::UptimeHistoryShort
+        } else {
+            low
+        }
+    }
+
+    pub fn comparison(self, min: MinUptimePercent) -> Option<UptimeComparison> {
+        match self.waiting {
+            Some((measured, slot, required_slots)) => {
+                measured.comparison(slot, required_slots, min)
+            }
+            None => self.scores.map(|scores| scores.comparison(min)),
+        }
     }
 }
 
@@ -405,8 +708,9 @@ pub trait OrderingLatencySource: Send {
 const NOT_READY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Run until aborted: probe, record this uptime slot, apply the verdict to
-/// `fleet`, journal it, and wait for the next slot while ready or a minute
-/// while failing, or until the setup-payment policy changes. `clock` is the
+/// `fleet`, journal it, and wait for the next slot while ready or waiting
+/// only for a longer uptime history, or a minute while failing, or until the
+/// setup-payment policy changes. `clock` is the
 /// wall clock slots are counted in, and `read_pressure` reads the cgroup's
 /// pressure counters ([`host_pressure::read_cgroup_pressure`]); a deployment
 /// without it, such as a local end-to-end test whose MGs share one busy
@@ -426,24 +730,36 @@ pub async fn run(
     let mut seat_baselines = SeatBaselines::default();
     loop {
         let mut report = probe.probe().await;
+        let (min, min_history_days, version, max_pressure) = {
+            let policy = feature_policy.borrow_and_update();
+            let policy = policy.as_ref();
+            (
+                policy.map_or_else(MinUptimePercent::default, |policy| {
+                    policy.min_uptime_percent()
+                }),
+                policy.map_or(0, |policy| policy.min_uptime_history_days()),
+                version_outcome(
+                    &this_release,
+                    policy.and_then(|policy| policy.min_mg_version()),
+                ),
+                HostPressure::from(policy.map_or_else(MaxPressurePercent::default, |policy| {
+                    policy.max_pressure_percent()
+                })),
+            )
+        };
         // Recording this slot also accounts for every slot since the last
         // record, such as a restart's downtime.
         let recorded_at = clock();
         let recorded = match fleet
-            .record_uptime_slot(recorded_at, report.prerequisites_passed())
+            .record_uptime_slot(recorded_at, report.prerequisites_passed(), min_history_days)
             .await
         {
-            Ok(scores) => Some(scores),
+            Ok(history) => Some(history),
             Err(error) => {
                 tracing::warn!(%error, "failed to record an uptime slot");
                 None
             }
         };
-        let scores = recorded.unwrap_or(UptimeScores {
-            day: 0.0,
-            week: 0.0,
-            month: 0.0,
-        });
         let reading = read_pressure.as_ref().map(|read| match read() {
             Ok(totals) => {
                 warned_pressure = false;
@@ -460,22 +776,6 @@ pub async fn run(
                 None
             }
         });
-        let (min, version, max_pressure) = {
-            let policy = feature_policy.borrow_and_update();
-            let policy = policy.as_ref();
-            (
-                policy.map_or_else(MinUptimePercent::default, |policy| {
-                    policy.min_uptime_percent()
-                }),
-                version_outcome(
-                    &this_release,
-                    policy.and_then(|policy| policy.min_mg_version()),
-                ),
-                HostPressure::from(policy.map_or_else(MaxPressurePercent::default, |policy| {
-                    policy.max_pressure_percent()
-                })),
-            )
-        };
         report.version = version;
         if let Some(reading) = reading {
             let recorded = fleet
@@ -515,15 +815,22 @@ pub async fn run(
         } else {
             report.ordering_latency = ReadinessOutcome::NotApplicable;
         }
-        report.uptime = scores.outcome(min);
-        // The operator sees no figures rather than zeros it cannot trust.
-        report.uptime_comparison = recorded.map(|scores| scores.comparison(min));
+        let gate = recorded.map(|history| UptimeGate::new(history, min_history_days));
+        // The operator sees no figures for a slot that was not recorded,
+        // rather than zeros it cannot trust.
+        let judged = gate.unwrap_or(UptimeGate::unrecorded(min_history_days));
+        report.uptime = judged.outcome(min);
+        report.uptime_comparison = gate.and_then(|gate| gate.comparison(min));
+        report.uptime_history_wait_secs = judged.history_wait_secs;
+        let scores = judged.scores;
         let ready = report.ready();
         journal_readiness(&report, scores, min);
         if let Err(error) = fleet.set_seat_readiness(report).await {
             tracing::warn!(%error, "failed to apply the seat readiness verdict");
         }
-        let wait = if ready {
+        // Retrying a failure sooner helps only when a retry can pass: a short
+        // uptime history grows one slot at a time.
+        let wait = if ready || report.only_waiting_for_uptime_history() {
             until_slot_after(recorded_at, clock())
         } else {
             NOT_READY_INTERVAL
@@ -564,7 +871,11 @@ fn until_slot_after(recorded_at: SystemTime, now: SystemTime) -> Duration {
 
 /// Journal one completed run for telemetry, with each score to the 0.1% the
 /// gate compares at.
-fn journal_readiness(report: &ReadinessReport, scores: UptimeScores, min: MinUptimePercent) {
+fn journal_readiness(
+    report: &ReadinessReport,
+    scores: Option<UptimeScores>,
+    min: MinUptimePercent,
+) {
     let pct = |score: f64| (score * 1000.0).round() / 10.0;
     let pct_of = |permille: u16| f64::from(permille) / 10.0;
     let pressure = report.host_pressure;
@@ -594,9 +905,9 @@ fn journal_readiness(report: &ReadinessReport, scores: UptimeScores, min: MinUpt
         ordering_latency_6h_ms = report.ordering_latency_6h_ms,
         max_ordering_latency_6h_ms = report.max_ordering_latency_6h_ms,
         uptime = report.uptime.as_str(),
-        uptime_1d_pct = pct(scores.day),
-        uptime_7d_pct = pct(scores.week),
-        uptime_30d_pct = pct(scores.month),
+        uptime_1d_pct = scores.map(|scores| pct(scores.day)),
+        uptime_7d_pct = scores.map(|scores| pct(scores.week)),
+        uptime_30d_pct = scores.map(|scores| pct(scores.month)),
         min_uptime_1d_pct = min.day,
         min_uptime_7d_pct = min.week,
         min_uptime_30d_pct = min.month,
@@ -619,27 +930,39 @@ mod tests {
 
     fn up_for(mut uptime: Uptime, slots: u64) -> Uptime {
         for _ in 0..slots {
-            uptime = Uptime::record(Some(uptime), uptime.slot + 1, true).unwrap();
+            uptime = Uptime::record(Some(uptime), uptime.slot + 1, true, 0).unwrap();
         }
         uptime
     }
 
     /// A history that has been up for good.
     fn fully_up(slot: u64) -> Uptime {
-        Uptime {
-            scores: UptimeScores {
+        with_scores(
+            UptimeScores {
                 day: 1.0,
                 week: 1.0,
                 month: 1.0,
             },
             slot,
+        )
+    }
+
+    /// A history at `scores` after `slot`, measuring from there.
+    fn with_scores(scores: UptimeScores, slot: u64) -> Uptime {
+        Uptime {
+            scores,
+            slot,
+            history: UptimeHistory::Measuring(MeasuredUptime::start(
+                UptimeOrigin::FirstUpSlot,
+                slot,
+            )),
         }
     }
 
     /// Slots, from `outage` after a good record and a matching gap, until
     /// `min` passes again.
     fn closed_after(outage: u64, min: MinUptimePercent) -> u64 {
-        let mut uptime = Uptime::record(Some(fully_up(1000)), 1000 + outage + 1, true).unwrap();
+        let mut uptime = Uptime::record(Some(fully_up(1000)), 1000 + outage + 1, true, 0).unwrap();
         let mut slots = 0;
         while uptime.scores.outcome(min) != ReadinessOutcome::Pass {
             uptime = up_for(uptime, 1);
@@ -652,8 +975,8 @@ mod tests {
     /// MG has less margin than one with a good record.
     #[test]
     fn history_starts_at_95_percent_at_the_first_up_slot() {
-        assert_eq!(Uptime::record(None, 1000, false), None);
-        let first = Uptime::record(None, 1000, true).unwrap();
+        assert_eq!(Uptime::record(None, 1000, false, 0), None);
+        let first = Uptime::record(None, 1000, true, 0).unwrap();
         assert_eq!(first.slot, 1000);
         let keep = (-1.0f64 / (7.0 * DAY as f64)).exp();
         assert!(
@@ -669,7 +992,7 @@ mod tests {
     /// to the 10.05% that reports as 90.0% in 7 ln(13.2 / 10.05) = 1.92 days.
     #[test]
     fn a_day_offline_closes_the_week_window_for_about_two_days() {
-        let after_gap = Uptime::record(Some(fully_up(1000)), 1000 + DAY, true).unwrap();
+        let after_gap = Uptime::record(Some(fully_up(1000)), 1000 + DAY, true, 0).unwrap();
         let keep = (-1.0f64 / (7.0 * DAY as f64)).exp();
         assert!(
             (after_gap.scores.week - ((-1.0f64 / 7.0).exp() + 1.0 - keep)).abs() < 1e-12,
@@ -700,7 +1023,7 @@ mod tests {
     fn the_month_window_closes_an_mg_that_is_often_down_a_little() {
         let mut uptime = fully_up(0);
         for day in 0..120 {
-            uptime = Uptime::record(Some(uptime), day * DAY + 2 * HOUR, true).unwrap();
+            uptime = Uptime::record(Some(uptime), day * DAY + 2 * HOUR, true, 0).unwrap();
             uptime = up_for(uptime, DAY - 2 * HOUR - 1);
         }
         let scores = uptime.scores;
@@ -734,19 +1057,19 @@ mod tests {
     fn down_slots_lower_it_and_up_slots_do_not() {
         let start = fully_up(1000);
         assert_eq!(up_for(start, 500).scores, start.scores);
-        let down = Uptime::record(Some(start), 1001, false).unwrap();
+        let down = Uptime::record(Some(start), 1001, false, 0).unwrap();
         assert!(down.scores.day < 1.0 && down.scores.week < 1.0 && down.scores.month < 1.0);
         // A slot missed while the daemon was down weighs the same as one
         // recorded down.
-        let missed = Uptime::record(Some(start), 1002, true).unwrap();
-        let recorded = Uptime::record(Some(down), 1002, true).unwrap();
+        let missed = Uptime::record(Some(start), 1002, true, 0).unwrap();
+        let recorded = Uptime::record(Some(down), 1002, true, 0).unwrap();
         assert!((missed.scores.month - recorded.scores.month).abs() < 1e-12);
         assert!((missed.scores.day - recorded.scores.day).abs() < 1e-12);
     }
 
     #[test]
     fn a_minimum_of_100_passes_after_recovery() {
-        let down = Uptime::record(Some(fully_up(1000)), 1001 + HOUR, true).unwrap();
+        let down = Uptime::record(Some(fully_up(1000)), 1001 + HOUR, true, 0).unwrap();
         assert_eq!(
             down.scores.outcome(only(0, 100, 0)),
             ReadinessOutcome::WeekUptimeLow
@@ -777,9 +1100,9 @@ mod tests {
 
     #[test]
     fn a_repeated_or_earlier_slot_changes_nothing() {
-        let down = Uptime::record(Some(fully_up(1000)), 1001, false).unwrap();
-        assert_eq!(Uptime::record(Some(down), 1001, true), Some(down));
-        assert_eq!(Uptime::record(Some(down), 900, true), Some(down));
+        let down = Uptime::record(Some(fully_up(1000)), 1001, false, 0).unwrap();
+        assert_eq!(Uptime::record(Some(down), 1001, true, 0), Some(down));
+        assert_eq!(Uptime::record(Some(down), 900, true, 0), Some(down));
     }
 
     #[test]
@@ -858,9 +1181,9 @@ mod tests {
             ] {
                 assert_eq!(secs % UPTIME_SLOT_SECS, 0);
                 let after = |slots: u64| {
-                    let mut uptime = Uptime { scores, slot: 0 };
+                    let mut uptime = with_scores(scores, 0);
                     for slot in 1..=slots {
-                        uptime = Uptime::record(Some(uptime), slot, true).unwrap();
+                        uptime = Uptime::record(Some(uptime), slot, true, 0).unwrap();
                     }
                     let only_this = |s: UptimeScores| match low {
                         ReadinessOutcome::DayUptimeLow => s.outcome(only(min.day, 0, 0)),
@@ -892,6 +1215,490 @@ mod tests {
         );
     }
 
+    /// The 70/90/87% minimums Fedi publishes.
+    const LIVE: MinUptimePercent = MinUptimePercent {
+        day: 70,
+        week: 90,
+        month: 87,
+    };
+
+    /// A new MG's history after `slots` slots from its first up one, up when
+    /// `up(n)` for slot `n` from 1, recorded under `min_history_days`.
+    fn new_history(slots: u64, up: impl Fn(u64) -> bool, min_history_days: u32) -> Uptime {
+        let mut uptime = Uptime::record(None, 1000, true, min_history_days).unwrap();
+        for n in 2..=slots {
+            uptime = Uptime::record(Some(uptime), 999 + n, up(n), min_history_days).unwrap();
+        }
+        uptime
+    }
+
+    /// Down the first 3 hours of every day after the first slot: up 87.5%.
+    fn down_three_hours_a_day(n: u64) -> bool {
+        n == 1 || (n - 1) % DAY >= 3 * HOUR
+    }
+
+    /// The required history the scores were last replaced for.
+    fn proven_days(uptime: &Uptime) -> u32 {
+        match uptime.history {
+            UptimeHistory::Measuring(measured) => measured.proven_days,
+            UptimeHistory::UpgradePending { .. } => panic!("{uptime:?}"),
+        }
+    }
+
+    /// The share of slots 1..=slots that are up, worked out on its own.
+    fn share(slots: u64, up: impl Fn(u64) -> bool) -> f64 {
+        (1..=slots).filter(|&n| up(n)).count() as f64 / slots as f64
+    }
+
+    /// The mean of slots 1..=slots, each weighted by how much a moving
+    /// average with a `days` time constant still holds of it at the end:
+    /// what a bias-corrected average must equal, worked out on its own.
+    fn weighted_mean(slots: u64, days: f64, up: impl Fn(u64) -> bool) -> f64 {
+        let keep = (-1.0 / (days * DAY as f64)).exp();
+        let (mut sum, mut total) = (0.0, 0.0);
+        for n in 1..=slots {
+            let weight = keep.powi(i32::try_from(slots - n).unwrap());
+            sum += weight * if up(n) { 1.0 } else { 0.0 };
+            total += weight;
+        }
+        sum / total
+    }
+
+    /// The head start lets an MG down 3 hours every day pass the live
+    /// minimums after a week. A required history judges the share of its own
+    /// slots that were up, 87.5%, and the scores carry on from there.
+    #[test]
+    fn a_required_history_judges_the_slots_without_the_head_start() {
+        let head_start = new_history(7 * DAY, down_three_hours_a_day, 0);
+        assert_eq!(proven_days(&head_start), 0);
+        let gate = UptimeGate::new(Some(head_start), 0);
+        assert_eq!(gate.history_wait_secs, 0);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::Pass);
+
+        let proven = new_history(7 * DAY, down_three_hours_a_day, 7);
+        assert_eq!(proven_days(&proven), 7);
+        let real = share(7 * DAY, down_three_hours_a_day);
+        assert!((real - 0.875).abs() < 0.001, "{real}");
+        for (score, days) in [
+            (proven.scores.day, 1.0),
+            (proven.scores.week, 7.0),
+            (proven.scores.month, 30.0),
+        ] {
+            let expected = real.min(weighted_mean(7 * DAY, days, down_three_hours_a_day));
+            assert!(
+                (score - expected).abs() < 1e-9,
+                "{days}: {score} vs {expected}"
+            );
+        }
+        let gate = UptimeGate::new(Some(proven), 7);
+        assert_eq!(gate.history_wait_secs, 0);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::WeekUptimeLow);
+        assert_eq!(
+            gate.comparison(LIVE).unwrap().scores,
+            proven.scores.permille(),
+            "the operator sees the scores the gate compared"
+        );
+        // The head start never returns, even without a requirement.
+        assert_eq!(
+            UptimeGate::new(Some(up_for(proven, DAY)), 0).outcome(LIVE),
+            ReadinessOutcome::WeekUptimeLow
+        );
+    }
+
+    /// An MG down all of its first day and up the next six measured 86% up,
+    /// under the 90% week minimum, though the time-weighted mean of its
+    /// slots, which favours recent ones, is over it. It reopens once the
+    /// carried-on scores recover: the month score's 14.3% shortfall shrinks
+    /// to the 13.05% that reports as 87.0% after 30 ln(14.3 / 13.05) = 2.7
+    /// days up.
+    #[test]
+    fn a_first_day_outage_keeps_a_new_mg_closed() {
+        let day_one_down = |n: u64| n == 1 || n > 1 + DAY;
+        let week = new_history(7 * DAY, day_one_down, 7);
+        assert_eq!(proven_days(&week), 7);
+        let real = share(7 * DAY, day_one_down);
+        assert!((real - 864.0 / 1008.0).abs() < 1e-12, "{real}");
+        assert!(weighted_mean(7 * DAY, 7.0, day_one_down) > 0.9);
+        assert!((week.scores.week - real).abs() < 1e-9, "{week:?}");
+        let gate = UptimeGate::new(Some(week), 7);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::WeekUptimeLow);
+        // Without the requirement the head start carries it.
+        let head_start = new_history(7 * DAY, day_one_down, 0);
+        assert_eq!(
+            UptimeGate::new(Some(head_start), 0).outcome(LIVE),
+            ReadinessOutcome::Pass
+        );
+
+        let outcome_after =
+            |hours: u64| UptimeGate::new(Some(up_for(week, hours * HOUR)), 7).outcome(LIVE);
+        assert_eq!(outcome_after(62), ReadinessOutcome::MonthUptimeLow);
+        assert_eq!(outcome_after(67), ReadinessOutcome::Pass);
+    }
+
+    /// A new MG that is always up waits out the history and then sells, with
+    /// the wait counting down slot by slot.
+    #[test]
+    fn a_new_mg_that_stays_up_sells_once_its_history_is_long_enough() {
+        let always = |_| true;
+        let first = new_history(1, always, 7);
+        let gate = UptimeGate::new(Some(first), 7);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::UptimeHistoryShort);
+        assert_eq!(gate.history_wait_secs, 7 * 24 * 3600 - UPTIME_SLOT_SECS);
+        assert_eq!(
+            gate.comparison(LIVE).unwrap().scores,
+            UptimePermille {
+                day: 1000,
+                week: 1000,
+                month: 1000
+            },
+            "one up slot is 100% up"
+        );
+        let almost = new_history(7 * DAY - 1, always, 7);
+        assert_eq!(proven_days(&almost), 0);
+        let gate = UptimeGate::new(Some(almost), 7);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::UptimeHistoryShort);
+        assert_eq!(gate.history_wait_secs, UPTIME_SLOT_SECS);
+        let week = new_history(7 * DAY, always, 7);
+        assert_eq!(proven_days(&week), 7);
+        assert_eq!(
+            week.scores.permille(),
+            UptimeScores::START.map(|_, _| 1.0).permille()
+        );
+        let gate = UptimeGate::new(Some(week), 7);
+        assert_eq!(gate.history_wait_secs, 0);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::Pass);
+        // Slots no daemon recorded still count towards the history's length,
+        // and against its scores.
+        let gap = Uptime::record(Some(first), first.slot + 7 * DAY, true, 7).unwrap();
+        assert_eq!(proven_days(&gap), 7);
+        let gate = UptimeGate::new(Some(gap), 7);
+        assert_eq!(gate.history_wait_secs, 0);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::DayUptimeLow);
+    }
+
+    /// Before its first up slot a new MG has no figures: with a required
+    /// history it waits the whole of it, and without one it starts at 95%
+    /// as before.
+    #[test]
+    fn before_the_first_up_slot_the_whole_history_is_to_come() {
+        let gate = UptimeGate::new(None, 7);
+        assert_eq!(gate.history_wait_secs, 7 * 24 * 3600);
+        assert_eq!(gate.comparison(LIVE), None);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::UptimeHistoryShort);
+        let gate = UptimeGate::new(None, 0);
+        assert_eq!(gate.scores, Some(UptimeScores::START));
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::Pass);
+    }
+
+    /// A real outage during the wait is reported as low uptime, which the
+    /// operator is told about, not as the wait. At the end of the wait the
+    /// day score is the recent average, so an outage just before it counts
+    /// as fully as for an MG with a long record, though the share of up
+    /// slots is high.
+    #[test]
+    fn an_outage_during_the_wait_reports_low_uptime() {
+        // Up a day and a half, then down for the last 12 hours.
+        let history = new_history(2 * DAY, |n| n <= DAY + 12 * HOUR, 7);
+        let gate = UptimeGate::new(Some(history), 7);
+        assert!(gate.history_wait_secs > 0);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::DayUptimeLow);
+        assert!(gate.outcome(LIVE).needs_attention());
+        assert!(!ReadinessOutcome::UptimeHistoryShort.needs_attention());
+        assert!(!ReadinessOutcome::UptimeHistoryShort.passed());
+
+        let late_outage = |n: u64| n <= 7 * DAY - 12 * HOUR;
+        let week = new_history(7 * DAY, late_outage, 7);
+        assert!(share(7 * DAY, late_outage) > 0.92);
+        let day = weighted_mean(7 * DAY, 1.0, late_outage);
+        assert!((week.scores.day - day).abs() < 1e-9, "{week:?}");
+        assert_eq!(
+            UptimeGate::new(Some(week), 7).outcome(LIVE),
+            ReadinessOutcome::DayUptimeLow
+        );
+    }
+
+    /// An upgraded history kept only its scores; measuring starts at the
+    /// first slot this release records, not the last one before it, so the
+    /// time an MG was stopped for the upgrade neither counts towards its wait
+    /// nor makes it younger. An MG at least as old as the required history
+    /// then keeps its scores and needs no wait, so a healthy one sells at
+    /// once and an unhealthy one stays closed. A younger one waits the whole
+    /// history from the upgrade and is judged on the slots since.
+    #[test]
+    fn an_upgraded_history_counts_when_the_mg_was_old_enough() {
+        let week_secs = 7 * 24 * 3600;
+        let last_old_slot = 5000;
+        let upgrade_slot = last_old_slot + 6;
+        // Seven days old at the upgrade, but not an hour before it.
+        let created = upgrade_slot * UPTIME_SLOT_SECS - week_secs;
+        let pending = |scores, identity_created_secs| Uptime {
+            scores,
+            slot: last_old_slot,
+            history: UptimeHistory::UpgradePending {
+                identity_created_secs,
+            },
+        };
+        let good = UptimeScores {
+            day: 0.99,
+            week: 0.97,
+            month: 0.96,
+        };
+        let poor = UptimeScores { week: 0.85, ..good };
+        // Before this release records a slot, a required history is to come.
+        let gate = UptimeGate::new(Some(pending(good, created)), 7);
+        assert_eq!((gate.scores, gate.history_wait_secs), (None, week_secs));
+        assert_eq!(
+            UptimeGate::new(Some(pending(good, created)), 0).scores,
+            Some(good)
+        );
+
+        for created in [created, 0] {
+            let upgraded =
+                Uptime::record(Some(pending(good, created)), upgrade_slot, true, 7).unwrap();
+            assert_eq!(
+                UptimeGate::new(Some(upgraded), 7).history_wait_secs,
+                0,
+                "{created}"
+            );
+            let missed = Uptime::record(
+                Some(with_scores(good, last_old_slot)),
+                upgrade_slot,
+                true,
+                0,
+            )
+            .unwrap();
+            assert_eq!(upgraded.scores, missed.scores, "the stop counts as down");
+            assert_eq!(
+                UptimeGate::new(Some(upgraded), 7).outcome(LIVE),
+                ReadinessOutcome::Pass
+            );
+            let poor = Uptime::record(Some(pending(poor, created)), upgrade_slot, true, 7).unwrap();
+            assert_eq!(
+                UptimeGate::new(Some(poor), 7).outcome(LIVE),
+                ReadinessOutcome::WeekUptimeLow
+            );
+        }
+
+        let young =
+            Uptime::record(Some(pending(good, created + 1)), upgrade_slot, true, 7).unwrap();
+        assert_eq!(
+            young.history,
+            UptimeHistory::Measuring(MeasuredUptime {
+                origin: UptimeOrigin::Upgrade {
+                    age_secs: week_secs - 1
+                },
+                since: upgrade_slot - 1,
+                up_slots: 1,
+                recent: young_recent(),
+                proven_days: 0,
+            })
+        );
+        let gate = UptimeGate::new(Some(young), 7);
+        assert_eq!(gate.history_wait_secs, week_secs - UPTIME_SLOT_SECS);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::UptimeHistoryShort);
+        let mut since = young;
+        for n in 2..=7 * DAY {
+            since = Uptime::record(
+                Some(since),
+                upgrade_slot - 1 + n,
+                down_three_hours_a_day(n),
+                7,
+            )
+            .unwrap();
+        }
+        assert_eq!(proven_days(&since), 7);
+        let gate = UptimeGate::new(Some(since), 7);
+        assert_eq!(gate.history_wait_secs, 0);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::WeekUptimeLow);
+    }
+
+    /// A slot that could not be recorded fails a required history whatever
+    /// the minimums, and without one compares as zeros as before.
+    #[test]
+    fn an_unrecorded_slot_keeps_a_required_history_closed() {
+        let off = only(0, 0, 0);
+        assert_eq!(
+            UptimeGate::unrecorded(7).outcome(off),
+            ReadinessOutcome::UptimeHistoryShort
+        );
+        assert_eq!(
+            UptimeGate::unrecorded(7).outcome(LIVE),
+            ReadinessOutcome::DayUptimeLow
+        );
+        assert_eq!(
+            UptimeGate::unrecorded(0).outcome(off),
+            ReadinessOutcome::Pass
+        );
+        assert_eq!(
+            UptimeGate::unrecorded(0).outcome(LIVE),
+            ReadinessOutcome::DayUptimeLow
+        );
+    }
+
+    /// A history proven for a shorter requirement is not proven for a longer
+    /// one: it waits out the rest, judged on what it measured, and is
+    /// replaced again once that long.
+    #[test]
+    fn a_longer_requirement_waits_out_the_rest_of_the_history() {
+        let always = |_| true;
+        let day = new_history(DAY, always, 1);
+        assert_eq!(proven_days(&day), 1);
+        assert_eq!(
+            UptimeGate::new(Some(day), 1).outcome(LIVE),
+            ReadinessOutcome::Pass
+        );
+        let next = Uptime::record(Some(day), day.slot + 1, true, 7).unwrap();
+        assert_eq!(proven_days(&next), 1);
+        let gate = UptimeGate::new(Some(next), 7);
+        assert_eq!(gate.outcome(LIVE), ReadinessOutcome::UptimeHistoryShort);
+        assert_eq!(
+            gate.history_wait_secs,
+            (7 * DAY - DAY - 1) * UPTIME_SLOT_SECS
+        );
+        let week = up_for_under(next, 7 * DAY - DAY - 1, 7);
+        assert_eq!(proven_days(&week), 7);
+        assert_eq!(
+            UptimeGate::new(Some(week), 7).outcome(LIVE),
+            ReadinessOutcome::Pass
+        );
+        // A shorter requirement after a longer one needs nothing more.
+        assert_eq!(UptimeGate::new(Some(week), 3).history_wait_secs, 0);
+    }
+
+    /// `slots` more up slots, recorded under `min_history_days`.
+    fn up_for_under(mut uptime: Uptime, slots: u64, min_history_days: u32) -> Uptime {
+        for _ in 0..slots {
+            uptime = Uptime::record(Some(uptime), uptime.slot + 1, true, min_history_days).unwrap();
+        }
+        uptime
+    }
+
+    /// Which slots of a history are up, by number from 1.
+    type Pattern<'a> = &'a dyn Fn(u64) -> bool;
+
+    /// While a history is measured, the up time each window needs is checked
+    /// against the recorder: after the reported up slots the gate passes the
+    /// window, and one slot earlier it does not, whether the window passes
+    /// before the history is long enough or only after the scores carry on.
+    #[test]
+    fn the_wait_while_measuring_is_exactly_the_up_slots_needed() {
+        let cases: [(u64, Pattern, u32); 4] = [
+            // One up slot and one down.
+            (2, &|n| n == 1, 7),
+            // Down all of the first day, three days in.
+            (3 * DAY, &|n| n == 1 || n > 1 + DAY, 7),
+            // Up a day and a half, then down 12 hours.
+            (2 * DAY, &|n| n <= DAY + 12 * HOUR, 7),
+            // Half a day up, then most of a day down, under a month.
+            (2 * DAY, &|n| !(12 * HOUR..=2 * DAY - 3).contains(&n), 30),
+        ];
+        for (slots, up, days) in cases {
+            let history = new_history(slots, up, days);
+            let gate = UptimeGate::new(Some(history), days);
+            assert!(gate.history_wait_secs > 0);
+            let wait = gate.comparison(LIVE).unwrap().wait_secs;
+            for (secs, check) in [
+                (wait.day, only(LIVE.day, 0, 0)),
+                (wait.week, only(0, LIVE.week, 0)),
+                (wait.month, only(0, 0, LIVE.month)),
+            ] {
+                assert_eq!(secs % UPTIME_SLOT_SECS, 0);
+                let after = |ups: u64| {
+                    UptimeGate::new(Some(up_for_under(history, ups, days)), days)
+                        .scores
+                        .unwrap()
+                        .outcome(check)
+                };
+                let ups = secs / UPTIME_SLOT_SECS;
+                assert_eq!(
+                    after(ups),
+                    ReadinessOutcome::Pass,
+                    "{slots} {days} {check:?}"
+                );
+                if ups > 0 {
+                    assert_ne!(
+                        after(ups - 1),
+                        ReadinessOutcome::Pass,
+                        "{slots} {days} {check:?}"
+                    );
+                }
+            }
+        }
+        // One up slot and one down clears every window long before a month.
+        let gate = UptimeGate::new(Some(new_history(2, |n| n == 1, 7)), 7);
+        let wait = gate.comparison(LIVE).unwrap().wait_secs;
+        assert!(wait.month < gate.history_wait_secs, "{wait:?}");
+    }
+
+    /// The recent averages after one up slot from zero.
+    fn young_recent() -> UptimeScores {
+        UptimeScores::ZERO.map(|_, days| 1.0 - (-1.0 / (days * DAY as f64)).exp())
+    }
+
+    /// A requirement published after an MG has run for a while converts its
+    /// history at the next slot, from all it measured since its first up slot.
+    #[test]
+    fn a_requirement_published_later_judges_everything_measured() {
+        let day_one_down = |n: u64| n == 1 || n > 1 + DAY;
+        let month = new_history(30 * DAY, day_one_down, 0);
+        let UptimeHistory::Measuring(measured) = month.history else {
+            panic!("{month:?}");
+        };
+        assert_eq!(measured.up_slots, 30 * DAY - DAY);
+        let next = Uptime::record(Some(month), month.slot + 1, true, 7).unwrap();
+        assert_eq!(proven_days(&next), 7);
+        let real = share(30 * DAY + 1, |n| n == 1 || n > 1 + DAY);
+        assert!((next.scores.month - real).abs() < 1e-9, "{next:?}");
+        assert!(
+            next.scores.month < month.scores.month,
+            "the head start is gone"
+        );
+    }
+
+    /// Only a report that fails nothing but the history wait waits for the
+    /// next slot; any other failure is retried every minute.
+    #[test]
+    fn only_the_history_wait_alone_keeps_the_slot_interval() {
+        let report = ReadinessReport {
+            checked_at_ms: 0,
+            relay: ReadinessOutcome::Pass,
+            discovery: ReadinessOutcome::Pass,
+            bitcoin: ReadinessOutcome::Pass,
+            version: ReadinessOutcome::NotApplicable,
+            pressure: ReadinessOutcome::NotApplicable,
+            host_pressure: None,
+            max_host_pressure: None,
+            ordering_latency: ReadinessOutcome::NotApplicable,
+            ordering_latency_6h_ms: None,
+            max_ordering_latency_6h_ms: None,
+            uptime: ReadinessOutcome::UptimeHistoryShort,
+            uptime_comparison: None,
+            uptime_history_wait_secs: 3600,
+        };
+        assert!(!report.ready());
+        assert!(report.only_waiting_for_uptime_history());
+        for failing in [
+            ReadinessReport {
+                bitcoin: ReadinessOutcome::BitcoinSyncing,
+                ..report
+            },
+            ReadinessReport {
+                version: ReadinessOutcome::MgVersionTooOld,
+                ..report
+            },
+            ReadinessReport {
+                uptime: ReadinessOutcome::DayUptimeLow,
+                ..report
+            },
+            ReadinessReport {
+                uptime: ReadinessOutcome::Pass,
+                ..report
+            },
+        ] {
+            assert!(!failing.only_waiting_for_uptime_history(), "{failing:?}");
+        }
+    }
+
     #[test]
     fn the_report_carries_the_uptime_comparison() {
         let report = ReadinessReport {
@@ -920,6 +1727,8 @@ mod tests {
                     month: 0,
                 },
             }),
+            // Four days of a required history to go.
+            uptime_history_wait_secs: 345_600,
         };
         assert_eq!(
             serde_json::to_value(report).ok(),
@@ -941,6 +1750,7 @@ mod tests {
                     "minimums": { "1d": 700, "7d": 900, "30d": 930 },
                     "wait_secs": { "1d": 0, "7d": 3000, "30d": 0 },
                 },
+                "uptime_history_wait_secs": 345_600,
             }))
         );
     }
@@ -961,6 +1771,7 @@ mod tests {
             max_ordering_latency_6h_ms: None,
             uptime: ReadinessOutcome::WeekUptimeLow,
             uptime_comparison: None,
+            uptime_history_wait_secs: 0,
         };
         assert!(report.prerequisites_passed());
         assert!(!report.ready());
@@ -1148,14 +1959,23 @@ mod tests {
             max_ordering_latency_6h_ms: Some(5_000),
             uptime: ReadinessOutcome::WeekUptimeLow,
             uptime_comparison: None,
+            uptime_history_wait_secs: 0,
         };
         let scores = UptimeScores {
             day: 0.9944,
             week: 0.881,
             month: 0.95,
         };
+        // A run before the first up slot under a required history has no
+        // scores to journal.
+        let waiting = ReadinessReport {
+            uptime: ReadinessOutcome::UptimeHistoryShort,
+            uptime_history_wait_secs: 7 * 24 * 3600,
+            ..report
+        };
         tracing::subscriber::with_default(subscriber, || {
-            journal_readiness(&report, scores, MinUptimePercent::default());
+            journal_readiness(&report, Some(scores), MinUptimePercent::default());
+            journal_readiness(&waiting, None, MinUptimePercent::default());
         });
 
         let mut records = Vec::new();
@@ -1170,44 +1990,55 @@ mod tests {
                 }
             }
         }
-        let [record] = records.as_slice() else {
-            panic!("expected one journaled run, got {records:?}");
+        let [record, waiting] = records.as_slice() else {
+            panic!("expected two journaled runs, got {records:?}");
         };
         assert_eq!(record["fields"]["message"], SEAT_READINESS_EVENT);
         // The collector keeps only records whose timestamp parses as RFC 3339.
         humantime::parse_rfc3339(record["timestamp"].as_str().unwrap()).unwrap();
         let min = MinUptimePercent::default();
+        let event = SeatReadinessEvent {
+            ready: false,
+            relay: "pass".into(),
+            discovery: "not_applicable".into(),
+            bitcoin: "pass".into(),
+            version: Some("mg_version_too_old".into()),
+            pressure: Some("host_pressure_6h_high".into()),
+            cpu_pressure_6h_pct: Some(21.3),
+            cpu_pressure_3_5d_pct: Some(8.7),
+            io_pressure_6h_pct: Some(4.1),
+            io_pressure_3_5d_pct: Some(3.0),
+            max_cpu_pressure_6h_pct: Some(15.0),
+            max_cpu_pressure_3_5d_pct: Some(10.0),
+            max_io_pressure_6h_pct: Some(10.0),
+            max_io_pressure_3_5d_pct: Some(5.0),
+            memory_pressure_6h_pct: Some(6.2),
+            memory_pressure_3_5d_pct: Some(1.8),
+            max_memory_pressure_6h_pct: Some(70.0),
+            max_memory_pressure_3_5d_pct: Some(65.0),
+            ordering_latency: Some("ordering_latency_high".into()),
+            ordering_latency_6h_ms: Some(20_771),
+            max_ordering_latency_6h_ms: Some(5_000),
+            uptime: Some("uptime_7d_low".into()),
+            uptime_1d_pct: Some(99.4),
+            uptime_7d_pct: Some(88.1),
+            uptime_30d_pct: Some(95.0),
+            min_uptime_1d_pct: Some(f64::from(min.day)),
+            min_uptime_7d_pct: Some(f64::from(min.week)),
+            min_uptime_30d_pct: Some(f64::from(min.month)),
+        };
         assert_eq!(
             serde_json::from_value::<SeatReadinessEvent>(record["fields"].clone()).unwrap(),
+            event
+        );
+        assert_eq!(
+            serde_json::from_value::<SeatReadinessEvent>(waiting["fields"].clone()).unwrap(),
             SeatReadinessEvent {
-                ready: false,
-                relay: "pass".into(),
-                discovery: "not_applicable".into(),
-                bitcoin: "pass".into(),
-                version: Some("mg_version_too_old".into()),
-                pressure: Some("host_pressure_6h_high".into()),
-                cpu_pressure_6h_pct: Some(21.3),
-                cpu_pressure_3_5d_pct: Some(8.7),
-                io_pressure_6h_pct: Some(4.1),
-                io_pressure_3_5d_pct: Some(3.0),
-                max_cpu_pressure_6h_pct: Some(15.0),
-                max_cpu_pressure_3_5d_pct: Some(10.0),
-                max_io_pressure_6h_pct: Some(10.0),
-                max_io_pressure_3_5d_pct: Some(5.0),
-                memory_pressure_6h_pct: Some(6.2),
-                memory_pressure_3_5d_pct: Some(1.8),
-                max_memory_pressure_6h_pct: Some(70.0),
-                max_memory_pressure_3_5d_pct: Some(65.0),
-                ordering_latency: Some("ordering_latency_high".into()),
-                ordering_latency_6h_ms: Some(20_771),
-                max_ordering_latency_6h_ms: Some(5_000),
-                uptime: Some("uptime_7d_low".into()),
-                uptime_1d_pct: Some(99.4),
-                uptime_7d_pct: Some(88.1),
-                uptime_30d_pct: Some(95.0),
-                min_uptime_1d_pct: Some(f64::from(min.day)),
-                min_uptime_7d_pct: Some(f64::from(min.week)),
-                min_uptime_30d_pct: Some(f64::from(min.month)),
+                uptime: Some("uptime_history_short".into()),
+                uptime_1d_pct: None,
+                uptime_7d_pct: None,
+                uptime_30d_pct: None,
+                ..event
             }
         );
     }

@@ -139,7 +139,9 @@ the fleet.
   recorded scores. It also carries, per window, the
   seconds of unbroken up slots until the gate passes that window (zero when it
   passes), computed by the daemon from the same moving averages so the UI
-  holds no copy of the formula.
+  holds no copy of the formula. `uptime_history_wait_secs` is the time a
+  required uptime history still has to run, zero when none is required or it
+  is long enough.
 - `ShowGoingSeatPrice` returns `{ going_seat_price }`: what other guardians
   ask for a seat, as `{ price_msats, guardians, checked_at }`, or null. The
   price is the lower median of the `InfiniteBestEffort` prices in the

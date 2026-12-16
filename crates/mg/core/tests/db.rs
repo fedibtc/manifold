@@ -909,3 +909,158 @@ async fn seat_unlock_migration_starts_the_clock_with_the_active_seats() {
         assert_eq!(after, epoch, "{active} epoch");
     }
 }
+
+/// The upgrade that starts measuring keeps the scores an older release
+/// recorded and starts measuring at this release's first recorded slot.
+/// Whether the MG was old enough then comes from when its identity was
+/// created, at that slot rather than the last old one: here the MG was 7 days
+/// old at the upgrade but not at its last slot before it.
+#[tokio::test]
+async fn uptime_history_migration_keeps_the_scores_and_measures_from_the_upgrade() {
+    use crate::seat_readiness::{
+        MeasuredUptime, UPTIME_SLOT_SECS, Uptime, UptimeHistory, UptimeOrigin, UptimeScores,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("mg.sqlite"))
+        .create_if_missing(true);
+    let pool = SqlitePool::connect_with(options).await.unwrap();
+    for migration in MIGRATIONS_BEFORE_SEAT_UNLOCK.into_iter().chain([
+        include_str!("../migrations/0024_seat_unlock.sql"),
+        include_str!("../migrations/0025_rollout_seed.sql"),
+    ]) {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO uptime (id, day, week, month, slot) VALUES (1, 0.9, 0.8, 0.7, 3000)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0026_uptime_history.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let row: (f64, f64, f64, i64, String, Option<i64>, i64, f64) = sqlx::query_as(
+        "SELECT day, week, month, slot, history, measured_since_slot, measured_up_slots, \
+         measured_week FROM uptime WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            0.9,
+            0.8,
+            0.7,
+            3000,
+            "upgrade_pending".to_owned(),
+            None,
+            0,
+            0.0
+        )
+    );
+
+    let week_secs = 7 * 24 * 3600;
+    let scores = UptimeScores {
+        day: 0.9,
+        week: 0.8,
+        month: 0.7,
+    };
+    // The same row in a current database, whose identity was created at
+    // `created_secs`, recorded again 6 slots later.
+    let upgraded = async |created_secs: u64| {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO identity (id, mnemonic, wallet_origin, created_at_ms) \
+             VALUES (1, 'm', 'fresh', ?)",
+        )
+        .bind(i64::try_from(created_secs * 1000).unwrap())
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO uptime (id, day, week, month, slot) VALUES (1, 0.9, 0.8, 0.7, 3000)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            db.uptime().await.unwrap(),
+            Some(Uptime {
+                scores,
+                slot: 3000,
+                history: UptimeHistory::UpgradePending {
+                    identity_created_secs: created_secs
+                },
+            })
+        );
+        let next = db.record_uptime_slot(3006, true, 7).await.unwrap().unwrap();
+        assert_eq!(db.uptime().await.unwrap(), Some(next));
+        (dir, db, next)
+    };
+    let upgrade_secs = 3006 * UPTIME_SLOT_SECS;
+    let (_dir, _db, old) = upgraded(upgrade_secs - week_secs).await;
+    let UptimeHistory::Measuring(measured) = old.history else {
+        panic!("{old:?}");
+    };
+    assert_eq!(
+        (measured.origin, measured.since, measured.proven_days),
+        (
+            UptimeOrigin::Upgrade {
+                age_secs: week_secs
+            },
+            3005,
+            0
+        )
+    );
+    assert!(old.scores.week < 0.8, "the stop counts as down: {old:?}");
+
+    let (_dir, db, young) = upgraded(upgrade_secs - week_secs + 1).await;
+    let UptimeHistory::Measuring(measured) = young.history else {
+        panic!("{young:?}");
+    };
+    assert_eq!(
+        (measured.origin, measured.since, measured.up_slots),
+        (
+            UptimeOrigin::Upgrade {
+                age_secs: week_secs - 1
+            },
+            3005,
+            1
+        )
+    );
+    assert!(measured.recent.day > 0.0, "{measured:?}");
+    let later = db
+        .record_uptime_slot(3007, false, 7)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(db.uptime().await.unwrap(), Some(later));
+    assert!(matches!(
+        later.history,
+        UptimeHistory::Measuring(MeasuredUptime {
+            up_slots: 1,
+            since: 3005,
+            ..
+        })
+    ));
+
+    // A fresh history begins at its first up slot.
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path()).await.unwrap();
+    assert_eq!(db.record_uptime_slot(7000, false, 7).await.unwrap(), None);
+    let first = db.record_uptime_slot(7001, true, 7).await.unwrap().unwrap();
+    assert_eq!(first.slot, 7001);
+    assert!(matches!(
+        first.history,
+        UptimeHistory::Measuring(MeasuredUptime {
+            origin: UptimeOrigin::FirstUpSlot,
+            since: 7000,
+            up_slots: 1,
+            ..
+        })
+    ));
+    assert_eq!(db.uptime().await.unwrap(), Some(first));
+}

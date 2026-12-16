@@ -28,6 +28,7 @@ const report = (overrides: Partial<ReadinessReport> = {}): ReadinessReport => ({
   max_ordering_latency_6h_ms: null,
   uptime: 'pass',
   uptime_comparison: null,
+  uptime_history_wait_secs: 0,
   ...overrides
 });
 
@@ -326,6 +327,79 @@ describe('SeatReadinessCard', () => {
     expect(screen.getAllByText(/Passes after/)).toHaveLength(2);
     // The bars replace the generic uptime check.
     expect(screen.queryByText(outcomes.uptime_7d_low)).toBeNull();
+  });
+
+  it('should tell a new host it is proving its uptime, not that something is wrong', () => {
+    render(
+      <SeatReadinessCard
+        readiness={{
+          ready_for_new_seats: false,
+          report: report({
+            uptime: 'uptime_history_short',
+            uptime_comparison: {
+              scores: { '1d': 1000, '7d': 1000, '30d': 1000 },
+              minimums: MINIMUMS,
+              wait_secs: { '1d': 0, '7d': 0, '30d': 0 }
+            },
+            uptime_history_wait_secs: 432_000
+          })
+        }}
+      />
+    );
+
+    expect(screen.getByText('Proving uptime')).toBeTruthy();
+    // Said once, in the banner, not again under the uptime bars.
+    expect(screen.getAllByText(/New Fedi verified seats open in about 5 days/)).toHaveLength(1);
+    expect(screen.getByText(/guardian codes are not affected/)).toBeTruthy();
+    expect(screen.queryByText(guidance.uptime)).toBeNull();
+  });
+
+  it('should not call a host with another failing check only new', () => {
+    render(
+      <SeatReadinessCard
+        readiness={{
+          ready_for_new_seats: false,
+          report: report({
+            bitcoin: 'bitcoin_syncing',
+            uptime: 'uptime_history_short',
+            uptime_history_wait_secs: 432_000
+          })
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Proving uptime')).toBeNull();
+    expect(screen.getByText('Not accepting new seats')).toBeTruthy();
+    expect(screen.getByText(guidance.bitcoin)).toBeTruthy();
+    // Without figures the generic uptime check says how long the history has left.
+    expect(screen.getByText(/New Fedi verified seats open in about 5 days/)).toBeTruthy();
+    expect(screen.queryByText(guidance.uptime)).toBeNull();
+  });
+
+  it('should give one opening time when a window is low during the history wait', () => {
+    render(
+      <SeatReadinessCard
+        readiness={{
+          ready_for_new_seats: false,
+          report: report({
+            uptime: 'uptime_1d_low',
+            uptime_comparison: {
+              scores: { '1d': 600, '7d': 950, '30d': 950 },
+              minimums: MINIMUMS,
+              wait_secs: { '1d': 86_400, '7d': 0, '30d': 0 }
+            },
+            uptime_history_wait_secs: 432_000
+          })
+        }}
+      />
+    );
+
+    expect(screen.queryByText('Proving uptime')).toBeNull();
+    expect(
+      screen.getByText('New Fedi verified seats open after about 5 days online without a break.')
+    ).toBeTruthy();
+    expect(screen.queryByText(/New seats reopen after/)).toBeNull();
+    expect(screen.queryByText(/open in about/)).toBeNull();
   });
 
   it('should count a score equal to its minimum as passing', () => {
