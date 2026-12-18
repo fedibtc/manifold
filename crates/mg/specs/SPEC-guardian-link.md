@@ -208,7 +208,7 @@ latest policy the MG admitted sets it to `true`, or, without an admitted
 policy or a flag in it, its Manifold environment's default is on.
 Development and staging default to on and production to off
 ([SPEC-manifold-environment](../../manifold-environment/specs/SPEC-manifold-environment.md)),
-so test deployments need no publication and production waits for Fedi to
+so test deployments need no publication and production needs Fedi to
 publish `true`. A published `false` turns it off in any environment.
 
 While it is off, `GuardianLink` reports `availability: "disabled"` and the

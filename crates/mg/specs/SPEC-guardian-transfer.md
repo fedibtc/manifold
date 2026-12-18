@@ -36,7 +36,7 @@ only while transfer is on: the latest policy it admitted sets the flag to
 environment's default is on. Development and staging default to on and
 production to off
 ([SPEC-manifold-environment](../../manifold-environment/specs/SPEC-manifold-environment.md)),
-so test deployments need no publication and production waits for Fedi to
+so test deployments need no publication and production needs Fedi to
 publish `true`. A published `false` turns transfer off in any environment.
 The MG reads the flag from the policy it holds when a request arrives; it
 keeps no copy. The FA resolves the same flag the same way before it buys a

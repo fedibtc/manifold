@@ -86,7 +86,7 @@ test('should offer guardian codes to a badged host', async ({ page }) => {
   ).toBeVisible();
 });
 
-// Where the flag is off, as in production until Fedi publishes it, a badged
+// Where the flag is off, as in production without a published flag, a badged
 // host has a badge path and nothing else, so it must not be told codes work.
 test('should not mention guardian codes to a badged host where the flag is off', async ({
   page

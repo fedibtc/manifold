@@ -8,8 +8,8 @@ grants over its admin socket
 `GetQuote` and `CreateSeat`, also for a transfer destination. As a transfer
 source it admits the destination of a seat from a grant without a badge. The
 MG dashboard creates codes only where the network offers bring-your-own
-guardians (`badgeless_mg`), so not in production until Fedi publishes that
-flag; with the flag off its Guardian codes page stays while unused codes
+guardians (`badgeless_mg`), so in production only while Fedi's published
+feature policy sets that flag; with the flag off its Guardian codes page stays while unused codes
 remain, to list and revoke them. The issuing verbs themselves do not consult
 the flag.
 `fa-client` previews
