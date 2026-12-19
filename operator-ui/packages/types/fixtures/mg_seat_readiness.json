@@ -55,6 +55,7 @@
         "7d": 3000
       }
     },
+    "uptime_history_wait_secs": 0,
     "version": "mg_version_too_old"
   }
 }

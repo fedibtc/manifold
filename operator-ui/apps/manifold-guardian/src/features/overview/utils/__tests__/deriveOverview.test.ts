@@ -155,7 +155,8 @@ const failingReport = {
   ordering_latency_6h_ms: 6200,
   max_ordering_latency_6h_ms: 5000,
   uptime: 'pass',
-  uptime_comparison: null
+  uptime_comparison: null,
+  uptime_history_wait_secs: 0
 } as const;
 
 it('should send the operator to Health when a readiness check fails, naming only the failures', () => {
@@ -195,7 +196,8 @@ it('should raise nothing for a stored ready verdict, with or without a fresh run
     ordering_latency_6h_ms: null,
     max_ordering_latency_6h_ms: null,
     uptime: 'pass',
-    uptime_comparison: null
+    uptime_comparison: null,
+    uptime_history_wait_secs: 0
   } as const;
 
   expect(
@@ -204,4 +206,47 @@ it('should raise nothing for a stored ready verdict, with or without a fresh run
   expect(
     deriveOverview({ seatReadiness: { ready_for_new_seats: true, report: null } }).attention
   ).toEqual([]);
+});
+
+it('should raise nothing while a new host only waits out its uptime history', () => {
+  const proving = {
+    checked_at_ms: 0,
+    relay: 'pass',
+    discovery: 'pass',
+    bitcoin: 'pass',
+    version: 'pass',
+    pressure: 'pass',
+    host_pressure: null,
+    max_host_pressure: null,
+    ordering_latency: 'pass',
+    ordering_latency_6h_ms: null,
+    max_ordering_latency_6h_ms: null,
+    uptime: 'uptime_history_short',
+    uptime_comparison: null,
+    uptime_history_wait_secs: 432_000
+  } as const;
+
+  const model = deriveOverview({
+    seatReadiness: { ready_for_new_seats: false, report: proving }
+  });
+  expect(model.attention).toEqual([]);
+  expect(model.tone).toBe('success');
+  expect(model.headline).toBe('Healthy · proving uptime before new seats');
+
+  // A real fault during the wait still needs the operator.
+  const faulty = deriveOverview({
+    seatReadiness: {
+      ready_for_new_seats: false,
+      report: { ...proving, bitcoin: 'bitcoin_syncing' }
+    }
+  });
+  expect(faulty.attention).toEqual([
+    {
+      key: 'not-ready-for-new-seats',
+      title: 'Not accepting new seats',
+      detail: 'Failing: Bitcoin backend. Open Health for what to check.',
+      path: '/health'
+    }
+  ]);
+  expect(faulty.headline).toBe('Needs your attention');
 });

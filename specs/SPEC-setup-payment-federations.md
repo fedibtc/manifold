@@ -191,6 +191,12 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   apply no uptime gate. Consumers older than unknown field admission reject
   a publication that sets it, so Fedi sets it only after those consumers have
   upgraded;
+- `min_uptime_history_days`, a whole number of days from 0 to 30 that a new
+  MG's uptime history must cover before it sells Fedi-verified seats, judged
+  without the head start a new history gets
+  ([SPEC-advertisement](../crates/mg/specs/SPEC-advertisement.md#readiness-gate)).
+  Optional: absent or 0 requires no history. New in 0.1.26: older MGs ignore
+  it and sell as before;
 - `max_guardian_offline_secs`, a positive integer duration in seconds after
   which a guardian may qualify for replacement. Optional: absent means 86,400
   seconds (24 hours). FA replacement checks share this publication with the
@@ -451,7 +457,8 @@ Admission performs all of these checks before the set influences policy:
     `seat_unlock_per_week` above 256, or a `max_pressure_percent` window
     outside 1 to 100, where 0 would close every MG and no share of time
     exceeds 100;
-13. reject a `min_uptime_percent` window above 100, which no MG can reach;
+13. reject a `min_uptime_percent` window above 100, which no MG can reach,
+    and a `min_uptime_history_days` above 30, longer than the longest window;
 14. reject a `min_mg_version` that is neither `null` nor a SemVer string, or
     that has higher SemVer precedence than `fman_version`, which no MG could
     run; and the same for `recommended_min_mg_version`;

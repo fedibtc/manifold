@@ -334,7 +334,7 @@ impl Fleet {
             reasons.extend(
                 checks
                     .into_iter()
-                    .filter(|(outcome, _)| !outcome.passed())
+                    .filter(|(outcome, _)| outcome.needs_attention())
                     .map(|(_, reason)| reason),
             );
         }

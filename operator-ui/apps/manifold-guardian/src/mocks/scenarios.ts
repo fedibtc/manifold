@@ -110,7 +110,8 @@ const READY: MockState['seatReadiness'] = {
     scores: { '1d': 1000, '7d': 998, '30d': 991 },
     minimums: { '1d': 700, '7d': 900, '30d': 930 },
     wait_secs: { '1d': 0, '7d': 0, '30d': 0 }
-  }
+  },
+  uptime_history_wait_secs: 0
 };
 
 const fees = (overrides: Partial<MockGuardianFees> = {}): MockGuardianFees => ({
@@ -1039,6 +1040,25 @@ const builders = {
       }
     }
   }),
+  'uptime-history-short': () => ({
+    ...base(),
+    seats: [],
+    paymentFederations: [],
+    price: null,
+    onboarding: authorized,
+    readyForNewSeats: false,
+    seatReadiness: {
+      ...READY,
+      uptime: 'uptime_history_short',
+      // Two days in, up the whole time: judged on its own slots.
+      uptime_comparison: {
+        scores: { '1d': 1000, '7d': 1000, '30d': 1000 },
+        minimums: { '1d': 700, '7d': 900, '30d': 870 },
+        wait_secs: { '1d': 0, '7d': 0, '30d': 0 }
+      },
+      uptime_history_wait_secs: 5 * 24 * 60 * 60
+    }
+  }),
   // The state a fleet is actually in before its first payout: revenue on both
   // sides and nowhere to send it. Every sweep refuses until a destination is
   // stored, which is the ordering the Payouts screen has to make visible.
@@ -1390,6 +1410,10 @@ const notes: Record<ScenarioName, ScenarioNote> = {
   },
   'uptime-low': {
     desc: 'Every prerequisite passes, but this host was online less than 90% of the past week (the 7-day uptime minimum), so the daemon has stopped advertising and quoting new seats.',
+    affects: ['overview', 'health']
+  },
+  'uptime-history-short': {
+    desc: 'A new host two days into a 7-day uptime history: every check passes, but the daemon offers no Fedi verified seats until the history is long enough. Guardian codes still work and nothing needs attention.',
     affects: ['overview', 'health']
   },
   'payouts-unset': {

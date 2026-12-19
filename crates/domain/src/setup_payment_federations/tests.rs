@@ -51,6 +51,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
         legacy_features: crate::FeaturePolicy {
             mg_version: "0.1.0".parse().expect("valid MG version"),
             min_uptime_percent: None,
+            min_uptime_history_days: None,
             max_guardian_offline_secs: None,
             support_nostr_pubkey: None,
             seat_memory_budget_mib: None,
@@ -203,6 +204,28 @@ fn rejects_a_min_uptime_above_one_hundred_percent_in_any_window() {
     }
 }
 
+/// Absent, the history wait is off; a publication sets it in whole days up
+/// to the longest uptime window, and a longer one is refused rather than
+/// closing every new MG for months.
+#[test]
+fn min_uptime_history_defaults_to_off_and_is_bounded() {
+    let days = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(content_with_min_uptime(field).as_bytes())
+            .map(|admitted| admitted.features().min_uptime_history_days())
+    };
+    assert_eq!(days(""), Ok(0));
+    assert_eq!(days(r#","min_uptime_history_days":7"#), Ok(7));
+    assert_eq!(days(r#","min_uptime_history_days":30"#), Ok(30));
+    assert_eq!(
+        days(r#","min_uptime_history_days":31"#),
+        Err(SetupPaymentFederationsContentError::MinUptimeHistoryTooLong)
+    );
+    assert_eq!(
+        days(r#","min_uptime_history_days":-1"#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
 fn content_with_support(support_nostr_pubkey: &str) -> String {
     format!(
         r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations","support_nostr_pubkey":"{support_nostr_pubkey}"}}"#
@@ -260,6 +283,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
             legacy_features: crate::FeaturePolicy {
                 mg_version: "0.1.0".parse().unwrap(),
                 min_uptime_percent: None,
+                min_uptime_history_days: None,
                 max_guardian_offline_secs: None,
                 support_nostr_pubkey: None,
                 seat_memory_budget_mib: None,

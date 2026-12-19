@@ -7,6 +7,7 @@ import {
   formatPermille,
   guidance,
   labels,
+  onlyWaitingForUptimeHistory,
   orderingLatencyGuidance,
   orderingLatencyLabel,
   PRESSURE_RESOURCES,
@@ -18,6 +19,7 @@ import {
   reportedChecks,
   UPTIME_WINDOWS,
   updateGuidance,
+  uptimeHistoryWait,
   uptimeLabels
 } from '@/shared/utils/seatReadiness';
 import { formatWait } from './formatWait';
@@ -26,6 +28,26 @@ import styles from './SeatReadinessCard.module.css';
 interface SeatReadinessCardProps {
   readiness: ShowSeatReadinessResponse;
 }
+
+/** The wait for a long enough uptime history, in words. */
+const historyGuidance = (secs: number) =>
+  `New Fedi verified seats open in ${formatWait(secs)}, as long as uptime stays above its minimums.`;
+
+/** The uptime section's summary: one opening time, the later of the score
+ *  recovery and a required history, so it never promises an earlier one. */
+const uptimeSummary = (wait: number, historyWait: number, onlyWaiting: boolean) => {
+  if (wait > 0 && historyWait > 0) {
+    return `New Fedi verified seats open after ${formatWait(Math.max(wait, historyWait))} online without a break.`;
+  }
+  if (wait > 0) {
+    return `New seats reopen after ${formatWait(wait)} online without a break.`;
+  }
+  // The banner already says how long a host that only proves its uptime waits.
+  if (historyWait > 0 && !onlyWaiting) {
+    return `Every window is above its minimum. ${historyGuidance(historyWait)}`;
+  }
+  return 'Every window is above its minimum.';
+};
 
 /** Bars show 50–100%: under 50% a window is far from passing anyway. */
 const barPosition = (permille: number) => `${Math.max(0, (permille - 500) / 5)}%`;
@@ -59,11 +81,18 @@ export const SeatReadinessCard = ({ readiness }: SeatReadinessCardProps) => {
       !(check === 'ordering_latency' && latencyBar)
   );
   const wait = uptime ? Math.max(...UPTIME_WINDOWS.map((window) => uptime.wait_secs[window])) : 0;
+  const historyWait = uptimeHistoryWait(report);
+  const onlyWaiting = onlyWaitingForUptimeHistory(report);
   return (
     <>
       {ready ? (
         <Banner variant="success" title="Readiness checks passed">
           New seats are offered while a price and free capacity are set.
+        </Banner>
+      ) : onlyWaiting ? (
+        <Banner variant="info" title="Proving uptime">
+          A new host runs for a while before it offers Fedi verified seats.{' '}
+          {historyGuidance(historyWait)} Running seats and guardian codes are not affected.
         </Banner>
       ) : (
         <Banner variant="error" title="Not accepting new seats">
@@ -88,13 +117,17 @@ export const SeatReadinessCard = ({ readiness }: SeatReadinessCardProps) => {
                 <strong>{labels[check]}</strong>
 
                 <span>{describeOutcome(check, report[check])}</span>
-                {check !== 'version' &&
-                  check !== 'ordering_latency' &&
-                  !pressureHigh(report[check]) &&
-                  report[check] !== 'host_pressure_measuring' &&
-                  !passed(report[check]) && (
-                    <span className={styles.guidance}>{guidance[check]}</span>
-                  )}
+                {report[check] === 'uptime_history_short'
+                  ? !onlyWaiting && (
+                      <span className={styles.guidance}>{historyGuidance(historyWait)}</span>
+                    )
+                  : check !== 'version' &&
+                    check !== 'ordering_latency' &&
+                    !pressureHigh(report[check]) &&
+                    report[check] !== 'host_pressure_measuring' &&
+                    !passed(report[check]) && (
+                      <span className={styles.guidance}>{guidance[check]}</span>
+                    )}
               </li>
             ))}
           </ul>
@@ -105,9 +138,7 @@ export const SeatReadinessCard = ({ readiness }: SeatReadinessCardProps) => {
                 <strong>Uptime</strong>
 
                 <span className={styles.guidance}>
-                  {wait > 0
-                    ? `New seats reopen after ${formatWait(wait)} online without a break.`
-                    : 'Every window is above its minimum.'}
+                  {uptimeSummary(wait, historyWait, onlyWaiting)}
                 </span>
               </div>
               {UPTIME_WINDOWS.map((window) => {

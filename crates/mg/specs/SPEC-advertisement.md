@@ -140,7 +140,8 @@ can observe different settings epochs and live state.
 A seat sold by an MG that cannot be reached or cannot use Bitcoin becomes
 the cause of a failed DKG, so the daemon admits new seats only while its
 readiness checks pass. At startup and then once in every 10-minute uptime
-slot (every minute while failing), it requires a connected home relay, its own discovery record
+slot (every minute while failing, except while it only waits for a
+required uptime history), it requires a connected home relay, its own discovery record
 resolving through n0 pkarr or DNS with a relay it is connected to, and its
 Bitcoin backend — read through the client `fedimintd` builds, with Bitcoin Core
 required on its own rather than through its Esplora fallback — serving the
@@ -249,7 +250,43 @@ each at the 0.1% telemetry reports; a failure names the shortest failing
 window. Slots no daemon recorded, such as while it was stopped, count as
 down. History starts at 95% at the first up slot, so setup before an MG first
 passes its prerequisites costs it nothing, while a new MG has less margin
-than one with a good record. Only the prerequisites decide whether a slot is
+than one with a good record.
+
+The feature policy's `min_uptime_history_days` (absent or 0: none) makes a
+new MG prove its uptime before it sells. Until the history is that many days
+long the gate judges what the MG measured, without the 95% head start: each
+window is the share of measured slots that were up, or that window's moving
+average of the same slots where it is lower. That average starts from zero
+and is divided by the weight its slots carry, the bias correction of the
+pressure averages, so an outage at the end counts as fully as for an MG with
+a long record. A run whose windows pass but whose history is short reports
+`uptime_history_short` and the seconds still to wait, and the verdict stays
+closed. The slot that completes the history replaces the scores with these
+figures and the moving averages carry on from them, so the head start is
+gone for good, even if the policy later drops the requirement. A longer
+requirement later is waited out the same way, from the same history, and
+replaces the scores again once the history is that long. A requirement
+published after an MG has run converts its history at its next slot, from
+everything it measured since its first up slot. During the wait, the up time
+each window needs follows these figures to the end of the wait and the
+carried-on averages after it. A window that
+fails during the wait reports as low uptime, as it would after it. The
+history starts at the first up slot, before which the whole wait is still to
+come. For an MG that kept only scores before it knew the field, measuring
+starts at the first slot the upgraded release records, so the time it was
+stopped for the upgrade does not count towards the wait; if its identity was
+already that many days old at that slot, it keeps its scores and only the
+minimums apply. A restored MG starts a new history. Before it serves a seat
+RPC or publishes, the daemon closes a stored ready verdict when the retained
+policy requires a history that the stored one does not pass, too short or
+failing a minimum once judged on what it measured, so an upgraded MG under a
+requirement starts closed until its first run. The wait alone is not
+a fault: it raises no attention reason
+([SPEC-guardian-link](./SPEC-guardian-link.md)) and runs keep the 10-minute
+interval. Guardian-code grants do not pass through this gate
+([SPEC-seat-grant](./SPEC-seat-grant.md)).
+
+Only the prerequisites decide whether a slot is
 up, so a low uptime alone never keeps itself low, and failed prerequisites
 are retried but the uptime check is not. With the defaults, an outage of up
 to about 8.5 hours costs nothing, 12 hours down closes the MG for about 6
@@ -270,4 +307,6 @@ the pressure averages and thresholds, and the ordering latency average and
 bound for telemetry, and the latest report is served to the
 operator by the `ShowSeatReadiness` admin verb, which the operator UI's Health
 page shows. The report includes the same three scores and minimums, so the page
-names the window that fails and by how much.
+names the window that fails and by how much, and how long a required history
+still has to run. A run before the first up slot under a required history has
+no scores, so its event omits them.

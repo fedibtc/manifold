@@ -37,7 +37,9 @@ use crate::host_pressure::{
 use crate::identity::RootMnemonic;
 use crate::ordering_latency::{OrderingLatencyAverage, OrderingLatencyState};
 use crate::seat_capacity::SeatUnlockClock;
-use crate::seat_readiness::{Uptime, UptimeScores};
+use crate::seat_readiness::{
+    MeasuredUptime, UPTIME_SLOT_SECS, Uptime, UptimeHistory, UptimeOrigin, UptimeScores,
+};
 use fedi_decentralized_service_manifold_guardian::SeatId;
 
 pub(crate) const IDENTITY_ID: i64 = 1;
@@ -815,28 +817,57 @@ impl Db {
         Ok(())
     }
 
-    /// Record one uptime slot and return the updated history, or `None`
-    /// while no slot has been up.
+    /// Record one uptime slot under a required history of
+    /// `min_history_days` and return the updated history, or `None` while no
+    /// slot has been up.
     pub(crate) async fn record_uptime_slot(
         &self,
         slot: u64,
         up: bool,
+        min_history_days: u32,
     ) -> Result<Option<Uptime>, DbError> {
         let mut tx = self.begin_write().await?;
         let previous = uptime_row(&mut tx).await?;
-        let next = Uptime::record(previous, slot, up);
+        let next = Uptime::record(previous, slot, up, min_history_days);
         if let Some(next) = next
             && Some(next) != previous
         {
+            let (history, measured) = match next.history {
+                UptimeHistory::UpgradePending { .. } => ("upgrade_pending", None),
+                UptimeHistory::Measuring(measured) => (
+                    match measured.origin {
+                        UptimeOrigin::FirstUpSlot => "since_first_up_slot",
+                        UptimeOrigin::Upgrade { .. } => "since_upgrade",
+                    },
+                    Some(measured),
+                ),
+            };
+            let int = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+            let recent = measured.map_or(UptimeScores::ZERO, |measured| measured.recent);
             sqlx::query(
-                "INSERT INTO uptime (id, day, week, month, slot) VALUES (1, ?, ?, ?, ?) \
+                "INSERT INTO uptime (id, day, week, month, slot, history, measured_since_slot, \
+                 measured_up_slots, measured_day, measured_week, measured_month, proven_days) \
+                 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT (id) DO UPDATE SET day = excluded.day, week = excluded.week, \
-                 month = excluded.month, slot = excluded.slot",
+                 month = excluded.month, slot = excluded.slot, history = excluded.history, \
+                 measured_since_slot = excluded.measured_since_slot, \
+                 measured_up_slots = excluded.measured_up_slots, \
+                 measured_day = excluded.measured_day, measured_week = excluded.measured_week, \
+                 measured_month = excluded.measured_month, proven_days = excluded.proven_days",
             )
             .bind(next.scores.day)
             .bind(next.scores.week)
             .bind(next.scores.month)
-            .bind(i64::try_from(next.slot).unwrap_or(i64::MAX))
+            .bind(int(next.slot))
+            .bind(history)
+            .bind(measured.map(|measured| int(measured.since)))
+            .bind(int(measured.map_or(0, |measured| measured.up_slots)))
+            .bind(recent.day)
+            .bind(recent.week)
+            .bind(recent.month)
+            .bind(i64::from(
+                measured.map_or(0, |measured| measured.proven_days),
+            ))
             .execute(&mut *tx)
             .await?;
         }
@@ -1044,14 +1075,95 @@ fn from_millis(millis: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(millis).expect("non-negative by schema CHECK"))
 }
 
+/// Th/// The uptime row, with an upgraded history's age at the upgrade derived from
+/// when the identity was created.
 async fn uptime_row(conn: &mut sqlx::SqliteConnection) -> Result<Option<Uptime>, DbError> {
-    let row: Option<(f64, f64, f64, i64)> =
-        sqlx::query_as("SELECT day, week, month, slot FROM uptime WHERE id = 1")
-            .fetch_optional(conn)
-            .await?;
-    Ok(row.map(|(day, week, month, slot)| Uptime {
+    type Row = (
+        f64,
+        f64,
+        f64,
+        i64,
+        String,
+        Option<i64>,
+        i64,
+        f64,
+        f64,
+        f64,
+        i64,
+        Option<i64>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT u.day, u.week, u.month, u.slot, u.history, u.measured_since_slot, \
+         u.measured_up_slots, u.measured_day, u.measured_week, u.measured_month, \
+         u.proven_days, i.created_at_ms \
+         FROM uptime u LEFT JOIN identity i ON i.id = 1 WHERE u.id = 1",
+    )
+    .fetch_optional(conn)
+    .await?;
+    let Some((
+        day,
+        week,
+        month,
+        slot,
+        history,
+        since,
+        up_slots,
+        measured_day,
+        measured_week,
+        measured_month,
+        proven_days,
+        created_at_ms,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let corrupt = |detail: String| DbError::CorruptRow {
+        table: "uptime",
+        key: "1".to_owned(),
+        detail,
+    };
+    let slot_of = |slot: i64| u64::try_from(slot).expect("slot is non-negative by schema CHECK");
+    // Only an MG that already ran, and so had an identity, upgraded.
+    let identity_created_secs = || {
+        created_at_ms
+            .map(|ms| u64::try_from(ms).unwrap_or(0) / 1000)
+            .ok_or_else(|| corrupt("an upgraded uptime history without an identity".to_owned()))
+    };
+    let measured = |origin| {
+        let since = since
+            .map(slot_of)
+            .ok_or_else(|| corrupt(format!("a {history} uptime history without a start")))?;
+        Ok::<_, DbError>(UptimeHistory::Measuring(MeasuredUptime {
+            origin,
+            since,
+            up_slots: slot_of(up_slots),
+            recent: UptimeScores {
+                day: measured_day,
+                week: measured_week,
+                month: measured_month,
+            },
+            proven_days: u32::try_from(proven_days)
+                .map_err(|_| corrupt(format!("proven_days {proven_days} out of range")))?,
+        }))
+    };
+    let history = match history.as_str() {
+        "upgrade_pending" => UptimeHistory::UpgradePending {
+            identity_created_secs: identity_created_secs()?,
+        },
+        "since_first_up_slot" => measured(UptimeOrigin::FirstUpSlot)?,
+        "since_upgrade" => {
+            // Measuring starts with the slot after `since`, at the upgrade.
+            let upgraded_secs = (since.map_or(0, slot_of) + 1) * UPTIME_SLOT_SECS;
+            measured(UptimeOrigin::Upgrade {
+                age_secs: upgraded_secs.saturating_sub(identity_created_secs()?),
+            })?
+        }
+        other => return Err(corrupt(format!("unknown uptime history {other:?}"))),
+    };
+    Ok(Some(Uptime {
         scores: UptimeScores { day, week, month },
-        slot: u64::try_from(slot).expect("slot is non-negative by schema CHECK"),
+        slot: slot_of(slot),
+        history,
     }))
 }
 

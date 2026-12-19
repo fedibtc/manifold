@@ -77,7 +77,9 @@ completion hook, and answers the phone's calls.
 - **Reasons.** One per failing check of the latest readiness report, the
   checks the dashboard's Health page shows: `relay_check_failed`,
   `discovery_check_failed`, `bitcoin_check_failed`, `version_check_failed`
-  (below the policy's `min_mg_version`), and `uptime_check_failed`. Then
+  (below the policy's `min_mg_version`), and `uptime_check_failed`. An MG
+  that only waits for a required uptime history (`uptime_history_short`)
+  has no failing check, as nothing needs the operator. Then
   `update_recommended`, when this release is below the feature
   policy's `recommended_min_mg_version`
   ([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)),

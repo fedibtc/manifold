@@ -146,6 +146,7 @@ fn readiness(failing: &[&str]) -> ReadinessReport {
         max_ordering_latency_6h_ms: None,
         uptime: outcome("uptime", ReadinessOutcome::DayUptimeLow),
         uptime_comparison: None,
+        uptime_history_wait_secs: 0,
     }
 }
 
@@ -250,6 +251,37 @@ async fn reasons_are_failing_health_checks_a_recommended_update_and_unread_suppo
         let reasons = h.fleet.attention_reasons(Some(&current)).await.unwrap();
         assert!(reasons.is_empty(), "{reasons:?}");
     }
+    h.fleet.shutdown().await;
+}
+
+/// A new MG waiting for a long enough uptime history is not told to do
+/// anything: the wait ends by itself. A real outage during the wait still is.
+#[tokio::test]
+async fn the_uptime_history_wait_alone_notifies_nobody() {
+    let h = harness(Some(ORIGIN)).await;
+    link(&h).await;
+    let mut backoff = None;
+    let waiting = ReadinessReport {
+        uptime: ReadinessOutcome::UptimeHistoryShort,
+        uptime_history_wait_secs: 6 * 24 * 60 * 60,
+        ..readiness(&[])
+    };
+    h.fleet.set_seat_readiness(waiting).await.unwrap();
+    let reasons = h.fleet.attention_reasons(None).await.unwrap();
+    assert!(reasons.is_empty(), "{reasons:?}");
+    assert!(!tick(&h.fleet, None, &mut backoff).await.unwrap());
+    assert!(!h.fleet.ready_for_new_seats().await, "it sells no new seat");
+
+    let outage = ReadinessReport {
+        uptime: ReadinessOutcome::DayUptimeLow,
+        ..waiting
+    };
+    h.fleet.set_seat_readiness(outage).await.unwrap();
+    assert_eq!(
+        h.fleet.attention_reasons(None).await.unwrap(),
+        BTreeSet::from([AttentionReason::UptimeCheckFailed])
+    );
+    assert!(tick(&h.fleet, None, &mut backoff).await.unwrap());
     h.fleet.shutdown().await;
 }
 

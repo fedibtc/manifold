@@ -53,7 +53,9 @@ export const outcomes: Record<ReadinessOutcome, string> = {
   ordering_latency_high: 'Too slow over the last 6 hours.',
   uptime_1d_low: 'This host was offline too much recently.',
   uptime_7d_low: 'This host was offline too much recently.',
-  uptime_30d_low: 'This host was offline too much recently.'
+  uptime_30d_low: 'This host was offline too much recently.',
+  uptime_history_short:
+    'This host is new. It proves its uptime before it offers Fedi verified seats.'
 };
 
 /** What a check that does not apply means for that check. */
@@ -99,12 +101,24 @@ export const pressureHigh = (outcome: ReadinessOutcome | undefined): boolean =>
 export const passed = (outcome: ReadinessOutcome): boolean =>
   outcome === 'pass' || outcome === 'not_applicable';
 
+/** How long a new host's uptime history still has to run before it offers new seats, in seconds.
+ * Absent from daemons that predate the requirement. */
+export const uptimeHistoryWait = (report: ReadinessReport | null): number =>
+  report?.uptime_history_wait_secs ?? 0;
+
 /** The checks a report carries: a daemon that predates a check has no outcome for it. */
 export const reportedChecks = (report: ReadinessReport): ReadinessCheck[] =>
   CHECKS.filter((check) => report[check] !== undefined);
 
 export const failedChecks = (report: ReadinessReport): ReadinessCheck[] =>
   reportedChecks(report).filter((check) => !passed(report[check]));
+
+/** Whether the only thing between this host and new seats is the wait for a long enough uptime
+ * history: not a fault, and it ends by itself. */
+export const onlyWaitingForUptimeHistory = (report: ReadinessReport | null): boolean =>
+  report !== null &&
+  report.uptime === 'uptime_history_short' &&
+  failedChecks(report).every((check) => check === 'uptime');
 
 /** The uptime windows the gate compares, shortest first. */
 export const UPTIME_WINDOWS: readonly (keyof UptimePermille)[] = ['1d', '7d', '30d'];
