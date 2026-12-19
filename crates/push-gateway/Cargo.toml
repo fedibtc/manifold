@@ -48,6 +48,15 @@ tokio = { version = "1.45.1", features = [
 ] }
 tracing = "0.1"
 
+[target.'cfg(not(any(target_env = "msvc", target_os = "ios", target_os = "android")))'.dependencies]
+tikv-jemallocator = { version = "0.6", features = ["profiling"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemalloc-sys = { version = "0.6", features = [
+  "profiling",
+  "unprefixed_malloc_on_supported_platforms",
+] }
+
 [dev-dependencies]
 bitcoin = { version = "0.32.6", features = ["serde"] }
 defe-api = { path = "../defe-api" }

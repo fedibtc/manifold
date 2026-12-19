@@ -116,6 +116,15 @@ tracing = { version = "0.1", features = ["log"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5.7"
 
+[target.'cfg(not(any(target_env = "msvc", target_os = "ios", target_os = "android")))'.dependencies]
+tikv-jemallocator = { version = "0.6", features = ["profiling"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemalloc-sys = { version = "0.6", features = [
+  "profiling",
+  "unprefixed_malloc_on_supported_platforms",
+] }
+
 [dev-dependencies]
 defe-client = { path = "../defe-client" }
 defe-portalloc = { path = "../defe-portalloc" }
