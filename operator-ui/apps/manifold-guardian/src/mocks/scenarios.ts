@@ -1239,7 +1239,7 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['setup']
   },
   'setup-awaiting-authorization-production': {
-    desc: 'Authorization step where the bring-your-own-guardians flag is off, as in production until Fedi publishes it. Setup offers no way to continue without a badge.',
+    desc: 'Authorization step where the bring-your-own-guardians flag is off, as in production without a published flag. Setup offers no way to continue without a badge.',
     affects: ['setup']
   },
   'setup-initial-offer': {

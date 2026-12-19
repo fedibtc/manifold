@@ -15,16 +15,16 @@ tests. The Fedi app forms from guardian codes and replaces a guardian of a
 code-based federation from one, behind its `wallet_service_guardian_codes`
 remote flag. An MG in development or staging can be set up without a Holder
 authorization and then publishes no advertisement; it takes seats through
-SeatGrants, which the operator issues from the MG dashboard. Production offers it once Fedi publishes the `badgeless_mg` feature-policy
-flag, without a release
+SeatGrants, which the operator issues from the MG dashboard. Production offers it while Fedi's published feature policy sets the
+`badgeless_mg` flag, without a release
 ([SPEC-manifold-environment](../crates/manifold-environment/specs/SPEC-manifold-environment.md)). The records
 linked below carry their own `## Status` for the parts that do not apply yet.
-An MG operator cannot approve a member's social recovery yet. Approval is
-to come from the operator's linked Fedi app over the guardian link
-([SPEC-guardian-link](../crates/mg/specs/SPEC-guardian-link.md)), with the MG
-calling its own guardian's recovery endpoints so the guardian password never
-leaves it. Until then, a member can set up social backup but cannot recover
-with it.
+An MG operator approves a member's social recovery from the operator's
+linked Fedi app over the guardian link
+([SPEC-guardian-link](../crates/mg/specs/SPEC-guardian-link.md#contract)), with
+the MG calling its own guardian's recovery endpoints so the guardian password
+never leaves it. That takes the guardian link to be on, and every approving
+operator to have linked a Fedi app.
 
 ## Requirement
 

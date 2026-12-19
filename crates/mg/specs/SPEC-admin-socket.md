@@ -5,8 +5,8 @@
 Payment-federation acceptance is the authenticated common setup-payment set; the
 admin surface only observes it. Removed payment scopes stay durable and lazily
 reopen on the first wallet query or payout after restart. Production refuses
-the `holder_authorization` skip until Fedi publishes the `badgeless_mg`
-feature-policy flag, except for an MG restored with seats from guardian
+the `holder_authorization` skip unless Fedi's published feature policy sets
+the `badgeless_mg` flag, except for an MG restored with seats from guardian
 codes.
 
 ## Record justification
