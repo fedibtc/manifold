@@ -408,7 +408,8 @@ const mgSeatReadinessMirror = {
       scores: { '1d': 887, '7d': 899, '30d': 935 },
       minimums: { '1d': 700, '7d': 900, '30d': 930 },
       wait_secs: { '1d': 0, '7d': 3000, '30d': 0 }
-    }
+    },
+    uptime_history_wait_secs: 0
   }
 } satisfies ShowSeatReadinessResponse;
 
