@@ -176,11 +176,21 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   ignore it, so their MGs without a badge do not register. The publisher
   refuses content fields it does not know, so publishing it needs a
   publisher from 0.1.21 or later;
-- `min_fee_ppm`, the smallest guardian fee rate an FA may propose, in ppm.
-  Optional: absent means 1,500 (0.15%). It bounds *new* proposals
+- `min_fee_ppm`, the smallest guardian fee rate an FA of a Fedi-verified
+  federation may propose, in ppm. Before `min_fedi_fee_ppm` it bounded every
+  federation, and MGs that predate that field still apply it to every
+  federation. Optional: absent means 1,500 (0.15%). It bounds *new* proposals
   only — each MG refuses one below it, while a rate a federation already
   adopted stays valid to carry forward and still reports as configured
   ([REQ-guardian-fee-remittance](./REQ-guardian-fee-remittance.md));
+- `min_fedi_fee_ppm`, Fedi's minimum share of every guardian fee, in ppm, and
+  so the smallest rate an FA of a code-based federation may propose
+  ([SPEC-guardian-fee-policy](../crates/mg/specs/SPEC-guardian-fee-policy.md)).
+  Optional: absent means 100 (0.01%). It ranges from 1 to `min_fee_ppm`. Like
+  `min_fee_ppm`, it bounds only new proposals. A list already in consensus is
+  carried forward, and a raised value applies only when the FA next sets its
+  rate. Consumers that predate it ignore it and keep `min_fee_ppm` as every
+  federation's floor;
 - `min_uptime_percent`, an object of uptime scores, each in percent from 0
   to 100, below which an MG stops accepting new seats: `1d`, `7d` and `30d`
   for the 1-, 7- and 30-day scores

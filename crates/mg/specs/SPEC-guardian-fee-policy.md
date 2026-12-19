@@ -34,8 +34,32 @@ The same typed proposal installs, as one guarded whole-object target:
 - `fedi:guardian_fee_remittance_account`; and
 - `fedi:guardian_fee_send_ppm`.
 
-The fixed split gives FA weight four, every guardian weight one, and the
-Guardian Verification Fee weight one, for total weight `guardian_count + 5`.
+The split follows from the rate `r`, the guardian count `n`, and Fedi's
+published minimum share `F` (`min_fedi_fee_ppm`,
+[SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)).
+All three are in ppm, except `n`:
+
+- **Share split**, when `r >= F * (n + 5)`: the FA gets weight four, every
+  guardian weight one, and the Guardian Verification Fee weight one, for a
+  total weight of `n + 5`. At these rates one share is at least `F`.
+- **Minimum-share split**, when `F < r < F * (n + 5)`: the Guardian
+  Verification Fee gets weight `F * (n + 4)`, the FA `4 * (r - F)`, and every
+  guardian `r - F`. The total is `r * (n + 4)`, so the Guardian Verification
+  Fee is paid exactly `F` and the FA and guardians split the rest 4:1 each.
+- **Fedi only**, when `r = F`: the Guardian Verification Fee is the single
+  recipient, at weight one.
+
+Every list divides its weights by their greatest common divisor, so each
+`(r, n, F)` has exactly one canonical list and every MG derives the same
+bytes. The two splits agree at `r = F * (n + 5)`, so the payout does not
+jump. One rule applies to every federation. A Fedi-verified federation
+reaches the minimum-share split only with more than 10 guardians near its
+higher rate floor ([Rate floors](#rate-floors)).
+
+The weights of a minimum-share split hold for one rate only. A rate change
+that leaves the share split therefore rewrites the recipient list in the same
+vote ([Rate changes rewrite a rate-derived list](#rate-changes-rewrite-a-rate-derived-list)).
+
 Entries are keyed and canonically ordered by destination account. Accounts are
 single-signature `BtcDepositor` accounts and must be unique across FA, the
 Guardian Verification Fee account, and every guardian.
@@ -44,7 +68,8 @@ guardian accounts from signed seat acceptances and attestations, and the
 Guardian Verification Fee account from the Manifold environment profile. The
 canonical directory remains the authoritative source of each guardian account.
 The initial rate is the greater of the 5,000-ppm Manifold default and the
-admitted published minimum.
+federation's rate floor. With `F` at 100 ppm, every federation size up to 20
+guardians therefore starts on the share split.
 
 `ProposeFormationMeta` carries the paired attestation/proof entries, FA and
 Guardian Verification Fee accounts, rate, FA and seat identities, timestamp,
@@ -62,13 +87,46 @@ Formation endpoint proofs bind the directory directly to the final configured
 seat endpoint keys, avoiding a second identity/account transcript in
 `StartDkg` and `RestartDkg`.
 
+## Rate floors
+
+A federation's kind is fixed at formation: a code-based federation commits
+Fedi's `fedi-social` module, and a Fedi-verified one never does
+([SPEC-seat-grant](./SPEC-seat-grant.md#modules)). Each MG reads the kind
+from the federation config. The floor for a new rate is:
+
+- code-based: `F`;
+- Fedi-verified: the greater of `F` and the published `min_fee_ppm`.
+
+`min_fee_ppm` keeps its meaning and its 1,500-ppm default, so MGs that predate
+`F` keep refusing a Fedi-verified rate under 0.15%. A raised `F` applies only
+to rates proposed after an MG admits it. A list already in consensus is
+carried forward unchanged, because Fedi does not change an FA's fee for them.
+
 ## Ordinary later maintenance changes only the rate
 
-After formation, `propose_guardian_fees` is a rate-change operation. It submits
-only `fedi:guardian_fee_send_ppm` through `SetMetaField`. The generic validator
-enforces the raw/value bounds and published floor before child access. The
-formation-owned directory and recipient-list keys are absent from the generic
-registry and are rejected if requested directly.
+After formation, `propose_guardian_fees` is a rate-change operation. When the
+current rate and the new rate both give the share split, it submits only
+`fedi:guardian_fee_send_ppm` through `SetMetaField`. The generic validator
+enforces the raw/value bounds and the federation's rate floor before child
+access. The formation-owned directory and recipient-list keys are absent from
+the generic registry and are rejected if requested directly.
+
+## Rate changes rewrite a rate-derived list
+
+Any other rate change uses `ProposeGuardianFeeRate`, which carries only the
+new rate and the exact `MetaConsensusBase`. Each MG reads the federation's
+kind, its consensus directory, the Guardian Verification Fee account from the
+environment profile, and its admitted `F`. From these it derives the canonical
+list for the new rate, and it keeps the FA entry already in consensus as the
+FA account. It then submits the rate and that list as one guarded
+whole-object target. The FA cannot supply recipients. An MG refuses a
+`SetMetaField` rate write that would leave the recipient list stale, so an
+FA client that predates this operation gets a refusal and never a stale list.
+
+The FA learns the result by exact consensus readback of both keys. MGs
+that admit different values of `F` derive different lists, so the vote can
+miss threshold until they converge. The FA reports this as not yet adopted
+and retries against the new consensus base.
 
 Cooperative transfer has a separate, narrow exception:
 `ReplaceSeatBinding` authenticates the destination's attestation and proof using
@@ -119,7 +177,8 @@ FA account, derived recipient list, and initial rate. An interrupted formation r
 refetching capabilities or re-evaluating a changed default. Exact consensus
 readback checkpoints the target as confirmed. Later formed-state reconciliation
 still requires the immutable directory and recipients, but accepts an updated
-rate and therefore needs no formation-only account provider.
+rate, and a recipient list that is the canonical list for the current
+rate, so it needs no formation-only account provider.
 
 The complete raw metadata object is capped at 1,048,576 bytes before parse or
 fan-out on both sides. MG preserves unrelated fields, canonicalizes the target,

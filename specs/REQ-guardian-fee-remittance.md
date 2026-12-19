@@ -22,8 +22,9 @@ consensus.
   drain what already accrued. The payer's 210,000-ppm compatibility ceiling is
   the one rate bound everywhere: Manifold FA
   producers and every MG validator enforce that same `0..=210,000` ppm —
-  with a 5,000-ppm default. The payer also publishes a **minimum** rate that
-  every MG enforces on new proposals
+  with a 5,000-ppm default. The payer also publishes a **minimum** rate for
+  Fedi-verified federations and Fedi's minimum share, which is the minimum rate for
+  code-based federations. Every MG enforces them on new proposals
   ([SPEC-setup-payment-federations](./SPEC-setup-payment-federations.md)).
 - The payer accrues per guardian share and deposits a share into the
   **stability-pool BTC balance** of that share's recipient account once it
@@ -34,16 +35,19 @@ consensus.
   key.
 - Fees split by **weighted shares** using the versioned recipient list carried
   in consensus metadata.
-- In the MVP policy, FA receives four shares, every guardian receives one, and
-  one share is the **Guardian Verification Fee**, paid to its deployment-owned
-  account. Setup payments and every other fee stream remain unchanged. The FA
+- FA receives four shares, every guardian receives one, and one share is the
+  **Guardian Verification Fee**, paid to its deployment-owned account. The
+  Guardian Verification Fee is never less than Fedi's published minimum share
+  (0.01% by default). Below the rate where one share reaches it, that share is
+  fixed at the minimum and the FA and guardians split the rest 4:1 each
+  ([SPEC-guardian-fee-policy](../crates/mg/specs/SPEC-guardian-fee-policy.md)). Setup payments and every other fee stream remain unchanged. The FA
   account, every guardian account, and the Guardian Verification Fee account
   use distinct destinations.
 
 ## Obligations on this repository
 
 1. **The FA chooses the rate, not the recipient policy.** The FA may propose
-   `0..=210,000` ppm (the payer ceiling). It cannot change the 4:1:1 split, drop a recipient,
+   `0..=210,000` ppm (the payer ceiling). It cannot change the split, drop a recipient,
    duplicate an entitlement, or alter a weight; every MG validates the
    canonical full-account vector before casting its guardian vote. Each
    accepted account is repeated in that seat's signed post-DKG attestation.
