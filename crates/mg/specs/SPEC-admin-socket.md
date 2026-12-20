@@ -152,9 +152,11 @@ the fleet.
   Sale prices are not public, so advertised prices are the evidence. It is null
   below three guardians, before a read completes, and once the read behind it
   is more than two hours old, the longest an advertisement stays fresh. Only an
-  MG without a Holder authorization reads it, hourly and in memory: the
-  dashboard shows it only there, and a badged fleet would otherwise verify
-  every other guardian's badge every hour. A badged MG answers null.
+  MG without a Holder authorization reads it, hourly and in memory, over its
+  own relay connections so the burst of advertisements cannot crowd the
+  support inbox: the dashboard shows it only there, and a badged fleet would
+  otherwise verify every other guardian's badge every hour. A badged MG
+  answers null from the moment its authorization is observed.
 - `SetCapacity` replaces the durable maximum. It is refused below the number
   of active (not decommissioned) seats. `null` is automatic: the runtime
   limits of [REQ-seat-capacity-default](REQ-seat-capacity-default.md) decide.

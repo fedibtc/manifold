@@ -256,7 +256,8 @@ direction is strictly bottom-up; each layer only knows the ones below it.
   advertisements, Holder-authorization discovery and verification,
   independently authenticated payment and feature publication refresh, and,
   on a host without a badge, an hourly in-memory read of other guardians'
-  badge-verified advertised prices on its own task
+  badge-verified advertised prices on its own task and its own relay
+  connections
   ([SPEC-admin-socket](./SPEC-admin-socket.md), `ShowGoingSeatPrice`). The
   binary supplies an
   advertisement-snapshot source and a policy-store callback that persists each

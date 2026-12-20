@@ -100,7 +100,10 @@ they neither explain nor affect the displayed selection.
 Every selected seat must have a PeerBadge that verifies through a configured
 trusted issuer root, meets the environment minimum trust level, binds its Holder
 subject to the authenticated advertisement author, and has a verified issuer
-equal to the untrusted bucketing issuer. The first verified author reached owns
+equal to the untrusted bucketing issuer. An envelope whose own, still
+unverified, subject claim names another author is rejected as
+`SubjectMismatch` before verification, so a copied envelope costs no
+issuer-authority or revocation relay read. The first verified author reached owns
 each commitment-signing `service_pubkey`; another author with that key is
 rejected as `DuplicateServicePubkey`. Seats of a code-based federation are not
 selected: they come from operator-issued SeatGrants

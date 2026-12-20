@@ -1546,6 +1546,14 @@ pub(crate) async fn verify_bound_badge(
         if Instant::now() >= deadline {
             return Err(AdvertisementRejection::DeadlineExpired);
         }
+        // The envelope's own subject claim is unverified, but a mismatch can
+        // only fail below, so it is rejected before verification does relay
+        // reads: an envelope copied onto another author's advertisement costs
+        // no network work.
+        if envelope.holder_authorization.authorization.subject_pubkey.0 != candidate.mg_id {
+            first_failure.get_or_insert(AdvertisementRejection::SubjectMismatch);
+            continue;
+        }
         match verifier.verify_badge(envelope).await {
             Ok(facts) => {
                 if facts.subject != candidate.mg_id {

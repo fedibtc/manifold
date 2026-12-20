@@ -554,7 +554,7 @@ pub(crate) async fn dispatch(
             fleet.seat_readiness(),
         )),
         AdminRequest::ShowGoingSeatPrice => Ok(going_seat_price_json(
-            directory.borrow().going_seat_price,
+            directory.borrow().reported_going_seat_price(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs()),
