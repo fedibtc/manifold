@@ -5,8 +5,8 @@ Runs, inside the flake's dev shell (so the toolchain is the one flake.lock pins)
 
   operator-ui  The operator-ui workflow's checks: pnpm install --frozen-lockfile,
                typecheck, lint (biome, compiler, boundaries, css-dupes,
-               structure), unit tests and the production build. The Playwright
-               e2e run stays in GitHub Actions.
+               structure), unit tests, the production build, and the mocked
+               Playwright e2e suites of both apps (FLIP and MG) on Chromium.
   selfci       The SelfCI suite the "selfci check" PR status runs
                (.config/selfci/ci.sh: cargo fmt, treefmt, clippy, tests, Lean
                proofs, dependency hygiene, release sync, OCI images).
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -58,13 +59,18 @@ def run_steps(steps: Sequence[tuple[str, Sequence[str]]], *, cwd: Path, env: dic
 def nix_patched_biome(ui_dir: Path, scratch: Path) -> Path | None:
     """Return a copy of the lockfile-pinned biome binary that runs on NixOS.
 
-    The npm package ships a generic-Linux ELF whose interpreter
-    (/lib64/ld-linux-x86-64.so.2) does not exist on NixOS without nix-ld.
+    The npm package ships a generic-Linux ELF for this machine whose
+    interpreter (such as /lib64/ld-linux-x86-64.so.2) does not exist on NixOS
+    without nix-ld.
     When that is the case, copy it and point the copy at the dev shell's
     glibc loader (the one node uses), so lint keeps the exact pinned version.
     Returns None when the shipped binary already runs as is.
     """
-    elves = sorted(ui_dir.glob("node_modules/.pnpm/@biomejs+cli-linux-x64@*/node_modules/@biomejs/cli-linux-x64/biome"))
+    arch = {"x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
+    if arch is None:
+        return None
+    pkg = f"cli-linux-{arch}"
+    elves = sorted(ui_dir.glob(f"node_modules/.pnpm/@biomejs+{pkg}@*/node_modules/@biomejs/{pkg}/biome"))
     if not elves or shutil.which("patchelf") is None:
         return None
     elf = elves[-1]
@@ -94,7 +100,60 @@ def job_operator_ui(env: dict[str, str]) -> int:
     with tempfile.TemporaryDirectory(prefix="manifold-ci-") as scratch:
         biome = nix_patched_biome(ui_dir, Path(scratch))
         ui_env = {**env, "BIOME_BINARY": str(biome)} if biome else env
-        return run_operator_ui_checks(ui_dir, ui_env)
+        rc = run_operator_ui_checks(ui_dir, ui_env)
+    if rc != 0:
+        return rc
+    return run_operator_ui_e2e(ui_dir, env)
+
+
+def nix_chromium() -> str | None:
+    """Return a Chromium from the flake's pinned nixpkgs, for Linux hosts.
+
+    Playwright's own Chromium download is a generic-Linux build that does not
+    start on NixOS, so on Linux the e2e run uses nixpkgs' Chromium instead.
+    Returns None elsewhere, where Playwright's download runs as is.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    out = subprocess.run(
+        ["nix", "build", "--no-link", "--print-out-paths", "--inputs-from", str(REPO_ROOT), "nixpkgs#chromium"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if out.returncode != 0:
+        print(out.stderr, file=sys.stderr, flush=True)
+        return None
+    chromium = Path(out.stdout.strip().splitlines()[-1]) / "bin" / "chromium"
+    return str(chromium) if chromium.exists() else None
+
+
+def run_operator_ui_e2e(ui_dir: Path, env: dict[str, str]) -> int:
+    """The mocked Playwright e2e suites of both apps, as the operator-ui workflow runs them."""
+    chromium = nix_chromium()
+    if chromium is None:
+        if sys.platform.startswith("linux"):
+            print("[FAIL] operator-ui: no Chromium from nixpkgs for the e2e run", file=sys.stderr, flush=True)
+            return 1
+        rc = run_step(
+            "operator-ui: playwright install chromium", ["pnpm", "exec", "playwright", "install", "chromium"], cwd=ui_dir, env=env
+        )
+        if rc != 0:
+            return rc
+        e2e_env = env
+    else:
+        print(f"operator-ui e2e: using {chromium}", flush=True)
+        e2e_env = {**env, "E2E_CHROMIUM_PATH": chromium}
+    for app in ("flip", "mg"):
+        rc = run_step(
+            f"operator-ui: playwright e2e ({app})",
+            ["pnpm", "exec", "playwright", "test", "--reporter=line"],
+            cwd=ui_dir,
+            env={**e2e_env, "E2E_APP": app},
+        )
+        if rc != 0:
+            return rc
+    return 0
 
 
 def run_operator_ui_checks(ui_dir: Path, env: dict[str, str]) -> int:
