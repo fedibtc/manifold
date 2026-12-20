@@ -57,7 +57,7 @@ use crate::seat::{
 };
 use crate::seat_process::{RespawnPolicy, SeatProcessConfig, SeatProcessSpawner};
 use crate::seat_readiness::{
-    ReadinessOutcome, ReadinessReport, UPTIME_SLOT_SECS, Uptime, UptimeGate,
+    ReadinessOutcome, ReadinessReport, UPTIME_SLOT_SECS, Uptime, UptimeGate, UptimeHistory,
 };
 
 // No `Debug`: [`SeatProcessConfig`] may hold a bitcoind password.
@@ -1177,10 +1177,12 @@ impl Fleet {
     /// failing a minimum once judged on what it measured. The daemon calls it
     /// before it serves a seat RPC or publishes, so an MG that was ready
     /// under an earlier policy or release does not sell until its first
-    /// readiness run says so. A history measured since an upgrade has no age
-    /// before that run, so an upgraded MG starts closed under a required
-    /// history. Without one nothing changes.
-    pub async fn hold_new_seats_for_uptime_history(&self) -> anyhow::Result<()> {
+    /// readiness run says so. A history an earlier release kept has no
+    /// measured age before that run, so an upgraded MG starts closed under a
+    /// required history, unless `now` is still in the slot that release last
+    /// recorded and the identity was old enough by then. Without one nothing
+    /// changes.
+    pub async fn hold_new_seats_for_uptime_history(&self, now: SystemTime) -> anyhow::Result<()> {
         let Some(policy) = self.feature_policy() else {
             return Ok(());
         };
@@ -1188,7 +1190,18 @@ impl Fleet {
         if min_history_days == 0 {
             return Ok(());
         }
-        let gate = UptimeGate::new(self.uptime().await?, min_history_days);
+        let slot = now
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after the Unix epoch")
+            .as_secs()
+            / UPTIME_SLOT_SECS;
+        let uptime = self.uptime().await?.filter(|uptime| {
+            // Scores an earlier release kept are judged only within the slot
+            // it last recorded: after that, the time the MG was stopped has
+            // not been counted yet.
+            !matches!(uptime.history, UptimeHistory::UpgradePending { .. }) || uptime.slot == slot
+        });
+        let gate = UptimeGate::new(uptime, min_history_days);
         if gate.outcome(policy.min_uptime_percent()) == ReadinessOutcome::Pass {
             return Ok(());
         }

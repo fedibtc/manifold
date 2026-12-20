@@ -470,14 +470,22 @@ impl MeasuredUptime {
     }
 
     /// One window's real figure after `slots` measured slots and `ups` more
-    /// up ones: the share of slots that were up, or the window's recent
-    /// average where that is lower, so an outage at the end counts as fully
-    /// as it would for an MG with a long record. The recent average is
-    /// bias-corrected: its slots carry `1 - exp(-slots / tau)` of weight.
+    /// up ones: the window's recent average, bias-corrected so its slots
+    /// carry `1 - exp(-slots / tau)` of weight and an outage at the end counts
+    /// as fully as it would for an MG with a long record. While the history
+    /// is no longer than the window, the share of its slots that were up
+    /// where that is lower, so an early outage counts in full too. A longer
+    /// history is judged on the average alone: the share covers all of it,
+    /// and would hold an outage from long before the window against it.
     fn window(&self, slots: u64, ups: u64, recent: f64, days: f64) -> f64 {
-        let share = (self.up_slots + ups) as f64 / (slots + ups) as f64;
         let recent = recent * keep(ups, days) + (1.0 - keep(ups, days));
-        share.min(recent / (1.0 - keep(slots + ups, days)))
+        // Capped, as rounding can carry an all-up average past 1.
+        let average = (recent / (1.0 - keep(slots + ups, days))).min(1.0);
+        if ((slots + ups) * UPTIME_SLOT_SECS) as f64 > days * DAY_SECS {
+            return average;
+        }
+        let share = (self.up_slots + ups) as f64 / (slots + ups) as f64;
+        share.min(average)
     }
 
     /// The scores against `min` after `slot`, with the up time each window
@@ -629,8 +637,19 @@ impl UptimeGate {
             return to_come;
         };
         let measured = match history.history {
-            // Measuring starts at the first record of this release.
-            UptimeHistory::UpgradePending { .. } => return to_come,
+            // Measuring starts at the first record of this release, but an
+            // identity already as old as the requirement at the last recorded
+            // slot keeps its scores, as it will at that first record.
+            UptimeHistory::UpgradePending {
+                identity_created_secs,
+            } => {
+                let age_secs =
+                    (history.slot * UPTIME_SLOT_SECS).saturating_sub(identity_created_secs);
+                if age_secs >= required_secs {
+                    return judged(history.scores);
+                }
+                return to_come;
+            }
             UptimeHistory::Measuring(measured) => measured,
         };
         if measured.proven(required_secs) {
@@ -1284,7 +1303,9 @@ mod tests {
             (proven.scores.week, 7.0),
             (proven.scores.month, 30.0),
         ] {
-            let expected = real.min(weighted_mean(7 * DAY, days, down_three_hours_a_day));
+            // The day is shorter than the history: its average alone.
+            let mean = weighted_mean(7 * DAY, days, down_three_hours_a_day);
+            let expected = if days < 7.0 { mean } else { real.min(mean) };
             assert!(
                 (score - expected).abs() < 1e-9,
                 "{days}: {score} vs {expected}"
@@ -1447,6 +1468,23 @@ mod tests {
         // Before this release records a slot, a required history is to come.
         let gate = UptimeGate::new(Some(pending(good, created)), 7);
         assert_eq!((gate.scores, gate.history_wait_secs), (None, week_secs));
+        // Unless the identity was already old enough at the last recorded
+        // slot: then its scores are judged, as by a run in that same slot,
+        // which records nothing. (The daemon's startup hold judges them so
+        // only within that slot, before it counts the time it was stopped.)
+        let old = created - UPTIME_SLOT_SECS * 6;
+        for (scores, outcome) in [
+            (good, ReadinessOutcome::Pass),
+            (poor, ReadinessOutcome::WeekUptimeLow),
+        ] {
+            let same_slot = Uptime::record(Some(pending(scores, old)), last_old_slot, true, 7);
+            assert_eq!(same_slot, Some(pending(scores, old)));
+            let gate = UptimeGate::new(same_slot, 7);
+            assert_eq!((gate.scores, gate.history_wait_secs), (Some(scores), 0));
+            assert_eq!(gate.outcome(LIVE), outcome);
+            let next = Uptime::record(same_slot, upgrade_slot, true, 7).unwrap();
+            assert_eq!(UptimeGate::new(Some(next), 7).outcome(LIVE), outcome);
+        }
         assert_eq!(
             UptimeGate::new(Some(pending(good, created)), 0).scores,
             Some(good)
@@ -1647,11 +1685,104 @@ mod tests {
         assert_eq!(measured.up_slots, 30 * DAY - DAY);
         let next = Uptime::record(Some(month), month.slot + 1, true, 7).unwrap();
         assert_eq!(proven_days(&next), 7);
-        let real = share(30 * DAY + 1, |n| n == 1 || n > 1 + DAY);
-        assert!((next.scores.month - real).abs() < 1e-9, "{next:?}");
+        // Longer than every window: each is its moving average alone.
+        let mean = weighted_mean(30 * DAY + 1, 30.0, |n| n == 1 || n > 1 + DAY);
+        assert!((next.scores.month - mean).abs() < 1e-9, "{next:?}");
         assert!(
-            next.scores.month < month.scores.month,
+            (next.scores.month - month.scores.month).abs() > 0.001,
             "the head start is gone"
+        );
+    }
+
+    /// An MG down for ten days after its first up slot and then up for two
+    /// months passes every window. A requirement published then judges each
+    /// window on its own slots, not on the share of the whole history that
+    /// was up, 86%, which would close it for weeks.
+    #[test]
+    fn a_requirement_published_later_does_not_hold_an_old_outage_against_it() {
+        let early_outage = |n: u64| n == 1 || n > 1 + 10 * DAY;
+        let history = new_history(70 * DAY, early_outage, 0);
+        assert_eq!(
+            UptimeGate::new(Some(history), 0).outcome(LIVE),
+            ReadinessOutcome::Pass
+        );
+        assert!(share(70 * DAY, early_outage) < 0.86);
+        for min_history_days in [7, 14, 30] {
+            let next =
+                Uptime::record(Some(history), history.slot + 1, true, min_history_days).unwrap();
+            assert_eq!(proven_days(&next), min_history_days);
+            let pattern = |n: u64| n == 70 * DAY + 1 || early_outage(n);
+            for (score, days) in [
+                (next.scores.day, 1.0),
+                (next.scores.week, 7.0),
+                (next.scores.month, 30.0),
+            ] {
+                let mean = weighted_mean(70 * DAY + 1, days, pattern);
+                assert!((score - mean).abs() < 1e-9, "{days}: {score} vs {mean}");
+            }
+            assert!(next.scores.week > 0.999, "{next:?}");
+            let gate = UptimeGate::new(Some(next), min_history_days);
+            assert_eq!(gate.outcome(LIVE), ReadinessOutcome::Pass);
+            assert_eq!(
+                gate.comparison(LIVE).unwrap().wait_secs,
+                UptimeWaitSecs {
+                    day: 0,
+                    week: 0,
+                    month: 0
+                }
+            );
+            // A longer requirement later does not either.
+            let longer = Uptime::record(Some(next), next.slot + 1, true, 30).unwrap();
+            assert_eq!(
+                UptimeGate::new(Some(longer), 30).outcome(LIVE),
+                ReadinessOutcome::Pass
+            );
+        }
+    }
+
+    /// An MG that was always up keeps every score within 0 to 1, as stored,
+    /// when a requirement converts its history, whatever its length.
+    #[test]
+    fn an_always_up_history_converts_to_scores_within_range() {
+        for slots in [
+            2,
+            DAY - 1,
+            DAY,
+            DAY + 1,
+            1295,
+            7 * DAY,
+            4320,
+            30 * DAY + 1,
+            90 * DAY,
+        ] {
+            let history = new_history(slots, |_| true, 0);
+            for min_history_days in [1, 7, 30] {
+                let next = Uptime::record(Some(history), history.slot + 1, true, min_history_days)
+                    .unwrap();
+                for score in [next.scores.day, next.scores.week, next.scores.month] {
+                    assert!((0.0..=1.0).contains(&score), "{slots} {next:?}");
+                }
+            }
+        }
+    }
+
+    /// Under a month's requirement, an MG down its first ten days and up the
+    /// next twenty is judged low on the month, where the outage is, but not
+    /// on the day or the week, which it was up for.
+    #[test]
+    fn a_long_requirement_judges_short_windows_on_their_own_slots() {
+        let early_outage = |n: u64| n == 1 || n > 1 + 10 * DAY;
+        let month = new_history(30 * DAY, early_outage, 30);
+        assert_eq!(proven_days(&month), 30);
+        assert!(month.scores.day > 0.999, "{month:?}");
+        let mean = weighted_mean(30 * DAY, 7.0, early_outage);
+        assert!((month.scores.week - mean).abs() < 1e-9, "{month:?}");
+        assert!(month.scores.week > 0.95, "{month:?}");
+        let real = share(30 * DAY, early_outage);
+        assert!((month.scores.month - real).abs() < 1e-9, "{month:?}");
+        assert_eq!(
+            UptimeGate::new(Some(month), 30).outcome(LIVE),
+            ReadinessOutcome::MonthUptimeLow
         );
     }
 

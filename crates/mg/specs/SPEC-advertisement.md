@@ -255,11 +255,14 @@ than one with a good record.
 The feature policy's `min_uptime_history_days` (absent or 0: none) makes a
 new MG prove its uptime before it sells. Until the history is that many days
 long the gate judges what the MG measured, without the 95% head start: each
-window is the share of measured slots that were up, or that window's moving
-average of the same slots where it is lower. That average starts from zero
-and is divided by the weight its slots carry, the bias correction of the
-pressure averages, so an outage at the end counts as fully as for an MG with
-a long record. A run whose windows pass but whose history is short reports
+window is its moving average of the measured slots, and while the history is
+no longer than the window, the share of measured slots that were up where
+that is lower, so an early outage counts in full. That average starts from
+zero and is divided by the weight its slots carry, the bias correction of
+the pressure averages, so an outage at the end counts as fully as for an MG
+with a long record. A history longer than a window is judged on that
+window's average alone, so an outage long before it does not count against
+it. A run whose windows pass but whose history is short reports
 `uptime_history_short` and the seconds still to wait, and the verdict stays
 closed. The slot that completes the history replaces the scores with these
 figures and the moving averages carry on from them, so the head start is
@@ -276,12 +279,14 @@ come. For an MG that kept only scores before it knew the field, measuring
 starts at the first slot the upgraded release records, so the time it was
 stopped for the upgrade does not count towards the wait; if its identity was
 already that many days old at that slot, it keeps its scores and only the
-minimums apply. A restored MG starts a new history. Before it serves a seat
-RPC or publishes, the daemon closes a stored ready verdict when the retained
-policy requires a history that the stored one does not pass, too short or
-failing a minimum once judged on what it measured, so an upgraded MG under a
-requirement starts closed until its first run. The wait alone is not
-a fault: it raises no attention reason
+minimums apply. Within the slot the earlier release last recorded, which
+the first run does not count again, an identity that old by that slot is
+judged on its scores. A restored MG starts a new history. Before it serves a seat RPC or publishes,
+the daemon closes a stored ready verdict when the retained policy requires
+a history that the stored one does not pass, too short or failing a minimum
+once judged on what it measured, so an upgraded MG under a requirement
+starts closed until its first run, unless it starts within that last slot
+and is old enough to keep its scores. The wait alone is not a fault: it raises no attention reason
 ([SPEC-guardian-link](./SPEC-guardian-link.md)) and runs keep the 10-minute
 interval. Guardian-code grants do not pass through this gate
 ([SPEC-seat-grant](./SPEC-seat-grant.md)).
