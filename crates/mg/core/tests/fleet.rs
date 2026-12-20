@@ -2613,11 +2613,65 @@ async fn a_retained_history_requirement_closes_a_young_mg_before_serving() {
         let (_publish, policies) = tokio::sync::watch::channel(days.map(policy));
         fleet.bind_feature_policy(policies);
 
-        fleet.hold_new_seats_for_uptime_history().await.unwrap();
+        fleet
+            .hold_new_seats_for_uptime_history(at(999 + history_slots))
+            .await
+            .unwrap();
         let case = format!("{days:?} days, {history_slots} slots");
         assert_eq!(fleet.ready_for_new_seats().await, stays_ready, "{case}");
         assert_eq!(fleet.quote_offer().await.is_some(), stays_ready, "{case}");
         assert!(fleet.seat_grant_quote_epoch().await.is_some(), "{case}");
+        fleet.shutdown().await;
+    }
+
+    // Scores an earlier release kept, last recorded in slot 5000: an
+    // identity already 7 days old then keeps selling through a restart
+    // within that slot, but not after it, when the time it was stopped is
+    // still to be counted, nor when it was younger.
+    let old = 5000 * UPTIME_SLOT_SECS - 7 * 24 * 60 * 60;
+    for (created_secs, now_slot, stays_ready) in [
+        (old, 5000, true),
+        (old, 5001, false),
+        (old + 1, 5000, false),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let fleet = Arc::new(
+            open_fleet(
+                config(&temp, 2, reserved_port_base(2)).await,
+                Arc::new(NoWallet),
+            )
+            .await
+            .unwrap(),
+        );
+        fleet.set_offered_price(Some(Msats(0))).await.unwrap();
+        let pool = fleet.db().pool();
+        sqlx::query("UPDATE identity SET created_at_ms = ?")
+            .bind(i64::try_from(created_secs * 1000).unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO uptime (id, day, week, month, slot, history) \
+             VALUES (1, 0.99, 0.97, 0.96, 5000, 'upgrade_pending')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        fleet.set_seat_readiness(readiness(true)).await.unwrap();
+        let epoch = fleet.seat_grant_quote_epoch().await;
+        let (_publish, policies) = tokio::sync::watch::channel(Some(policy(7)));
+        fleet.bind_feature_policy(policies);
+
+        fleet
+            .hold_new_seats_for_uptime_history(at(now_slot))
+            .await
+            .unwrap();
+        let case = format!("created {created_secs}, slot {now_slot}");
+        assert_eq!(fleet.ready_for_new_seats().await, stays_ready, "{case}");
+        assert_eq!(fleet.quote_offer().await.is_some(), stays_ready, "{case}");
+        if stays_ready {
+            assert_eq!(fleet.seat_grant_quote_epoch().await, epoch, "{case}");
+        }
         fleet.shutdown().await;
     }
 }
