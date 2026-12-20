@@ -53,6 +53,8 @@ mod fedimintd_mixed_release;
 mod guardian_link_recovery;
 #[path = "manifold_guardian_0_1_formation/guardian_transfer.rs"]
 mod guardian_transfer;
+#[path = "manifold_guardian_0_1_formation/release_qualification.rs"]
+mod release_qualification;
 #[path = "manifold_guardian_0_1_formation/restart_dkg.rs"]
 mod restart_dkg;
 #[path = "manifold_guardian_0_1_formation/setup_payment_join_retry.rs"]
@@ -4010,11 +4012,31 @@ async fn form_federation_in_state(
     mg_endpoints: &str,
     iroh_overrides: &str,
 ) -> anyhow::Result<String> {
+    form_federation_of_size(
+        fa_cli_bin,
+        state_dir,
+        relay_url,
+        mg_endpoints,
+        iroh_overrides,
+        GUARDIAN_COUNT,
+    )
+    .await
+}
+
+/// [`form_federation_in_state`] with `guardian_count` guardians.
+async fn form_federation_of_size(
+    fa_cli_bin: &Path,
+    state_dir: &Path,
+    relay_url: &str,
+    mg_endpoints: &str,
+    iroh_overrides: &str,
+    guardian_count: usize,
+) -> anyhow::Result<String> {
     let mut init = Command::new(fa_cli_bin);
     init.arg("--state-dir").arg(state_dir).arg("init");
     run_expect_success(init, "fa-cli init", Duration::from_secs(10)).await?;
     let fa_fee_account_file = write_fa_fee_account_fixture(state_dir)?;
-    wait_for_mg_selection(fa_cli_bin, relay_url, mg_endpoints, GUARDIAN_COUNT, 0).await?;
+    wait_for_mg_selection(fa_cli_bin, relay_url, mg_endpoints, guardian_count, 0).await?;
 
     let mut create = Command::new(fa_cli_bin);
     create
@@ -4025,7 +4047,7 @@ async fn form_federation_in_state(
         .arg("--fa-spv2-account-file")
         .arg(fa_fee_account_file)
         .arg("--federation-size")
-        .arg(GUARDIAN_COUNT.to_string())
+        .arg(guardian_count.to_string())
         .arg("--poll-timeout-secs")
         .arg("120")
         .env("MG_E2E_LOCAL_IROH", "1")
