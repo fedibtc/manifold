@@ -607,7 +607,7 @@ impl Inner {
         let _ = self.relays.set(nostr.clone());
         // Its own task: it parses every guardian's advertisement, so a fault
         // there must not stop this MG's own publication and policy loops.
-        tokio::spawn(run_going_seat_price_reads(self.clone(), nostr.clone()));
+        tokio::spawn(run_going_seat_price_reads(self.clone()));
         tokio::join!(
             run_advertisements(self.clone(), host, nostr.clone()),
             support::run_inbox(self.clone(), nostr.clone()),
@@ -725,7 +725,7 @@ const GOING_SEAT_PRICE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// `ShowGoingSeatPrice`). A badged host does not read it, so a fleet of
 /// badged guardians does not each verify every other one's badge hourly.
 /// Nothing is retained: a restart reads again.
-async fn run_going_seat_price_reads(inner: Arc<Inner>, nostr: NostrRelayClient) {
+async fn run_going_seat_price_reads(inner: Arc<Inner>) {
     let verifier = match PeerBadgeVerifier::try_from_profile(&inner.manifold_environment) {
         Ok(verifier) => verifier,
         Err(err) => {
@@ -733,23 +733,36 @@ async fn run_going_seat_price_reads(inner: Arc<Inner>, nostr: NostrRelayClient) 
             return;
         }
     };
-    let query = MgRegistryQuery::new(NostrFaClient::new(nostr)).with_verifier(verifier);
     let requirements = going_seat_price_requirements();
     let own = inner.keys.public_key();
     let mut interval = tokio::time::interval(GOING_SEAT_PRICE_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        let badged = matches!(
-            inner.presence.borrow().onboarding,
-            OnboardingStatus::AuthorizationObserved { .. }
-        );
-        if badged {
+        if inner.presence.borrow().is_authorized() {
             inner
                 .presence
                 .send_if_modified(|presence| presence.going_seat_price.take().is_some());
             continue;
         }
+        // Its own connections, dropped after the read: every guardian's
+        // advertisement passes through them, and on the shared pool that
+        // burst could overrun the notification channel the support inbox
+        // reads.
+        let nostr = match NostrRelayClient::connect_pool(
+            inner.manifold_environment.nostr_relays().as_urls(),
+            inner.keys.clone(),
+            REQUEST_TIMEOUT,
+        )
+        .await
+        {
+            Ok(nostr) => nostr,
+            Err(err) => {
+                tracing::warn!(%err, "connecting to read the going seat price failed");
+                continue;
+            }
+        };
+        let query = MgRegistryQuery::new(NostrFaClient::new(nostr)).with_verifier(verifier.clone());
         match query
             .verified_advertised_prices(
                 &requirements,

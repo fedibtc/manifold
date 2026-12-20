@@ -588,6 +588,17 @@ async fn admin_socket_round_trips_operator_verbs() {
     assert_eq!(refreshed["nostr"]["checked_at"], 123);
     assert_eq!(ask(AdminRequest::Onboarding).await.unwrap(), refreshed);
 
+    // Once authorized, the MG answers null at once, though the read loop
+    // clears its last price only on its next hourly pass.
+    presence_tx.send_modify(|presence| {
+        presence.going_seat_price =
+            crate::directory::GoingSeatPrice::from_prices(vec![1, 2, 3], now);
+    });
+    assert_eq!(
+        ask(AdminRequest::ShowGoingSeatPrice).await.unwrap(),
+        serde_json::json!({ "going_seat_price": null })
+    );
+
     assert_eq!(
         ask(AdminRequest::ReenrollTelemetry).await.unwrap(),
         serde_json::json!({ "telemetry_reenrollment": "scheduled" })

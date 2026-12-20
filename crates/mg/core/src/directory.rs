@@ -100,6 +100,26 @@ pub struct DirectoryPresence {
     pub going_seat_price: Option<GoingSeatPrice>,
 }
 
+impl DirectoryPresence {
+    /// Whether a Holder authorization naming this MG has been observed.
+    pub fn is_authorized(&self) -> bool {
+        matches!(
+            self.onboarding,
+            OnboardingStatus::AuthorizationObserved { .. }
+        )
+    }
+
+    /// The going seat price to report: none once this MG is authorized,
+    /// even before the read loop clears the last price it read.
+    pub fn reported_going_seat_price(&self) -> Option<GoingSeatPrice> {
+        if self.is_authorized() {
+            None
+        } else {
+            self.going_seat_price
+        }
+    }
+}
+
 /// The going price of a seat: the lower median of the seat prices other
 /// guardians currently advertise, counting each verified badge holder once
 /// (SPEC-admin-socket, `ShowGoingSeatPrice`).

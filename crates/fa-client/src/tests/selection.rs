@@ -903,6 +903,8 @@ async fn badge_subject_binding_mismatch_is_rejected() {
         rejected[0].reason,
         AdvertisementRejection::SubjectMismatch
     ));
+    // Rejected on the envelope's own claim, before verification's relay reads.
+    assert_eq!(verifier.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1116,26 +1118,25 @@ async fn a_badge_verifying_under_a_different_issuer_cannot_seat_the_candidate() 
         "the verified-but-mismatched badge is the decisive reason: {:?}",
         rejected[0].reason
     );
-    assert_eq!(verifier.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(verifier.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn envelope_examination_stops_at_the_bounded_prefix() {
-    // Five embedded envelopes, all failing: only the first
-    // MG_ADVERTISEMENT_MAX_HOLDER_AUTHORIZATIONS cost verifier work.
+    // Five embedded envelopes for this MG, all failing verification: only
+    // the first MG_ADVERTISEMENT_MAX_HOLDER_AUTHORIZATIONS cost verifier work.
     let mg = mg_keys(1);
-    let other_subject = mg_keys(9).public_key();
     let envelopes = (0..5)
-        .map(|_| envelope(&holder_keys(), other_subject))
+        .map(|_| envelope(&holder_keys(), mg.public_key()))
         .collect::<Vec<_>>();
     let event = ad_event(&mg, payload(&mg, envelopes));
 
-    let verifier = StubBadgeVerifier::default();
+    let verifier = StubBadgeVerifier::rejecting(mg.public_key());
     let (seats, rejected) = select(vec![event], &verifier, 1).await;
     assert!(seats.is_empty());
     assert!(matches!(
         rejected[0].reason,
-        AdvertisementRejection::SubjectMismatch
+        AdvertisementRejection::BadgeRejected(_)
     ));
     assert_eq!(
         verifier.calls.load(Ordering::SeqCst),
@@ -1166,7 +1167,8 @@ async fn later_envelope_in_the_prefix_can_seat_the_candidate() {
     assert!(rejected.is_empty(), "{rejected:?}");
     assert_eq!(seats.len(), 1);
     assert_eq!(seats[0].candidate().badge().subject(), mg.public_key());
-    assert_eq!(verifier.calls.load(Ordering::SeqCst), 2);
+    // The envelope naming another subject is never sent to the verifier.
+    assert_eq!(verifier.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -1175,7 +1177,8 @@ async fn mixed_envelope_failures_report_the_first_in_examination_order() {
     // between failure kinds: whichever envelope fails first names the reason.
     let mg = mg_keys(1);
     let mismatched_subject = mg_keys(9).public_key();
-    let rejected_subject = mg_keys(8).public_key();
+    // Names this MG, so it reaches the verifier, which rejects it.
+    let rejected_subject = mg.public_key();
     let mismatch = envelope(&holder_keys(), mismatched_subject);
     let rejected_envelope = envelope(&holder_keys(), rejected_subject);
 
