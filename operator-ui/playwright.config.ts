@@ -27,6 +27,18 @@ const crossBrowserProjects = hasProjectFilter
     ]
   : [];
 
+// E2E_CHROMIUM_PATH runs the chromium project on that browser instead of
+// Playwright's download, for hosts (such as NixOS) where the downloaded
+// generic-Linux build cannot start.
+const chromiumPath = process.env.E2E_CHROMIUM_PATH;
+const chromiumProject = {
+  name: 'chromium',
+  use: {
+    ...devices['Desktop Chrome'],
+    ...(chromiumPath ? { launchOptions: { executablePath: chromiumPath } } : {})
+  }
+};
+
 // The FLIP mock world lives in the browser (MSW + localStorage), so mock-target
 // tests run serially against that single in-memory state — no Express server to
 // boot. The Vite dev server is the only thing to wait on.
@@ -86,7 +98,7 @@ const flipConfig = defineConfig({
   // mock mode (a mock can't honestly exercise a write round-trip).
   grep: isMock ? undefined : /@live/,
   grepInvert: isMock ? /@live/ : undefined,
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }, ...crossBrowserProjects],
+  projects: [chromiumProject, ...crossBrowserProjects],
   webServer: isMock ? mockWebServer : daemonWebServer
 });
 
@@ -142,7 +154,7 @@ const mgConfig = defineConfig({
   // mock mode (a mock can't honestly exercise a write round-trip).
   grep: isMock ? undefined : /@live/,
   grepInvert: isMock ? /@live/ : undefined,
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }, ...crossBrowserProjects],
+  projects: [chromiumProject, ...crossBrowserProjects],
   webServer: isMock ? mgMockWebServer : mgDaemonWebServer
 });
 
