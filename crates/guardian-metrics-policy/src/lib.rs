@@ -3,7 +3,9 @@
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const INVENTORY_REVISION: &str = "stage0-federation-identity-v6";
+// Bump on static allowlist changes so upgrade and rollback both schedule
+// fresh snapshots instead of revalidating incompatible ones until the next poll.
+pub const INVENTORY_REVISION: &str = "stage0-bitcoin-rpc-v7";
 const MAX_LINES: usize = 50_000;
 const MAX_SAMPLES: usize = 20_000;
 const MAX_FAMILIES: usize = 64;
@@ -684,12 +686,16 @@ fn validate_labels(
             "method" if shape.family.starts_with("server_bitcoin_rpc_") => matches!(
                 value.as_str(),
                 "get_block_count"
+                    | "get_block_count_and_initial_block_download"
                     | "get_block_hash"
                     | "get_block"
                     | "get_feerate"
                     | "submit_transaction"
                     | "get_sync_progress"
                     | "get_chain_id"
+                    // Fedimint 0.13's walletv2 pending-receive mempool scan.
+                    | "get_mempool_txids"
+                    | "get_mempool_tx"
             ),
             "method" => canonical_api_method(value),
             "name" => value == "server",
