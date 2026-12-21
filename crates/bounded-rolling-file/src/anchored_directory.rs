@@ -2,23 +2,40 @@ use std::fs::File;
 use std::io;
 use std::path::{Component, Path};
 
+/// Access mode for the root of the walk, which is only searched, not read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const ROOT_ACCESS: rustix::fs::OFlags = rustix::fs::OFlags::PATH;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const ROOT_ACCESS: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY;
+
 /// One validated directory descriptor anchoring all journal operations.
 pub(crate) struct AnchoredDirectory(pub(crate) File);
 
 impl AnchoredDirectory {
     /// Durably create and safely open a journal directory without following links.
+    ///
+    /// `/` itself need not be readable, only searchable: hardened hosts may
+    /// deny listing it. Creating a missing top-level directory does need it
+    /// readable, to sync the new entry.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let absolute = std::path::absolute(path)?;
-        let root = rustix::fs::open(
-            "/",
-            rustix::fs::OFlags::RDONLY
+        Self::open_below(Path::new("/"), &std::path::absolute(path)?)
+    }
+
+    /// Walk the components of `path` from the directory `root`.
+    fn open_below(root: &Path, path: &Path) -> io::Result<Self> {
+        let flags = rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC;
+        let mut current = File::from(rustix::fs::open(
+            root,
+            ROOT_ACCESS
                 | rustix::fs::OFlags::DIRECTORY
                 | rustix::fs::OFlags::NOFOLLOW
                 | rustix::fs::OFlags::CLOEXEC,
             rustix::fs::Mode::empty(),
-        )?;
-        let mut current = File::from(root);
-        for component in absolute.components() {
+        )?);
+        for component in path.components() {
             let Component::Normal(name) = component else {
                 if matches!(component, Component::RootDir) {
                     continue;
@@ -28,20 +45,25 @@ impl AnchoredDirectory {
                     "journal path contains a non-normal component",
                 ));
             };
-            let flags = rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::DIRECTORY
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::CLOEXEC;
             let next = match rustix::fs::openat(&current, name, flags, rustix::fs::Mode::empty()) {
                 Ok(next) => next,
                 Err(error) if error == rustix::io::Errno::NOENT => {
-                    rustix::fs::mkdirat(
+                    // The root handle may be unable to sync. Reopen the parent
+                    // before creating anything, so that a parent which cannot
+                    // be synced is left unchanged.
+                    let parent = File::from(rustix::fs::openat(
                         &current,
+                        ".",
+                        flags,
+                        rustix::fs::Mode::empty(),
+                    )?);
+                    rustix::fs::mkdirat(
+                        &parent,
                         name,
                         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR | rustix::fs::Mode::XUSR,
                     )?;
-                    current.sync_all()?;
-                    rustix::fs::openat(&current, name, flags, rustix::fs::Mode::empty())?
+                    parent.sync_all()?;
+                    rustix::fs::openat(&parent, name, flags, rustix::fs::Mode::empty())?
                 }
                 Err(error) => return Err(error.into()),
             };
