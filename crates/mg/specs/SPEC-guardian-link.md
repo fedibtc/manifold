@@ -4,29 +4,36 @@
 
 The link is a contract between three code bases: the MG daemon
 (`mg-core::guardian_link`, wire types in
-`crates/service-manifold-guardian/src/guardian_link.rs`), the Fedi push gateway
+`crates/service-manifold-guardian/src/guardian_link.rs`), the Fedi app
+(repository `fedibtc/fedi`), which parses the link URI, asks the MG for
+attention, and shows web UIs on the host, and the platform packages, which set
+the forward targets. Links made by an app that predates asking also involve
+the Fedi push gateway
 ([SPEC-hook-invocation](../../push-gateway/specs/SPEC-hook-invocation.md)),
-the Fedi app (repository `fedibtc/fedi`), which creates the hook, parses the
-link URI, and shows web UIs on the host, and the platform packages, which set
-the forward targets. No local artifact can own what the app and the daemon
+whose hook the app created. No local artifact can own what the app and the daemon
 must agree on.
 
 ## Contract
 
-An MG operator links one Fedi app installation to their MG so the daemon
-can push a notification when the fleet needs the operator's attention, and so
-the operator can approve members' social recoveries and open web UIs on the
-host from the phone. The daemon never calls the phone: it invokes a
-push-gateway hook the app created, exactly as it invokes an FI's DKG
-completion hook, and answers the phone's calls.
+An MG operator links one Fedi app installation to their MG so the phone
+can tell the operator when the fleet needs their attention, and so the
+operator can approve members' social recoveries and open web UIs on the host
+from the phone. The daemon never calls the phone and uses no push service: the
+phone asks (`get_attention`) every six hours or so and whenever the app opens,
+and shows a notification of its own when the answer is new. The daemon only
+answers the phone's calls. A link made by an app that predates asking is the
+exception until that phone first asks: the daemon invokes a push-gateway hook
+the app created, exactly as it invokes an FI's DKG completion hook
+([Legacy push](#legacy-push)).
 
 - **Link offer.** The dashboard (`CreateGuardianLinkOffer`) mints a 32-byte
   secret the daemon keeps in memory for ten minutes and shows as the URI
   `manifold:guardian-link?v=1&fman=<nostr hex>&node=<iroh endpoint id>&env=<manifold environment>&secret=<hex>`,
   rendered as a QR code. The scheme is Manifold's own, so the code names no
   particular app. A new offer replaces the open one. The secret is
-  consumed by the first successful `link_device`; a wrong, used, or expired
-  secret is one coarse `InvalidInvite`. The operator may link only through
+  consumed by the first successful link call, `link_device_without_hook` or
+  the legacy `link_device`; a wrong, used, or expired secret is one coarse
+  `InvalidInvite`. The operator may link only through
   the dashboard; nothing on the FI RPC surface creates an offer.
 - **Transport.** The app dials the MG's Iroh endpoint with ALPN
   `fedi/fman/guardian-link/1`, the `node` of the URI; Iroh authenticates that
@@ -34,7 +41,7 @@ completion hook, and answers the phone's calls.
   guardian: nothing binds it to `node`, because the URI comes from the host's
   own dashboard and a wrong name can only mislabel the link, which then
   carries only the fixed alert.
-- **Device key.** Iroh authenticates the phone's endpoint too: `link_device`
+- **Device key.** Iroh authenticates the phone's endpoint too: the link call
   stores the endpoint id the call came over as the link's device key. Every
   later call is admitted only over a connection from that endpoint, else
   `NotLinked`, and only that endpoint may open
@@ -44,20 +51,24 @@ completion hook, and answers the phone's calls.
   the old key. The request itself names no key, so an app that predates device
   keys links unchanged but cannot use the later calls, and a link stored
   before this release has no device key: that phone links again. One device
-  is linked at a time: `link_device` replaces the previous device and its key.
-- **Hook.** `link_device` carries a hook URL under the Manifold
-  environment's push-gateway origin, else `PushGatewayUnusable`. The app creates
-  the hook with its own fixed title and body, workflow `guardian_link`, and
-  no TTL, so it never expires. The daemon's invocation carries no
-  `data`: nothing about the host's seats, federations, amounts, messages, or
-  reasons leaves it. The delivered push still holds the gateway's own `pg.*`
-  fields, taken from the hook the app created; the app recognizes the push by
-  `pg.workflow`, not by an empty payload. The gateway's production cap is six
-  accepted invocations per hook per hour
-  ([SPEC-abuse-limits](../../push-gateway/specs/SPEC-abuse-limits.md)), and
-  that is the cadence this design accepts: every notification is one generic "look at your dashboard". The
-  app shows no guardian status of its own; the dashboard is where the host
-  sees why.
+  is linked at a time: a link call replaces the previous device and its key.
+- **Asking.** `link_device_without_hook` names no hook: the link is `pull`
+  from the start. `get_attention`, admitted only from the device key, answers
+  `onset`: the id of the latest attention onset while any reason it covers
+  still holds, else none. An onset is 16 random bytes, hex on the wire, minted
+  when a reason appears that the device has not been told about (see Edge
+  triggering below); it names nothing about the host's
+  seats, federations, amounts, messages, or reasons, and the answer carries no
+  more. The app keeps the onsets it has shown and posts one fixed, generic
+  notification ("look at your dashboard") for an id it has not shown, so it
+  alerts once per onset however often it asks, and an answer read twice, or by
+  both the app's foreground and background checks, alerts once. The app shows
+  no guardian status of its own; the dashboard is where the host sees why.
+  Every ask is recorded as the link's `last_checked_at`, which the dashboard
+  shows; a phone that never asks is visible there, not alerted. A reason that
+  appears and clears between two asks is not shown: the phone learns only of
+  what still holds when it asks. An MG that predates asking answers either verb
+  `UnknownMethod`, which the app reports as an MG to update.
 - **Social recovery.** The linked phone acts as the host's guardians in a
   member's social recovery, as the app's guardian mode does with a typed
   guardian password, without that password leaving the MG.
@@ -84,25 +95,31 @@ completion hook, and answers the phone's calls.
   policy's `recommended_min_mg_version`
   ([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)),
   and `support_message`, an unread Fedi support message. Before the first
-  readiness run no check counts as failing. The operator's test notification
-  carries no reason.
+  readiness run no check counts as failing.
 
-- **Edge triggering.** The daemon notifies when a reason is present that the
-  device has not been told about, sending one invocation for all current
-  reasons. It remembers the reasons it told; a reason that clears is
-  forgotten so its return is notified again. A reason that stays set is not
-  repeated, so a recommended update is told once until this MG reaches it.
+- **Edge triggering.** The daemon tells the device when a reason is present
+  that it has not been told about, once for all current reasons: a pull link
+  gets a new onset, a pushed link one invocation. It remembers the reasons it
+  told; a reason that clears is forgotten so its return is told again, as a new
+  onset. A reason that stays set is not repeated, so a recommended update is
+  told once until this MG reaches it. An onset is answered while any reason it
+  told still holds, and no longer once they have all cleared.
   A source not read yet since the daemon started (no readiness report or no
-  policy yet) is unknown, not cleared, so a restart does not tell its reasons
-  again.
-  Each invocation's idempotency key is
+  policy yet) is unknown, not cleared, so a restart neither tells its reasons
+  again nor mints a new onset for them.
+  Each push invocation's idempotency key is
   `guardian-link:<linked_at_ms>:<sequence>`, so a retry after a transient
   failure deduplicates at the gateway.
 - **Wakes.** The notifier runs when a source of a reason changes: a new
   readiness report, a new feature policy, or a write to the support
-  thread; and when the link is made or revoked. It has no scan timer; the
+  thread; and when the link is made or revoked. Every `get_attention` runs the
+  same detector first, so its answer is current. The notifier and an ask are
+  serialized, so a reason both see mints one onset. It has no scan timer; the
   only timed wake is the retry of a failed send.
-- **Delivery states.** A transient failure is retried with the completion
+- **Delivery states.** A link is `pull`, or, while pushed, `active`,
+  `inactive`, or `terminal`. A pull link has no hook and so no delivery to fail:
+  it stays `pull` until the host unlinks or the app links again. The rest of
+  this item is about pushed links. A transient failure is retried with the completion
   callback backoff. A definitive rejection (hook not found, expired or
   revoked, policy rejected) parks the link as `terminal` with the reason and
   clears the hook and the device key, so a terminal link admits no later
@@ -116,7 +133,8 @@ completion hook, and answers the phone's calls.
   makes the link `active` again. An outcome for a
   replaced phone's hook never touches the new link: every update is guarded
   on the link's `linked_at_ms`.
-- **Lifetime.** A link has no end date. A gateway registration does not expire
+- **Lifetime.** A link has no end date. A pull link ends only when the host
+  unlinks or the app links to another MG. For a pushed link, a gateway registration does not expire
   by age, only when the provider rejects its token
   ([SPEC-hook-invocation](../../push-gateway/specs/SPEC-hook-invocation.md)).
   The app re-registers whenever FCM issues a new token, and on start when its
@@ -131,11 +149,35 @@ completion hook, and answers the phone's calls.
   new code.
 - **Unlink.** Only the host ends the link, with `RevokeGuardianLink` on the
   dashboard; the daemon then holds no device and no hook. The app has no
-  unlink of its own; when it links to another MG it revokes its previous
-  hook at the gateway and deletes the previous link's device key as soon as
-  the new link commits. The previous MG learns of the switch only at its next
-  invocation of the revoked hook, which parks the link as `terminal`; until
-  then it still lists the old endpoint, which no phone holds a key for.
+  unlink of its own; when it links to another MG it deletes the previous
+  link's device key as soon as the new link commits, and revokes the previous
+  hook at the gateway if that link was pushed. A pull MG never learns of the
+  switch: its dashboard keeps showing the old phone, whose last check stops
+  advancing, and no phone holds a key for its endpoint. A pushed MG learns at
+  its next invocation of the revoked hook, which parks the link as `terminal`.
+
+### Legacy push
+
+`link_device`, from an app that predates asking, carries a hook URL under the
+Manifold environment's push-gateway origin, else `PushGatewayUnusable`. The
+app created the hook with its own fixed title and body, workflow
+`guardian_link`, and no TTL, so it never expires. The daemon's invocation
+carries no `data`: nothing about the host's seats, federations, amounts,
+messages, or reasons leaves it. The delivered push still holds the gateway's
+own `pg.*` fields, taken from the hook the app created; the app recognizes the
+push by `pg.workflow`, not by an empty payload. The gateway's production cap is
+six accepted invocations per hook per hour
+([SPEC-abuse-limits](../../push-gateway/specs/SPEC-abuse-limits.md)).
+
+The first `get_attention` over a pushed link, from an app updated since,
+turns it to `pull` for good and in one write: the daemon drops the hook and
+never invokes it again, and a push result that arrives afterwards changes
+nothing. Reasons a push already told stay told and carry no onset, so the
+phone is not alerted twice for them; a reason whose push was not delivered is
+still untold, so that ask mints an onset for it. A link stored before device
+keys has none, so it cannot ask and stays pushed until the phone links again.
+New links never use a hook, so the gateway sees an MG's link only while an
+old app's link lasts.
 
 ## Web UIs on the host
 
@@ -216,19 +258,24 @@ publish `true`. A published `false` turns it off in any environment.
 While it is off, `GuardianLink` reports `availability: "disabled"` and the
 dashboard shows neither the Mobile notifications page nor its navigation item, so a
 host does not learn the feature exists. `CreateGuardianLinkOffer` and
-`TestGuardianLinkNotification` fail, `link_device` answers `InvalidInvite`
-even for an offer made while it was on, the social-recovery calls answer
-`NotLinked`, the forward refuses the linked device, and the notifier sends
-nothing and records nothing as told. A link stored while it was on is kept; when the flag
+`TestGuardianLinkNotification` fail,
+`link_device` and `link_device_without_hook` answer `InvalidInvite` even for
+an offer made while it was on, `get_attention` and the social-recovery calls
+answer `NotLinked`, the forward refuses the linked device, and the notifier sends
+nothing, mints no onset, and records nothing as told. A link stored while it was on is kept; when the flag
 turns it on again, the next notifier pass tells the reasons current then.
-`RevokeGuardianLink` works either way. When on, `availability` is
-`no_push_gateway` in an environment without a push-gateway origin
-(development, unless a local gateway is named), else
-`ready`.
+`RevokeGuardianLink` works either way. When on, `availability` is `ready`,
+with or without a push-gateway origin: linking needs none.
 
 The link is one row (`guardian_link`) in the daemon's database, with the
-linked device's endpoint id; the open offer
+linked device's endpoint id, its delivery state, the reasons told, the latest
+onset, and when the phone last asked; the open offer
 is memory only and does not survive a restart. The admin verbs `GuardianLink`,
-`CreateGuardianLinkOffer`, `RevokeGuardianLink`, and
-`TestGuardianLinkNotification` are the dashboard's whole surface
-([SPEC-admin-socket](./SPEC-admin-socket.md)).
+`CreateGuardianLinkOffer`, and `RevokeGuardianLink` are the dashboard's whole
+surface ([SPEC-admin-socket](./SPEC-admin-socket.md)). The dashboard has no
+test notification: the MG cannot reach a phone that asks, so the dashboard
+shows when it last asked instead, and claims no more than that, since the MG
+cannot tell whether that phone still asks. `TestGuardianLinkNotification`
+stays on the admin surface for dashboards that predate asking: it invokes a
+pushed link's hook once, serialized with the handoff, and fails for a link
+that asks without reaching the gateway.

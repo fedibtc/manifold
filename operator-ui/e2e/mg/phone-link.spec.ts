@@ -32,19 +32,24 @@ test('should bring up the code for a stopped phone from one button', async ({ pa
   await expect(page.getByRole('heading', { name: 'Reconnect your phone' })).toBeVisible();
 });
 
-test('should say the phone connected when a scan lands while the page is open', async ({
-  page
-}) => {
-  await resetScenario(page, 'fedi-app-unlinked');
-  await page.goto('/');
-  await signIn(page);
-  await page.getByRole('link', { name: /^Mobile notifications/ }).click();
-  await expect(page.getByRole('img', { name: 'Guardian link QR code' })).toBeVisible();
-  await expect(page.getByText('Phone connected')).toHaveCount(0);
+for (const { scenario, app, title } of [
+  { scenario: 'fedi-app-active', app: 'a Fedi app that asks for alerts', title: 'Phone linked' },
+  { scenario: 'fedi-app-pushed', app: 'an older Fedi app', title: 'Phone connected' }
+]) {
+  test(`should say the phone linked when ${app} scans while the page is open`, async ({ page }) => {
+    await resetScenario(page, 'fedi-app-unlinked');
+    await page.goto('/');
+    await signIn(page);
+    await page.getByRole('link', { name: /^Mobile notifications/ }).click();
+    await expect(page.getByRole('img', { name: 'Guardian link QR code' })).toBeVisible();
+    await expect(page.getByText(title)).toHaveCount(0);
 
-  await resetScenario(page, 'fedi-app-active');
-  await expect(page.getByText('Phone connected')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Mobile notifications', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Dismiss' }).click();
-  await expect(page.getByText('Phone connected')).toHaveCount(0);
-});
+    await resetScenario(page, scenario);
+    await expect(page.getByText(title)).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: 'Mobile notifications', exact: true })
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(page.getByText(title)).toHaveCount(0);
+  });
+}

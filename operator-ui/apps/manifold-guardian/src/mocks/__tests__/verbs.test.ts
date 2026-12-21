@@ -483,34 +483,28 @@ describe('guardian link', () => {
     });
   });
 
-  it('should reject testing without a phone and deliver after loading a linked scenario', () => {
+  it('should test only a phone an older app linked, never one that asks', () => {
     resetState('fedi-app-unlinked');
     expect(dispatch('TestGuardianLinkNotification')).toEqual({
-      Err: { kind: 'other', message: 'no phone linked' }
+      Err: { kind: 'other', message: 'no phone is linked' }
     });
     resetState('fedi-app-active');
     expect(dispatch('TestGuardianLinkNotification')).toEqual({
+      Err: {
+        kind: 'other',
+        message: 'the linked phone checks for alerts itself; there is no notification to test'
+      }
+    });
+    resetState('fedi-app-pushed');
+    expect(dispatch('TestGuardianLinkNotification')).toEqual({
       Ok: { outcome: 'delivered', reason: null }
     });
-    // The test notification carries no reason, so the told reasons stay.
-    expect(getState().guardianLink.link?.notified_reasons).toEqual([
-      'uptime_check_failed',
-      'support_message'
-    ]);
   });
 
   it('should not create an offer where the policy keeps mobile notifications off', () => {
     resetState('fedi-app-disabled');
     expect(dispatch('CreateGuardianLinkOffer')).toEqual({
       Err: { kind: 'other', message: 'mobile notifications are not enabled' }
-    });
-    expect(getState().guardianLink.offer).toBeNull();
-  });
-
-  it('should not create an offer without a push gateway', () => {
-    resetState('fedi-app-unavailable');
-    expect(dispatch('CreateGuardianLinkOffer')).toEqual({
-      Err: { kind: 'other', message: 'no push gateway configured' }
     });
     expect(getState().guardianLink.offer).toBeNull();
   });

@@ -57,13 +57,15 @@ pub use fedi_decentralized_services::domain::{
 pub use fedi_decentralized_services::{ServiceError, ServiceErrorCode, ServiceResult};
 pub use guardian_link::{
     AnnouncedForwardTarget, ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse,
-    DEVICE_LABEL_MAX_CHARS, ForwardRefusal, ForwardStreamError, ForwardTarget, ForwardTargets,
-    GUARDIAN_LINK_ALPN, GUARDIAN_LINK_FORWARD_ALPN, GUARDIAN_LINK_MAX_RESPONSE_BYTES,
+    AttentionOnsetId, DEVICE_LABEL_MAX_CHARS, ForwardRefusal, ForwardStreamError, ForwardTarget,
+    ForwardTargets, GUARDIAN_LINK_ALPN, GUARDIAN_LINK_FORWARD_ALPN,
+    GUARDIAN_LINK_MAX_RESPONSE_BYTES, GetAttentionRequest, GetAttentionResponse,
     GetSocialRecoveryVideoRequest, GetSocialRecoveryVideoResponse, GuardianLinkError,
     GuardianLinkInvite, GuardianLinkResult, GuardianLinkService, GuardianLinkServiceClient,
-    GuardianLinkServiceServer, InvalidGuardianLinkInvite, LinkDeviceRequest, LinkDeviceResponse,
-    LinkSecret, MAX_FORWARD_STREAMS, MAX_FORWARD_TARGETS_BYTES, SocialRecoveryId,
-    UnknownForwardTarget,
+    GuardianLinkServiceServer, InvalidAttentionOnsetId, InvalidGuardianLinkInvite,
+    LinkDeviceRequest, LinkDeviceResponse, LinkDeviceWithoutHookRequest,
+    LinkDeviceWithoutHookResponse, LinkSecret, MAX_FORWARD_STREAMS, MAX_FORWARD_TARGETS_BYTES,
+    SocialRecoveryId, UnknownForwardTarget,
 };
 pub use locator::{
     InvalidEndpointAddrPair, Locator, MANIFOLD_GUARDIAN_ALPN, MG_E2E_ENDPOINT_ADDRS_ENV,

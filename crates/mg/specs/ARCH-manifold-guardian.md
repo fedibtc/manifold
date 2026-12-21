@@ -238,8 +238,10 @@ direction is strictly bottom-up; each layer only knows the ones below it.
   the Iroh service keyed to the phone's endpoint, through which the phone also
   approves members' social recoveries on the seats that hold them, the
   attention evaluator over fleet state,
-  and the edge-triggered notifier that invokes the app's push-gateway hook
-  through the same origin-pinned `CompletionCallbackInvoker`; beside it,
+  and the edge-triggered notifier that mints the attention onsets the phone
+  asks for, or, for a link made by an app that predates asking, invokes the
+  app's push-gateway hook through the same origin-pinned
+  `CompletionCallbackInvoker`; beside it,
   `guardian_link_forward` forwards that one endpoint's streams to web UIs on
   the host
   ([SPEC-guardian-link](./SPEC-guardian-link.md)).

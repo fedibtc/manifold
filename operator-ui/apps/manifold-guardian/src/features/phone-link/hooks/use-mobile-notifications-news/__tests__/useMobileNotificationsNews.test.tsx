@@ -53,7 +53,6 @@ it('should stop once Mobile notifications has been opened', async () => {
 });
 
 it.each<[string, GuardianLinkResponse]>([
-  ['the network has no push gateway', { ...unlinked, availability: 'no_push_gateway' }],
   ['the policy keeps it off', { ...unlinked, availability: 'disabled' }],
   [
     'a phone is already linked',
@@ -63,8 +62,9 @@ it.each<[string, GuardianLinkResponse]>([
         device_label: 'Pixel 8',
         linked_at: 1700000000,
         last_notified_at: null,
+        last_checked_at: 1700000060,
         notified_reasons: [],
-        delivery: { state: 'active', reason: null }
+        delivery: { state: 'pull', reason: null }
       }
     }
   ]

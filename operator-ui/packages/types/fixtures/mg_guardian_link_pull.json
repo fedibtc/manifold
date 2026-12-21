@@ -1,0 +1,17 @@
+{
+  "availability": "ready",
+  "link": {
+    "delivery": {
+      "reason": null,
+      "state": "pull"
+    },
+    "device_label": "iPhone",
+    "last_checked_at": 1700007200,
+    "last_notified_at": null,
+    "linked_at": 1700000000,
+    "notified_reasons": [
+      "update_recommended"
+    ]
+  },
+  "offer": null
+}

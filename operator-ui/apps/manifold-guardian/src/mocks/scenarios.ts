@@ -316,12 +316,27 @@ const fediAppWorld = (guardianLink: MockState['guardianLink']): MockState => ({
   guardianLink
 });
 
+// A phone that asks the MG for alerts itself, as every new link does.
 const mockPhone = (): NonNullable<MockState['guardianLink']['link']> => {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    device_label: 'iPhone 15',
+    linked_at: now - 86_400,
+    last_notified_at: null,
+    last_checked_at: now - 1_800,
+    notified_reasons: ['uptime_check_failed', 'support_message'],
+    delivery: { state: 'pull', reason: null }
+  };
+};
+
+// A phone linked by an app from before asking: the MG pushes to its hook.
+const mockPushedPhone = (): NonNullable<MockState['guardianLink']['link']> => {
   const now = Math.floor(Date.now() / 1000);
   return {
     device_label: 'Pixel 8',
     linked_at: now - 86_400,
     last_notified_at: now - 600,
+    last_checked_at: null,
     notified_reasons: ['uptime_check_failed', 'support_message'],
     delivery: { state: 'active', reason: null }
   };
@@ -490,28 +505,45 @@ const earningsWorld = (): MockState => ({
 
 const builders = {
   'fedi-app-disabled': () => fediAppWorld({ availability: 'disabled', link: null, offer: null }),
-  'fedi-app-unavailable': () =>
-    fediAppWorld({ availability: 'no_push_gateway', link: null, offer: null }),
   'fedi-app-unlinked': () => fediAppWorld({ availability: 'ready', link: null, offer: null }),
   'fedi-app-offer': () =>
     fediAppWorld({ availability: 'ready', link: null, offer: mockGuardianLinkOffer() }),
   'fedi-app-active': () => fediAppWorld({ availability: 'ready', link: mockPhone(), offer: null }),
+  'fedi-app-awaiting-check': () =>
+    fediAppWorld({
+      availability: 'ready',
+      link: {
+        ...mockPhone(),
+        linked_at: Math.floor(Date.now() / 1000) - 60,
+        last_checked_at: null,
+        notified_reasons: []
+      },
+      offer: null
+    }),
+  'fedi-app-pushed': () =>
+    fediAppWorld({ availability: 'ready', link: mockPushedPhone(), offer: null }),
   'fedi-app-inactive': () =>
     fediAppWorld({
       availability: 'ready',
-      link: { ...mockPhone(), delivery: { state: 'inactive', reason: null } },
+      link: { ...mockPushedPhone(), delivery: { state: 'inactive', reason: null } },
       offer: null
     }),
   'fedi-app-terminal': () =>
     fediAppWorld({
       availability: 'ready',
-      link: { ...mockPhone(), delivery: { state: 'terminal', reason: 'hook_expired_or_revoked' } },
+      link: {
+        ...mockPushedPhone(),
+        delivery: { state: 'terminal', reason: 'hook_expired_or_revoked' }
+      },
       offer: null
     }),
   'fedi-app-relinking': () =>
     fediAppWorld({
       availability: 'ready',
-      link: { ...mockPhone(), delivery: { state: 'terminal', reason: 'hook_expired_or_revoked' } },
+      link: {
+        ...mockPushedPhone(),
+        delivery: { state: 'terminal', reason: 'hook_expired_or_revoked' }
+      },
       offer: mockGuardianLinkOffer()
     }),
   'fresh-fleet': () => ({
@@ -1214,10 +1246,6 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     desc: 'The setup-payment policy keeps mobile notifications off; the nav item and page are hidden.',
     affects: ['mobile-notifications']
   },
-  'fedi-app-unavailable': {
-    desc: 'No push gateway configured; linking is unavailable.',
-    affects: ['mobile-notifications']
-  },
   'fedi-app-unlinked': {
     desc: 'No linked phone or open offer.',
     affects: ['mobile-notifications']
@@ -1227,7 +1255,15 @@ const notes: Record<ScenarioName, ScenarioNote> = {
     affects: ['mobile-notifications']
   },
   'fedi-app-active': {
-    desc: 'A linked Pixel 8 receiving notifications.',
+    desc: 'A linked iPhone 15 that asks for alerts itself and last checked 30 minutes ago.',
+    affects: ['mobile-notifications']
+  },
+  'fedi-app-awaiting-check': {
+    desc: 'A phone linked a minute ago that has not checked for alerts yet.',
+    affects: ['mobile-notifications']
+  },
+  'fedi-app-pushed': {
+    desc: 'A Pixel 8 linked by an older Fedi app, which the MG pushes alerts to.',
     affects: ['mobile-notifications']
   },
   'fedi-app-inactive': {
