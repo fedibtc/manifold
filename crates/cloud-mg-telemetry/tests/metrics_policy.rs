@@ -790,20 +790,49 @@ fn duplicate_histogram_parts_drop_only_their_family() {
 
 #[test]
 fn bitcoin_rpc_inventory_is_exact() {
-    let mut body = duration_histogram(
-        "server_bitcoin_rpc_request_duration_seconds",
-        "method=\"get_block\",name=\"server\",",
-    );
-    body.push_str("fm_server_bitcoin_rpc_requests_total{method=\"get_block\",name=\"server\",result=\"success\"} 1\n");
-    assert!(
-        policy()
-            .admit_until(body.as_bytes(), identity(), None)
-            .is_ok()
-    );
-    let hostile = format!(
-        "{}fm_server_bitcoin_rpc_requests_total{{method=\"raw\",name=\"server\",result=\"success\"}} 1",
-        release_marker()
-    );
+    // Replay every method Fedimint 0.13 tracks together. A single missing
+    // method can drop the entire counter and duration families.
+    let methods = [
+        "get_block_count",
+        "get_block_count_and_initial_block_download",
+        "get_block_hash",
+        "get_block",
+        "get_feerate",
+        "submit_transaction",
+        "get_sync_progress",
+        "get_mempool_txids",
+        "get_mempool_tx",
+        "get_chain_id",
+    ];
+    let mut body = release_marker().to_owned();
+    for method in methods {
+        let histogram = duration_histogram(
+            "server_bitcoin_rpc_request_duration_seconds",
+            &format!("method=\"{method}\",name=\"server\","),
+        );
+        body.push_str(histogram.strip_prefix(release_marker()).unwrap());
+        for result in ["success", "error"] {
+            body.push_str(&format!(
+                "fm_server_bitcoin_rpc_requests_total{{method=\"{method}\",name=\"server\",result=\"{result}\"}} 1\n"
+            ));
+        }
+    }
+    let projected = policy().project_until(body.as_bytes(), None).unwrap();
+    // One release marker; 12 buckets, sum, count and two results per method.
+    assert_eq!(projected.samples.len(), 1 + methods.len() * (12 + 2 + 2));
+    assert!(!projected.discarded_invalid_admitted);
+    let sanitized = projected.samples.join("\n");
+    let admitted = policy()
+        .admit_until(sanitized.as_bytes(), identity(), None)
+        .unwrap();
+    assert_eq!(admitted.samples.len(), projected.samples.len());
+    assert!(!admitted.discarded_invalid_admitted);
+    policy()
+        .revalidate_persisted(&admitted.samples, identity())
+        .unwrap();
+
+    // An unknown method still drops both families but not the marker.
+    let hostile = body.replace("method=\"get_mempool_tx\"", "method=\"raw\"");
     let admitted = policy()
         .admit_until(hostile.as_bytes(), identity(), None)
         .unwrap();
