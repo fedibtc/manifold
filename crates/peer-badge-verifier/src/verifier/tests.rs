@@ -685,6 +685,34 @@ async fn rejects_tampered_holder_authorization() {
     ));
 }
 
+#[tokio::test]
+async fn forged_envelopes_cost_no_revocation_lookup() {
+    // A tampered holder authorization, and a proof copied from another
+    // credential under the trusted issuer: both fail on signatures, before
+    // any revocation relay is read.
+    let mut tampered = fixture();
+    tampered
+        .envelope
+        .holder_authorization
+        .authorization
+        .subject_pubkey = SubjectPubkey(Keys::generate().public_key());
+    let mut forged = fixture();
+    forged.envelope.signed_credential.proof =
+        fixture_with_trust_level(8).envelope.signed_credential.proof;
+
+    for fixture in [tampered, forged] {
+        let source = Arc::new(FakeSource::default());
+        let verifier = verifier(&fixture, source.clone());
+        assert!(matches!(
+            verifier
+                .verify_at(&fixture.envelope, VERIFY_AT, verification_deadline())
+                .await,
+            Err(PeerBadgeVerificationError::InvalidEnvelope(_))
+        ));
+        assert_eq!(source.revocation_calls.load(Ordering::SeqCst), 0);
+    }
+}
+
 fn pinned_verifier(fixture: &Fixture, source: Arc<FakeSource>) -> PeerBadgeVerifier {
     let document =
         serde_json::to_string(&fixture.authority).expect("serialize fixture authority document");

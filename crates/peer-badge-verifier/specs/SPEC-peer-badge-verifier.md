@@ -124,23 +124,25 @@ afresh:
    that selected authority only after verifying its JSON shape,
    issuer-identity match, and authority proof. An invalid newest authority
    fails closed rather than falling back to an older authority.
-3. Derive the inline credential digest and read Nostr revocation locations only
+3. Install the admitted authority into a new PeerBadge SDK
+   `VerificationContext` and verify the complete `SignedCredential` plus
+   `HolderAuthorization` at the requested time. This covers issuance proof,
+   credential digest binding, holder signature, holder/blind-subject binding,
+   and authorization timestamp.
+   Checking signatures before any revocation read means a forged envelope
+   naming a trusted issuer costs no revocation relay lookup.
+4. Derive the inline credential digest and read Nostr revocation locations only
    from that authenticated authority. Every supported Nostr location must
    return a complete EOSE result; an empty first location cannot hide a
    revocation at a later one. A missing supported location, unavailable or
    incomplete lookup, local truncation, excessive location count, or malformed
    matching revocation candidate fails closed. A valid issuer-signed
    revocation for the digest rejects the credential.
-4. Install the admitted authority into a new PeerBadge SDK
-   `VerificationContext` and verify the complete `SignedCredential` plus
-   `HolderAuthorization` at the requested time. This covers issuance proof,
-   credential digest binding, holder signature, holder/blind-subject binding,
-   and authorization timestamp.
 5. Parse the credential as the typed `fedi-trust-score-v1.0` PeerBadge schema
    and reject an authentic badge whose `trust_level` is below the configured
    environment minimum.
 
-A separate offline issuance check performs steps 1 and 4 only, for pinned
+A separate offline issuance check performs steps 1 and 3 only, for pinned
 issuers, with no relay I/O; an unpinned issuer fails it. It proves that a
 trusted issuer issued the badge to the authorizing holder, not that the badge
 is currently acceptable, so relying parties must not use it in place of the
