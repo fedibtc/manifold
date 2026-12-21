@@ -345,31 +345,39 @@ struct TcpSocket {
 
 impl TcpSocket {
     /// Read the descriptor, or `None` when it is not a connected TCP socket.
-    ///
-    /// The descriptor belongs to other code in this process, which can close
-    /// it, and the number can be reused, at any time. Every call here only
-    /// reads, and the inode ties the counters to one socket, so a reused
-    /// number at worst starts a new socket from its own counters.
     fn read(fd: RawFd) -> Option<Self> {
-        // SAFETY: `fstat` writes only to the provided buffer.
-        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstat(fd, &mut stat) } != 0
-            || (stat.st_mode & libc::S_IFMT) != libc::S_IFSOCK
-        {
-            return None;
-        }
+        Self::read_for_socket(fd, &socket_stat(fd)?)
+    }
+
+    fn read_for_socket(fd: RawFd, before: &libc::stat) -> Option<Self> {
         let protocol: libc::c_int = getsockopt(fd, libc::SOL_SOCKET, libc::SO_PROTOCOL)?;
         if protocol != libc::IPPROTO_TCP {
             return None;
         }
         let peer = peer_addr(fd)?;
         let info = TcpInfo::read(fd)?;
+        // Another thread may close and reuse this descriptor during the
+        // reads. A new socket's lower counters would look like a 32-bit wrap.
+        let after = socket_stat(fd)?;
+        if after.st_dev != before.st_dev || after.st_ino != before.st_ino {
+            return None;
+        }
         Some(Self {
-            inode: stat.st_ino,
+            inode: before.st_ino,
             peer,
             counts: info.counts,
         })
     }
+}
+
+fn socket_stat(fd: RawFd) -> Option<libc::stat> {
+    // SAFETY: `fstat` writes only to the provided buffer.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 || (stat.st_mode & libc::S_IFMT) != libc::S_IFSOCK
+    {
+        return None;
+    }
+    Some(stat)
 }
 
 /// A fixed-size socket option value.
@@ -615,6 +623,12 @@ mod tests {
         client.read_exact(&mut reply).unwrap();
 
         let socket = TcpSocket::read(client.as_raw_fd()).expect("a connected TCP socket");
+        // Simulate descriptor reuse: the first stat saw the other socket.
+        let original = super::socket_stat(client.as_raw_fd()).unwrap();
+        assert!(
+            TcpSocket::read_for_socket(server.as_raw_fd(), &original).is_none(),
+            "do not attribute a replacement socket's counters to the original"
+        );
         assert_eq!(socket.peer, listener.local_addr().unwrap());
         assert_eq!(socket.counts.bytes, Bytes { rx: 17, tx: 3000 });
         // At least the data segment each way; acknowledgements add more.
