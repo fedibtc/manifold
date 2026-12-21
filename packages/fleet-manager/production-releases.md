@@ -6,9 +6,12 @@ workflow runs; it does not trigger platform releases.
 
 1. Choose a successful Manifold image publish containing both amd64 and arm64.
    Use its full source commit as the image tag, not a moving branch tag.
-2. In the Umbrel repository, update the production image pin, bump the app
+2. Run the release checks in [`docs/mg-release-checks.md`](../../docs/mg-release-checks.md)
+   on that image against the previous release's image, and continue only if
+   they pass. They do not replace the stored-data qualification below.
+3. In the Umbrel repository, update the production image pin, bump the app
    version, and write release notes. Publish the reviewed store update.
-3. In the StartOS repository, update the production image pin to the same
+4. In the StartOS repository, update the production image pin to the same
    commit, bump the package version, and write release notes. Build and publish
    the signed packages through that repository's release process.
 

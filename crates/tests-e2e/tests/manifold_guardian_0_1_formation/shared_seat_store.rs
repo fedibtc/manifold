@@ -465,7 +465,10 @@ async fn wait_for_federations(clients: &[FedimintCli<'_>], one_down: bool) -> an
 }
 
 /// Each guardian's session count, or None if it does not answer.
-async fn session_counts(client: &FedimintCli<'_>, guardian_count: usize) -> Vec<Option<u64>> {
+pub(super) async fn session_counts(
+    client: &FedimintCli<'_>,
+    guardian_count: usize,
+) -> Vec<Option<u64>> {
     let mut counts = Vec::with_capacity(guardian_count);
     for peer in 0..guardian_count {
         let peer = peer.to_string();
