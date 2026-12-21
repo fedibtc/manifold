@@ -420,8 +420,8 @@ impl PeerBadgeVerifier {
         }
     }
 
-    /// Resolve the issuer's authority, fetch fresh revocation state, and
-    /// authenticate an envelope.
+    /// Resolve the issuer's authority, authenticate an envelope, and then
+    /// fetch fresh revocation state for it.
     ///
     /// A pinned canonical issuer resolves to its construction-time authority
     /// with no kind-37703 lookup; an unpinned issuer's authority is fetched
@@ -530,9 +530,6 @@ impl PeerBadgeVerifier {
                 .digest()
                 .map_err(PeerBadgeVerificationError::InvalidEnvelope)?,
         );
-        self.check_revocation(&issuer, &authority, &credential_digest, deadline)
-            .await?;
-
         let mut verifier = VerificationContext::new();
         verifier
             .add_issuer_authority(&authority)
@@ -549,6 +546,13 @@ impl PeerBadgeVerifier {
                 }
                 error => PeerBadgeVerificationError::InvalidEnvelope(error),
             })?;
+
+        // Revocation is read only for a credential whose issuance proof and
+        // holder authorization already verify, so a forged envelope naming a
+        // trusted issuer costs no revocation relay read.
+        self.check_revocation(&issuer, &authority, &credential_digest, deadline)
+            .await?;
+
         let badge = parse_trust_score_badge_v1(&envelope.signed_credential.credential)
             .map_err(PeerBadgeVerificationError::InvalidSchema)?;
         self.inner.trust_policy.require(&badge)?;
