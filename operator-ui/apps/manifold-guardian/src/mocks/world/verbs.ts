@@ -688,7 +688,6 @@ const guardianLink: Verb<'GuardianLink'> = () => {
 const createGuardianLinkOffer: Verb<'CreateGuardianLinkOffer'> = () => {
   const status = getState().guardianLink;
   if (status.availability === 'disabled') throw new Error('mobile notifications are not enabled');
-  if (status.availability === 'no_push_gateway') throw new Error('no push gateway configured');
   status.offer = mockGuardianLinkOffer();
   return guardianLink(undefined);
 };
@@ -700,9 +699,14 @@ const revokeGuardianLink: Verb<'RevokeGuardianLink'> = () => {
   return guardianLink(undefined);
 };
 
+// Only a dashboard that predates asking sends this; a phone that asks has no
+// hook to test, as on the daemon.
 const testGuardianLinkNotification: Verb<'TestGuardianLinkNotification'> = () => {
   const link = getState().guardianLink.link;
-  if (!link) throw new Error('no phone linked');
+  if (!link) throw new Error('no phone is linked');
+  if (link.delivery.state === 'pull') {
+    throw new Error('the linked phone checks for alerts itself; there is no notification to test');
+  }
   if (link.delivery.state === 'terminal') {
     return { outcome: 'terminal', reason: link.delivery.reason };
   }

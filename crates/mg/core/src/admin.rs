@@ -196,16 +196,17 @@ pub enum AdminRequest {
         #[ts(optional, type = "\"lightning\" | \"ecash\"")]
         method: crate::wallet::PayoutRail,
     },
-    /// The operator's linked Fedi app, the open link offer, and whether this
-    /// host can notify a phone at all (SPEC-guardian-link).
+    /// The operator's linked Fedi app, the open link offer, and whether the
+    /// guardian link is on here (SPEC-guardian-link).
     GuardianLink,
     /// Open a fresh ten-minute link offer for the dashboard's QR code,
     /// replacing any open one.
     CreateGuardianLinkOffer,
     /// Forget the linked phone and close any open offer.
     RevokeGuardianLink,
-    /// Send the linked phone a notification now. Spends one of the gateway's
-    /// hourly invocations.
+    /// Send a phone linked by an app that predates asking a notification now.
+    /// Spends one of the gateway's hourly invocations. Fails for a phone that
+    /// asks; kept for dashboards that predate asking.
     TestGuardianLinkNotification,
     /// Identity material the operator needs for onboarding (registry
     /// listing, holder authorization).
@@ -809,11 +810,13 @@ pub fn guardian_link_json(status: crate::guardian_link::GuardianLinkStatus) -> V
             crate::db::GuardianLinkDelivery::Terminal(reason) => {
                 ("terminal", Some(reason.as_str()))
             }
+            crate::db::GuardianLinkDelivery::Pull => ("pull", None),
         };
         json!({
             "device_label": link.device_label,
             "linked_at": link.linked_at_ms / 1000,
             "last_notified_at": link.last_notified_at_ms.map(|at| at / 1000),
+            "last_checked_at": link.last_checked_at_ms.map(|at| at / 1000),
             "notified_reasons": link.notified_reasons,
             "delivery": { "state": state, "reason": reason },
         })

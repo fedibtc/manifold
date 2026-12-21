@@ -540,11 +540,14 @@ export interface SupportChatResponse {
 // Guardian-link timestamps are Unix seconds. The offer URI contains a one-time secret.
 export interface GuardianLinkResponse {
   // `disabled`: the setup-payment policy keeps mobile notifications off; the dashboard hides it.
-  availability: 'disabled' | 'no_push_gateway' | 'ready';
+  availability: 'disabled' | 'ready';
   link: {
     device_label: string;
     linked_at: number;
+    // When the MG last pushed to a phone that linked with a hook.
     last_notified_at: number | null;
+    // When the phone last asked the MG for alerts; null until it first does.
+    last_checked_at: number | null;
     notified_reasons: (
       | 'relay_check_failed'
       | 'discovery_check_failed'
@@ -554,10 +557,14 @@ export interface GuardianLinkResponse {
       | 'update_recommended'
       | 'support_message'
     )[];
-    delivery: { state: 'active' | 'inactive' | 'terminal'; reason: string | null };
+    // `pull`: the phone asks the MG itself. The others are a phone pushed to
+    // through a hook, from an app that predates asking, until it first asks.
+    delivery: { state: 'active' | 'inactive' | 'terminal' | 'pull'; reason: string | null };
   } | null;
   offer: { uri: string; expires_at: number } | null;
 }
+// Only for a phone linked by an app that predates asking; the dashboard no
+// longer sends it.
 export interface GuardianLinkTestResponse {
   outcome: 'delivered' | 'retryable' | 'terminal';
   reason: string | null;

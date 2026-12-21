@@ -1070,14 +1070,29 @@ seat's `fedimintd` with the seat's own API password, which never leaves the
 host. The device key is that endpoint's secret key, generated at random for
 each link and kept in the app's local database with the link; whoever copies
 it acts as the linked phone until the link ends. The link ends when the host
-revokes it, links another phone, or the push gateway rejects the link's hook
-for good: the MG then clears the device key with the hook. When the phone
-switches to another MG, it deletes the old link's key as soon as the new link
-commits and revokes the old hook at the gateway. The old MG holds the stale
-endpoint until its next delivery attempt finds that hook gone, but no phone
-holds its key any more. Only the one-time dashboard
+revokes it or links another phone, or, for a link still pushed through a hook
+an older app created, when the push gateway rejects that hook for good: the MG
+then clears the device key with the hook. When the phone switches to another
+MG, it deletes the old link's key as soon as the new link commits and, if the
+old link was pushed, revokes its hook at the gateway. The old MG holds the
+stale endpoint until the host unlinks it or, for a pushed link, its next
+delivery attempt finds that hook gone, but no phone holds its key any more. Only the one-time dashboard
 secret, which the dashboard's authentication protects, links a phone. A link
 made before this authority existed has no device key and grants nothing.
+
+The phone learns that the fleet needs attention by asking the MG
+(`get_attention`) over the same endpoint; the MG sends nothing to any push
+service for a link made this way, so neither Fedi's push gateway nor Google's
+or Apple's push services learn when an MG needs attention or that it has a
+linked phone. The answer is at most a random 16-byte onset id: it names no
+seat, federation, amount, message, or reason, so a copied device key also
+learns from it only whether and when the host's dashboard has something to
+look at. A link made by an app that predates asking is pushed through the
+hook that app created, which reveals the same to the gateway and the
+platform push service as before, until the updated app first asks; that ask
+drops the hook for good in the same write, so no later push reaches the
+gateway for that link. Only the device key can ask, and every ask records
+its time for the dashboard.
 
 The same endpoint can also reach web UIs on the MG's host
 ([SPEC-guardian-link: Web UIs on the host](crates/mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)),
@@ -1097,7 +1112,7 @@ manager). So whoever copies the device key can, until the link ends, reach
 the host's login pages from anywhere through the relay and try the host
 password there; with it, they hold the host. The forward checks the link on
 every new connection and closes open ones when the phone is relinked or
-revoked, its hook is rejected for good, or either flag turns off.
+revoked, a pushed link's hook is rejected for good, or either flag turns off.
 
 ## Reporting
 

@@ -259,16 +259,14 @@ pub enum GuardianCodesVerb {
 
 #[derive(Debug, Subcommand)]
 pub enum GuardianLinkVerb {
-    /// The linked phone, the open link offer, and whether this host can
-    /// notify a phone at all.
+    /// The linked phone, the open link offer, and whether the guardian link
+    /// is on here.
     Show,
     /// Open a ten-minute link offer and print the `manifold:guardian-link` URI
     /// to scan. The URI carries a one-time secret.
     Offer,
     /// Forget the linked phone and close any open offer.
     Revoke,
-    /// Send the linked phone a test notification now.
-    Test,
 }
 
 #[derive(Debug, Subcommand)]
@@ -444,9 +442,6 @@ pub async fn run(data_dir: &Path, verb: AdminVerb) -> anyhow::Result<()> {
         AdminVerb::GuardianLink {
             verb: GuardianLinkVerb::Revoke,
         } => AdminRequest::RevokeGuardianLink,
-        AdminVerb::GuardianLink {
-            verb: GuardianLinkVerb::Test,
-        } => AdminRequest::TestGuardianLinkNotification,
         AdminVerb::Onboarding => AdminRequest::Onboarding,
         AdminVerb::RefreshHolderAuthorizations => AdminRequest::RefreshHolderAuthorizations,
         AdminVerb::ReenrollTelemetry => AdminRequest::ReenrollTelemetry,

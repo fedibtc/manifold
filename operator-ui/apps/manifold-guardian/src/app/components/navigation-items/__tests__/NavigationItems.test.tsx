@@ -118,7 +118,14 @@ it('should mark Mobile notifications new while no phone is linked', () => {
 
 it.each([
   ['a phone is active', { availability: 'ready', link: activePhone, offer: null }],
-  ['this host cannot notify at all', { availability: 'no_push_gateway', link: null, offer: null }]
+  [
+    'a phone asks for alerts itself',
+    {
+      availability: 'ready',
+      link: { ...activePhone, delivery: { state: 'pull', reason: null } },
+      offer: null
+    }
+  ]
 ])('should not flag Mobile notifications when %s', (_name, data) => {
   phoneStatus(data);
   renderItems();

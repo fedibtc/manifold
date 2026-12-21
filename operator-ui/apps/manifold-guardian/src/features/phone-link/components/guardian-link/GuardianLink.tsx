@@ -51,9 +51,9 @@ const NOTIFIED_ABOUT: { text: string; icon: ReactNode }[] = [
   }
 ];
 
-const bellIcon = icon(<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4" />);
-
-const notifiedAbout = (
+// A phone linked by an older Fedi app is still pushed, so the check cadence is
+// not true for it; a phone linked from now on asks.
+const notifiedAbout = (asks: boolean) => (
   <section className={styles.card}>
     <h2 className={styles.cardTitle}>What you’ll get notified about</h2>
 
@@ -67,6 +67,8 @@ const notifiedAbout = (
     </ul>
 
     <p className={styles.note}>
+      {asks &&
+        'Your phone checks for alerts every few hours and whenever you open the Fedi app, so an alert can come hours after a problem starts, or later while the phone is off. A problem that clears before the next check sends no alert. '}
       You get one alert when a problem starts, and no reminders after that.
     </p>
   </section>
@@ -99,16 +101,12 @@ export const GuardianLink = (_props: GuardianLinkProps) => {
   const offer = status.data?.offer;
   const terminal = link?.delivery.state === 'terminal';
   const inactive = link?.delivery.state === 'inactive';
-  const {
-    busy,
-    creating,
-    createFailed,
-    handleCreate,
-    handleRevoke,
-    handleTest,
-    error,
-    testMessage
-  } = useGuardianLinkActions(link?.linked_at, terminal);
+  // The phone asks for alerts itself; until it first does, nothing says it can,
+  // and after that the MG knows only when it last asked.
+  const pull = link?.delivery.state === 'pull';
+  const awaitingCheck = pull && link?.last_checked_at == null;
+  const { busy, creating, createFailed, handleCreate, handleRevoke, error } =
+    useGuardianLinkActions();
   const { justLinked, dismiss } = useJustLinked(status.data !== undefined, link?.linked_at);
   // Bound to the link it was asked about: a new phone never inherits the question.
   const [unlinkAsked, setUnlinkAsked] = useState<number | null>(null);
@@ -122,70 +120,88 @@ export const GuardianLink = (_props: GuardianLinkProps) => {
 
   return (
     <QuerySurface disposition={disposition} onRetry={retry}>
-      {status.data &&
-        (status.data.availability === 'ready' ? (
-          <div className={styles.root}>
-            {link && justLinked && !terminal && (
-              <div role="status">
-                <Banner
-                  variant="success"
-                  title="Phone connected"
-                  action={
-                    <button
-                      type="button"
-                      className={styles.dismiss}
-                      aria-label="Dismiss"
-                      onClick={dismiss}
-                    >
-                      ×
-                    </button>
-                  }
-                >
-                  {link.device_label} will now get guardian alerts.
-                </Banner>
-              </div>
-            )}
-            {link && (
-              <section className={terminal || inactive ? styles.cardStopped : styles.card}>
-                <header className={styles.phoneHead}>
-                  {phoneIcon}
+      {status.data?.availability === 'ready' && (
+        <div className={styles.root}>
+          {link && justLinked && !terminal && (
+            <div role="status">
+              <Banner
+                variant="success"
+                title={pull ? 'Phone linked' : 'Phone connected'}
+                action={
+                  <button
+                    type="button"
+                    className={styles.dismiss}
+                    aria-label="Dismiss"
+                    onClick={dismiss}
+                  >
+                    ×
+                  </button>
+                }
+              >
+                {pull
+                  ? `${link.device_label} will check for guardian alerts every few hours and when you open the Fedi app.`
+                  : `${link.device_label} will now get guardian alerts.`}
+              </Banner>
+            </div>
+          )}
+          {link && (
+            <section className={terminal || inactive ? styles.cardStopped : styles.card}>
+              <header className={styles.phoneHead}>
+                {phoneIcon}
 
-                  <div>
-                    <h2 className={styles.strongTitle}>{link.device_label}</h2>
+                <div>
+                  <h2 className={styles.strongTitle}>{link.device_label}</h2>
 
-                    <p className={styles.note}>Fedi app</p>
-                  </div>
-                  {terminal ? (
-                    <Chip tone="warn">Notifications stopped</Chip>
-                  ) : inactive ? (
-                    <Chip tone="warn">Not reaching your phone</Chip>
-                  ) : (
-                    <Chip tone="ok">Notifications active</Chip>
-                  )}
-                </header>
-                {inactive && (
-                  <div role="alert">
-                    <Banner variant="warn" title="Open the Fedi app on your phone">
-                      Alerts are not reaching {link.device_label}. Opening the Fedi app reconnects
-                      it, and alerts resume on their own.
-                    </Banner>
-                  </div>
+                  <p className={styles.note}>Fedi app</p>
+                </div>
+                {terminal ? (
+                  <Chip tone="warn">Notifications stopped</Chip>
+                ) : inactive ? (
+                  <Chip tone="warn">Not reaching your phone</Chip>
+                ) : awaitingCheck ? (
+                  <Chip tone="neutral">Waiting for your phone</Chip>
+                ) : pull ? (
+                  // The MG cannot tell whether the phone still checks or shows
+                  // alerts, so it claims only the link; "Last checked" is the fact.
+                  <Chip tone="neutral">Linked</Chip>
+                ) : (
+                  <Chip tone="ok">Notifications active</Chip>
                 )}
-                {terminal && (
-                  <div role="alert">
-                    <Banner variant="warn" title="Your phone stopped getting alerts">
-                      The Fedi app was reinstalled or linked to another guardian.
-                    </Banner>
-                  </div>
-                )}
+              </header>
+              {inactive && (
+                <div role="alert">
+                  <Banner variant="warn" title="Open the Fedi app on your phone">
+                    Alerts are not reaching {link.device_label}. Opening the Fedi app reconnects it,
+                    and alerts resume on their own.
+                  </Banner>
+                </div>
+              )}
+              {terminal && (
+                <div role="alert">
+                  <Banner variant="warn" title="Your phone stopped getting alerts">
+                    The Fedi app was reinstalled or linked to another guardian.
+                  </Banner>
+                </div>
+              )}
 
-                <dl className={styles.kv}>
+              <dl className={styles.kv}>
+                <div className={styles.kvRow}>
+                  <dt className={styles.kvLabel}>Linked since</dt>
+
+                  <dd className={styles.kvValue}>{formatLocalDay(link.linked_at)}</dd>
+                </div>
+
+                {pull ? (
                   <div className={styles.kvRow}>
-                    <dt className={styles.kvLabel}>Linked since</dt>
+                    <dt className={styles.kvLabel}>Last checked</dt>
 
-                    <dd className={styles.kvValue}>{formatLocalDay(link.linked_at)}</dd>
+                    <dd className={styles.kvValue}>
+                      {link.last_checked_at != null
+                        ? formatLocalMoment(link.last_checked_at)
+                        : 'Not yet'}
+                    </dd>
                   </div>
-
+                ) : (
                   <div className={styles.kvRow}>
                     <dt className={styles.kvLabel}>Last notification</dt>
 
@@ -195,134 +211,113 @@ export const GuardianLink = (_props: GuardianLinkProps) => {
                         : 'None yet'}
                     </dd>
                   </div>
-                </dl>
-                {terminal && !offer && (
-                  <div className={styles.actions}>
-                    <Button onClick={handleCreate} disabled={busy}>
-                      Reconnect phone
-                    </Button>
-                  </div>
                 )}
-                {!terminal && unlinkAsked !== link.linked_at && (
-                  <div className={styles.actions}>
-                    <Button variant="secondary" onClick={handleTest} disabled={busy}>
-                      <span className={styles.buttonIcon}>
-                        {bellIcon}
-                        Send a test alert
-                      </span>
-                    </Button>
+              </dl>
+              {terminal && !offer && (
+                <div className={styles.actions}>
+                  <Button onClick={handleCreate} disabled={busy}>
+                    Reconnect phone
+                  </Button>
+                </div>
+              )}
+              {!terminal && unlinkAsked !== link.linked_at && (
+                <div className={styles.actions}>
+                  <Button
+                    variant="secondary"
+                    onClick={() => setUnlinkAsked(link.linked_at)}
+                    disabled={busy}
+                  >
+                    Unlink
+                  </Button>
+                </div>
+              )}
+              {!terminal && unlinkAsked === link.linked_at && (
+                <div className={styles.confirm}>
+                  <p className={styles.confirmText}>
+                    Unlink {link.device_label}? It stops getting alerts from this guardian.
+                  </p>
 
+                  <div className={styles.actions}>
                     <Button
                       variant="secondary"
-                      onClick={() => setUnlinkAsked(link.linked_at)}
+                      onClick={() => setUnlinkAsked(null)}
                       disabled={busy}
                     >
+                      Cancel
+                    </Button>
+
+                    <Button variant="danger" onClick={handleRevoke} disabled={busy}>
                       Unlink
                     </Button>
                   </div>
-                )}
-                {!terminal && unlinkAsked === link.linked_at && (
-                  <div className={styles.confirm}>
-                    <p className={styles.confirmText}>
-                      Unlink {link.device_label}? It stops getting alerts from this guardian.
-                    </p>
+                </div>
+              )}
+            </section>
+          )}
+          {offer && (
+            <section className={styles.card}>
+              <h2 className={styles.cardTitle}>
+                {terminal ? 'Reconnect your phone' : 'Link your phone'}
+              </h2>
 
-                    <div className={styles.actions}>
-                      <Button
-                        variant="secondary"
-                        onClick={() => setUnlinkAsked(null)}
-                        disabled={busy}
-                      >
-                        Cancel
-                      </Button>
-
-                      <Button variant="danger" onClick={handleRevoke} disabled={busy}>
-                        Unlink
-                      </Button>
-                    </div>
-                  </div>
-                )}
-                {testMessage && unlinkAsked !== link.linked_at && (
-                  <p role="status" className={styles.note}>
-                    {testMessage}
-                  </p>
-                )}
-              </section>
-            )}
-            {offer && (
-              <section className={styles.card}>
-                <h2 className={styles.cardTitle}>
-                  {terminal ? 'Reconnect your phone' : 'Link your phone'}
-                </h2>
-
-                <div className={styles.split}>
-                  <div className={styles.qrBox}>
-                    <QRCodeSVG
-                      value={offer.uri}
-                      size={168}
-                      marginSize={1}
-                      role="img"
-                      aria-label="Guardian link QR code"
-                    />
-                  </div>
-
-                  <ol className={styles.rows} aria-label="Link steps">
-                    {LINK_STEPS.map((step, index) => (
-                      <li key={step.title} className={styles.row}>
-                        <span className={styles.stepNumber} aria-hidden="true">
-                          {index + 1}
-                        </span>
-
-                        <div className={styles.stepBody}>
-                          <h3 className={styles.stepTitle}>{step.title}</h3>
-
-                          <p className={styles.note}>{step.detail}</p>
-                        </div>
-                      </li>
-                    ))}
-                  </ol>
+              <div className={styles.split}>
+                <div className={styles.qrBox}>
+                  <QRCodeSVG
+                    value={offer.uri}
+                    size={168}
+                    marginSize={1}
+                    role="img"
+                    aria-label="Guardian link QR code"
+                  />
                 </div>
 
-                {link && (
-                  <p className={styles.note}>
-                    {terminal
-                      ? 'Scanning it replaces this phone and the warning goes away.'
-                      : 'Scanning it replaces this phone.'}
-                  </p>
-                )}
-              </section>
-            )}
-            {wantsOffer && !createFailed && (
-              <section className={styles.card}>
-                <div className={styles.empty}>
-                  {phoneIcon}
+                <ol className={styles.rows} aria-label="Link steps">
+                  {LINK_STEPS.map((step, index) => (
+                    <li key={step.title} className={styles.row}>
+                      <span className={styles.stepNumber} aria-hidden="true">
+                        {index + 1}
+                      </span>
 
-                  <h2 className={styles.strongTitle}>No phone linked</h2>
+                      <div className={styles.stepBody}>
+                        <h3 className={styles.stepTitle}>{step.title}</h3>
 
-                  <p className={styles.emptyText} role="status">
-                    Getting a code for your phone…
-                  </p>
-                </div>
-              </section>
-            )}
-            {error && (
-              <p role="alert" className={styles.error}>
-                {error}
-              </p>
-            )}
-            {notifiedAbout}
-          </div>
-        ) : (
-          <section className={styles.card}>
-            <div className={styles.empty}>
-              {phoneIcon}
+                        <p className={styles.note}>{step.detail}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </div>
 
-              <h2 className={styles.strongTitle}>Mobile notifications aren't available</h2>
+              {link && (
+                <p className={styles.note}>
+                  {terminal
+                    ? 'Scanning it replaces this phone and the warning goes away.'
+                    : 'Scanning it replaces this phone.'}
+                </p>
+              )}
+            </section>
+          )}
+          {wantsOffer && !createFailed && (
+            <section className={styles.card}>
+              <div className={styles.empty}>
+                {phoneIcon}
 
-              <p className={styles.emptyText}>This network has no push gateway for the Fedi app.</p>
-            </div>
-          </section>
-        ))}
+                <h2 className={styles.strongTitle}>No phone linked</h2>
+
+                <p className={styles.emptyText} role="status">
+                  Getting a code for your phone…
+                </p>
+              </div>
+            </section>
+          )}
+          {error && (
+            <p role="alert" className={styles.error}>
+              {error}
+            </p>
+          )}
+          {notifiedAbout(!link || pull)}
+        </div>
+      )}
     </QuerySurface>
   );
 };
