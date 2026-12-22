@@ -161,6 +161,7 @@ fn policy_reader_derives_a_view_from_the_consensus_meta_map() {
             send_ppm: 1_000,
             recipients,
             our_share: Some((3, 4)),
+            fedi_min_fee_ppm: None,
             live_policy_matches: false,
         }
     );
@@ -226,6 +227,7 @@ fn share_policy_requires_the_live_split_and_our_compiled_weight() {
         send_ppm: 1_000,
         recipients: String::new(),
         our_share: Some((GUARDIAN_RECIPIENT_WEIGHT, 7)),
+        fedi_min_fee_ppm: None,
         live_policy_matches: true,
     };
     assert!(expected.share_matches_policy());
@@ -235,6 +237,7 @@ fn share_policy_requires_the_live_split_and_our_compiled_weight() {
             send_ppm: 1_000,
             recipients: String::new(),
             our_share: Some((GUARDIAN_RECIPIENT_WEIGHT, 7)),
+            fedi_min_fee_ppm: None,
             live_policy_matches: false,
         }
         .share_matches_policy()
@@ -244,6 +247,7 @@ fn share_policy_requires_the_live_split_and_our_compiled_weight() {
             send_ppm: 1_000,
             recipients: String::new(),
             our_share: None,
+            fedi_min_fee_ppm: None,
             live_policy_matches: true,
         }
         .share_matches_policy()
@@ -579,5 +583,20 @@ fn only_the_published_minimum_for_fedis_account_is_admitted() {
     assert!(matches!(
         unset.validate_fedi_min_fee(&value(fedi.id(), 100), &fields),
         Err(FeePolicyError::FediMinFeeAccount)
+    ));
+}
+
+#[test]
+fn the_operator_view_carries_fedis_recorded_minimum() {
+    let fedi = account(0x31);
+    let mut fields = fee_fields(4, &fedi, Some(FediMinFee::new(fedi.id(), 100)));
+    fields.insert(SEND_PPM_META_KEY.to_owned(), "100".into());
+    assert!(matches!(
+        fee_policy_from_meta(&fields, account(1).id(), true).unwrap(),
+        FeePolicy::Configured {
+            our_share: Some((1, 9)),
+            fedi_min_fee_ppm: Some(100),
+            ..
+        }
     ));
 }

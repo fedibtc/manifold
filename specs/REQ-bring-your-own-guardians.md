@@ -63,6 +63,10 @@ unchanged.
   apply to code-based federations as well. The fee is explained as supporting
   privacy-preserving diagnostics, access to the Fedi-verified guardian pool
   when used, and protocol improvements, bug fixes and security maintenance.
+  A code-based federation may set any rate down to Fedi's minimum fee (0.01%
+  of payment volume by default), where Fedi is the only recipient. A
+  Fedi-verified federation keeps its 0.15% minimum, which protects the income
+  of the guardians that Fedi verifies.
   Telemetry from MGs without a badge must not be able to degrade telemetry
   from badged MGs
   ([ARCH-cloud-mg-telemetry](./ARCH-cloud-mg-telemetry.md)).

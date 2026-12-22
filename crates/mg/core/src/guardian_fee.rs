@@ -160,6 +160,9 @@ pub enum FeePolicy {
         recipients: String,
         /// This MG's weight and the total weight, if the list names it.
         our_share: Option<(u64, u64)>,
+        /// Fedi's recorded minimum, which payers take before splitting the
+        /// rest by weight. At or below it, the other recipients earn nothing.
+        fedi_min_fee_ppm: Option<u64>,
         /// Whether the complete live policy has the canonical split implied
         /// by the current live directory and deployment account.
         live_policy_matches: bool,
@@ -404,6 +407,11 @@ pub fn fee_policy_from_meta(
             our_share: our_share_of(&recipients, ours),
             send_ppm,
             recipients,
+            fedi_min_fee_ppm: meta
+                .get(FEDI_MIN_FEE_META_FIELD_KEY)
+                .and_then(serde_json::Value::as_str)
+                .and_then(|value| FediMinFee::parse_canonical(value).ok())
+                .map(|minimum| minimum.min_ppm),
             live_policy_matches,
         }),
         _ => unreachable!("fee policy validation accepts only complete or absent values"),

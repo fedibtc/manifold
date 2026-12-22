@@ -34,6 +34,11 @@ consensus.
   key.
 - Fees split by **weighted shares** using the versioned recipient list carried
   in consensus metadata.
+- A third key, `fedi:fedi_min_fee`, guarantees Fedi a minimum share of payment
+  volume, 0.01% by default. When Fedi's weighted share is lower, Fedi receives
+  the minimum and the other recipients split the rest by weight; at or below
+  the minimum, Fedi receives the whole fee. A payer that predates the key
+  charges the same total and splits all of it by weight.
 - In the MVP policy, FA receives four shares, every guardian receives one, and
   one share is the **Guardian Verification Fee**, paid to its deployment-owned
   account. Setup payments and every other fee stream remain unchanged. The FA
@@ -43,7 +48,9 @@ consensus.
 ## Obligations on this repository
 
 1. **The FA chooses the rate, not the recipient policy.** The FA may propose
-   `0..=210,000` ppm (the payer ceiling). It cannot change the 4:1:1 split, drop a recipient,
+   `0..=210,000` ppm (the payer ceiling), subject to the published minimums. It
+   records Fedi's minimum only at the published amount and for the Guardian
+   Verification Fee account. It cannot change the 4:1:1 split, drop a recipient,
    duplicate an entitlement, or alter a weight; every MG validates the
    canonical full-account vector before casting its guardian vote. Each
    accepted account is repeated in that seat's signed post-DKG attestation.

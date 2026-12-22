@@ -920,14 +920,21 @@ pub fn guardian_fees_json(
 ) -> Value {
     let policy = match policy {
         Ok(policy) => {
-            let (configured, send_ppm, recipients, our_share) = match &policy {
-                FeePolicy::Unset => (false, None, None, None),
+            let (configured, send_ppm, recipients, our_share, fedi_min_fee_ppm) = match &policy {
+                FeePolicy::Unset => (false, None, None, None, None),
                 FeePolicy::Configured {
                     send_ppm,
                     recipients,
                     our_share,
+                    fedi_min_fee_ppm,
                     ..
-                } => (true, Some(*send_ppm), Some(recipients), *our_share),
+                } => (
+                    true,
+                    Some(*send_ppm),
+                    Some(recipients),
+                    *our_share,
+                    *fedi_min_fee_ppm,
+                ),
             };
             json!({
                 "configured": configured,
@@ -936,6 +943,7 @@ pub fn guardian_fees_json(
                 "share_matches_policy": policy.share_matches_policy(),
                 "our_weight": our_share.map(|(ours, _)| ours),
                 "total_weight": our_share.map(|(_, total)| total),
+                "fedi_min_fee_ppm": fedi_min_fee_ppm,
             })
         }
         Err(error) => json!({ "policy_error": format!("{error:#}") }),
@@ -1100,18 +1108,20 @@ pub fn seat_guardian_fee_json(
     let mut value = json!({ "remittance_account": remittance_account });
     match policy {
         Ok(policy) => {
-            let (send_ppm, our_share) = match &policy {
-                FeePolicy::Unset => (None, None),
+            let (send_ppm, our_share, fedi_min_fee_ppm) = match &policy {
+                FeePolicy::Unset => (None, None, None),
                 FeePolicy::Configured {
                     send_ppm,
                     our_share,
+                    fedi_min_fee_ppm,
                     ..
-                } => (Some(*send_ppm), *our_share),
+                } => (Some(*send_ppm), *our_share, *fedi_min_fee_ppm),
             };
             value["share_matches_policy"] = json!(policy.share_matches_policy());
             value["send_ppm"] = json!(send_ppm);
             value["our_weight"] = json!(our_share.map(|(ours, _)| ours));
             value["total_weight"] = json!(our_share.map(|(_, total)| total));
+            value["fedi_min_fee_ppm"] = json!(fedi_min_fee_ppm);
         }
         // Before DKG there is no federation to carry metadata, and an
         // unreadable value is not the same fact as an exclusion.

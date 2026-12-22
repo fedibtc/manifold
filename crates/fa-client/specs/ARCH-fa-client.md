@@ -48,8 +48,9 @@ zero; persisted with the resolved intent so it survives resume). The formation i
 fixed recipient mapping and an initial rate, while post-formation
 `propose_guardian_fees` changes only that rate under the payer-compatible
 210,000-ppm ceiling and at or above the published minimum
-carried by the admitted setup-payment event (1,500 ppm when no event has
-been admitted, never zero). That floor is the same one every MG enforces
+carried by the admitted setup-payment event (when no event has been admitted,
+1,500 ppm on the Fedi-verified path and 100 ppm on the code-based path, never
+zero). The federation's final config tells the paths apart. That floor is the same one every MG enforces
 ([`SPEC-setup-payment-federations`](../../../specs/SPEC-setup-payment-federations.md));
 refusing it here means a rate the whole fleet would vote down names its own
 reason instead of retrying to the run deadline. Serialized external intent is a
@@ -478,7 +479,11 @@ accepted limit for formations from before f+1 invites.
 Committed liquidity request bytes are unchanged.
 
 After `Formed`, `propose_guardian_fees` changes only the rate through the generic
-metadata verb. It does not resolve or resend recipient accounts. Directory and
+metadata verb. When Fedi's weighted share of the new rate would be below its
+published minimum, it first records that minimum through the same verb and
+confirms it in consensus
+([`SPEC-guardian-fee-policy`](../../mg/specs/SPEC-guardian-fee-policy.md)).
+It does not resolve or resend recipient accounts. Directory and
 recipient keys are formation-owned and generic writes carrying them revalidate
 the stored signed directory and compiled split before voting.
 
