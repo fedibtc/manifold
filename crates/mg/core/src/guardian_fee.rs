@@ -254,6 +254,8 @@ pub enum FeePolicyError {
     FediMinFeeAccount,
     #[error("the request names another minimum Fedi fee than the published one")]
     FediMinimumMismatch,
+    #[error("the request names no minimum Fedi fee, and the recorded one is not the published one")]
+    StaleFediMinimum,
     #[error("guardian-fee rate leaves Fedi's share below its published minimum")]
     BelowFediMinimum,
 }
@@ -307,14 +309,15 @@ impl FeeRequirements {
 
     /// Admit a new rate for a federation whose metadata, recipient list
     /// included, is `fields`, and add Fedi's minimum fee to them if the rate
-    /// needs it. Rate and minimum are one vote, so consensus never holds the
-    /// rate without the minimum.
+    /// needs it. The caller adds the rate to the same vote, exactly as the FA
+    /// wrote it, so consensus never holds the rate without the minimum.
     ///
     /// `requested_min` is the minimum the FA asked to record. The published one
     /// only admits or refuses the request and never shapes the vote: guardians
     /// that read different publications refuse, rather than vote for different
     /// values on one base. Without a request, from an older FA, the recorded
-    /// minimum stays as it is, and must already be enough.
+    /// minimum stays as it is, and must split the rate as the published one
+    /// would.
     ///
     /// A federation whose recipient list does not pay Fedi's account cannot
     /// record a minimum for it, so it keeps the ordinary published floor.
@@ -345,16 +348,21 @@ impl FeeRequirements {
                 .map_err(|_| FeePolicyError::FediMinFeeAccount)?;
             let recorded = fields.get(FEDI_MIN_FEE_META_FIELD_KEY);
             if requested_min.is_none() {
-                if share_is_below
-                    && recorded.and_then(|value| value.as_str()) != Some(minimum.as_str())
-                {
-                    return Err(FeePolicyError::BelowFediMinimum);
+                let recorded = recorded.and_then(serde_json::Value::as_str);
+                // A recorded minimum above the published one overpays Fedi.
+                let recorded_applies = recorded.is_some_and(|recorded| {
+                    FediMinFee::parse_canonical(recorded).map_or(true, |recorded| {
+                        fedi_share_is_below(fields, account, send_ppm, recorded.min_ppm)
+                            == Some(true)
+                    })
+                });
+                if (share_is_below || recorded_applies) && recorded != Some(minimum.as_str()) {
+                    return Err(FeePolicyError::StaleFediMinimum);
                 }
             } else if share_is_below || recorded.is_some() {
                 fields.insert(FEDI_MIN_FEE_META_FIELD_KEY.to_owned(), minimum.into());
             }
         }
-        fields.insert(SEND_PPM_META_KEY.to_owned(), send_ppm.to_string().into());
         Ok(())
     }
 }

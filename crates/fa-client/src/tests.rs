@@ -909,6 +909,8 @@ struct MgState {
     meta_call_release: Notify,
     /// Deterministic terminal metadata refusal returned by selected seats.
     meta_terminal_errors: Mutex<HashMap<usize, ManifoldGuardianError>>,
+    /// Every seat refuses the value on this base.
+    meta_value_refused_on: Mutex<Option<MetaConsensusBase>>,
     /// The minimum Fedi fee each seat knows, `None` for an MG that predates it.
     /// A seat that is not listed knows that none is published.
     seat_fee_minimums: Mutex<HashMap<usize, Option<u64>>>,
@@ -1910,6 +1912,11 @@ impl ManifoldGuardianService for TestMg {
             .cloned()
         {
             return Err(error);
+        }
+        if *self.state.meta_value_refused_on.lock().expect("test lock")
+            == Some(request.expected_base)
+        {
+            return Err(ManifoldGuardianError::MetaValueInvalid);
         }
         if self
             .state

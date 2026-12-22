@@ -226,7 +226,8 @@ generic verb.
 minimum to record with it, or zero when none is published. An MG that has read
 another value, or that is asked for another key with it, answers
 `MetaValueInvalid` before it touches the child or pins the base. Without the
-field, from an older FA, the recorded minimum stays as it is
+field, from an older FA, the recorded minimum stays as it is, and a rate that
+it would split otherwise than the published one is refused
 ([SPEC-guardian-fee-policy](./SPEC-guardian-fee-policy.md#fedis-minimum-fee)).
 MGs that predate the field ignore it. `GetStatus` reports the value an MG has
 read in its own `min_fedi_fee_ppm`; its absence identifies those older MGs.

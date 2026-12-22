@@ -2490,11 +2490,15 @@ impl SeatLoop {
             expected_base,
             |fields| {
                 if let Some(send_ppm) = send_ppm {
-                    fee_requirements.apply_rate(send_ppm, min_fedi_fee_ppm, fields, byo_guardians)
-                } else {
-                    fields.insert(key.0.clone(), serde_json::Value::String(value.0.clone()));
-                    Ok(())
+                    fee_requirements.apply_rate(
+                        send_ppm,
+                        min_fedi_fee_ppm,
+                        fields,
+                        byo_guardians,
+                    )?;
                 }
+                fields.insert(key.0.clone(), serde_json::Value::String(value.0.clone()));
+                Ok(())
             },
             "set_meta_field",
         )

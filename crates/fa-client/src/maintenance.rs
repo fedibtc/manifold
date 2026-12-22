@@ -513,8 +513,10 @@ where
             if active_base != Some(expected_base) {
                 active_base = Some(expected_base);
                 unresolved.clone_from(&all_indices);
-                guardian_errors
-                    .retain(|index, _| unsupported.contains(index) || rejected.contains_key(index));
+                // A refusal of the value may depend on the metadata it joins, so
+                // only a missing key outlives the base.
+                guardian_errors.retain(|index, _| unsupported.contains(index));
+                rejected.clear();
                 pinned_conflicts.clear();
                 outdated.clear();
                 retry_delay = run.poll_interval();

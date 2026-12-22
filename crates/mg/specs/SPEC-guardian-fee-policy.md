@@ -141,8 +141,9 @@ What an MG votes for depends only on the request and the base. The value it has
 read only admits or refuses, because guardians that voted for different objects
 on one base would each refuse another target until consensus advances or they
 restart. For the same reason, an FA that names no `F`, because it predates the
-field, never changes the recorded minimum. Its rate is refused if it needs one
-that is not already recorded at `F`.
+field, never changes the recorded minimum. Its rate is refused unless keeping
+that minimum pays Fedi what `F` would: a rate that needs `F` needs it already
+recorded, and a recorded minimum other than `F` must not apply to the rate.
 
 The MG votes only for a rate at or above its floor. The floor is `F` when all of
 these hold, and `min_fee_ppm` otherwise:

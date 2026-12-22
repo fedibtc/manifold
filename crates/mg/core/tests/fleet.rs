@@ -6083,7 +6083,7 @@ async fn guardian_fee_rate_update_preserves_partial_live_metadata() {
     seat.submit_meta_field(
         MetaConsensusBase::from_consensus(Some((0, &existing))),
         MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
-        MetaFieldValue("42".to_owned()),
+        MetaFieldValue("042".to_owned()),
         None,
         NO_FEE_FLOOR,
     )
@@ -6096,7 +6096,8 @@ async fn guardian_fee_rate_update_preserves_partial_live_metadata() {
         serde_json::from_slice(&state.meta_submissions[0]).unwrap();
     assert_eq!(
         submitted[crate::guardian_fee::SEND_PPM_META_KEY],
-        serde_json::Value::String("42".to_owned()),
+        serde_json::Value::String("042".to_owned()),
+        "guardians on other releases vote for the value exactly as requested"
     );
     assert!(!submitted.contains_key(crate::guardian_fee::REMITTANCE_ACCOUNT_META_KEY));
     fleet.shutdown().await;

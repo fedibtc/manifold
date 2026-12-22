@@ -497,7 +497,6 @@ fn applied(
         &mut fields,
         byo_guardians,
     )?;
-    assert_eq!(fields[SEND_PPM_META_KEY], send_ppm.to_string());
     Ok(fields.get(FEDI_MIN_FEE_META_FIELD_KEY).map(|value| {
         let minimum = FediMinFee::parse_canonical(value.as_str().unwrap()).unwrap();
         assert_eq!(
@@ -604,8 +603,21 @@ fn a_request_without_the_published_minimum_never_changes_the_recorded_one() {
     for recorded in [None, minimum(&fedi, 50), minimum(&account(0x32), 100)] {
         assert!(matches!(
             vote(recorded, None, 1_799),
-            Err(FeePolicyError::BelowFediMinimum)
+            Err(FeePolicyError::StaleFediMinimum)
         ));
+    }
+    // A minimum above the published one would keep overpaying Fedi.
+    for published in [0, 50] {
+        let lowered = FeeRequirements {
+            min_fedi_fee_ppm: published,
+            ..requirements(&fedi)
+        };
+        let vote = |rate| {
+            let mut fields = fee_fields(13, &fedi, minimum(&fedi, 100));
+            lowered.apply_rate(rate, None, &mut fields, false)
+        };
+        assert!(matches!(vote(1_799), Err(FeePolicyError::StaleFediMinimum)));
+        vote(1_800).unwrap();
     }
     for requested in [0, 99, 101] {
         assert!(matches!(

@@ -491,7 +491,7 @@ MGs record that minimum in the same vote when the rate needs it, and the client
 reports success only once consensus carries both. It first reads from each seat
 which minimum that seat knows and asks for votes only once a threshold would vote
 alike ([`SPEC-guardian-fee-policy`](../../mg/specs/SPEC-guardian-fee-policy.md)).
-A guardian that refuses the rate is not asked again in that run, and the run
+A guardian that refuses the rate is not asked again until the metadata changes, and the run
 fails only when too few others remain to reach the threshold.
 It does not resolve or resend recipient accounts. Directory and
 recipient keys are formation-owned and generic writes carrying them revalidate

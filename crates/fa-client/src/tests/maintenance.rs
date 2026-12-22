@@ -272,6 +272,41 @@ async fn terms_url_preserves_unrelated_fields_and_waits_for_consensus() {
 }
 
 #[tokio::test]
+async fn a_value_refused_on_an_overtaken_base_is_asked_for_again() {
+    let database = MemDatabase::new().into_database();
+    let (payments, _) = TestPayments::new();
+    let mg_state = Arc::new(MgState::default());
+    let reader = TestConsensusReader::new(mg_state.clone());
+    let client = open_client_with_reader(
+        database,
+        payments,
+        mg_state.clone(),
+        MgConfig::given_away(),
+        reader.clone(),
+    )
+    .await;
+    client
+        .create_at(intent(), locators(), options())
+        .await
+        .unwrap();
+
+    // Another write shrinks the object while the guardians refuse this one
+    // because the old object has no room for it.
+    let full = serde_json::to_vec(&serde_json::json!({"existing": "long"})).unwrap();
+    let shrunk = serde_json::to_vec(&serde_json::json!({"existing": ""})).unwrap();
+    reader.change_base_after_next_read(full.clone(), shrunk);
+    *mg_state.meta_value_refused_on.lock().expect("test lock") =
+        Some(MetaConsensusBase::from_consensus(Some((0, &full))));
+    client
+        .update_federation_metadata(
+            FederationMetadataUpdate::welcome_message("Hello members").unwrap(),
+            maintenance_options(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn rebases_the_identical_mutation_after_a_stale_wave() {
     let database = MemDatabase::new().into_database();
     let (payments, _) = TestPayments::new();
