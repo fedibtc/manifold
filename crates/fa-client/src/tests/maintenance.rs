@@ -290,6 +290,12 @@ async fn a_value_refused_on_an_overtaken_base_is_asked_for_again() {
         .await
         .unwrap();
 
+    mg_state.meta_submissions.lock().expect("test lock").clear();
+    mg_state
+        .meta_request_bases
+        .lock()
+        .expect("test lock")
+        .clear();
     // Another write shrinks the object while the guardians refuse this one
     // because the old object has no room for it.
     let full = serde_json::to_vec(&serde_json::json!({"existing": "long"})).unwrap();
@@ -304,6 +310,19 @@ async fn a_value_refused_on_an_overtaken_base_is_asked_for_again() {
         )
         .await
         .unwrap();
+
+    let refused = MetaConsensusBase::from_consensus(Some((0, &full)));
+    assert_eq!(
+        mg_state
+            .meta_request_bases
+            .lock()
+            .expect("test lock")
+            .iter()
+            .filter(|(_, base)| *base == refused)
+            .count(),
+        usize::from(MIN_FEDERATION_SIZE),
+        "every guardian refused the value on the old base"
+    );
 }
 
 #[tokio::test]
