@@ -159,6 +159,24 @@ impl ManifoldGuardianRpc {
             .unwrap_or(DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM)
     }
 
+    /// What a changed guardian fee must satisfy right now.
+    fn fee_requirements(&self) -> crate::guardian_fee::FeeRequirements {
+        crate::guardian_fee::FeeRequirements {
+            min_send_ppm: self.min_guardian_fee_ppm(),
+            min_fedi_fee_ppm: self
+                .setup_payment_policy
+                .borrow()
+                .as_ref()
+                .and_then(AdmittedSetupPaymentFederations::min_fedi_fee_ppm)
+                .unwrap_or(0),
+            fedi_account: self
+                .fleet
+                .config()
+                .guardian_verification_fee_account
+                .clone(),
+        }
+    }
+
     /// Supply the trust-material inputs once the endpoint and Nostr runtime
     /// exist. Ignores a second call rather than panicking: binding twice is a
     /// wiring mistake, not a reason to take the daemon down after it is
@@ -756,6 +774,7 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
                 .report()
                 .await
                 .map_err(|err| map_seat_error("get_status", err))?;
+            let min_fedi_fee_ppm = Some(self.fee_requirements().min_fedi_fee_ppm);
             // Project onto the canonical wire status. The payment placeholders
             // (deadlines, grace) are 0.1 wire constants and live here, not in the
             // fleet.
@@ -770,6 +789,7 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
                             note: None,
                         }),
                         seat_health: None,
+                        min_fedi_fee_ppm,
                     });
                 }
             };
@@ -807,6 +827,7 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
                 status,
                 detail,
                 seat_health: Some(health),
+                min_fedi_fee_ppm,
             })
         })
         .await
@@ -883,11 +904,19 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
                 .map_err(|err| map_seat_error("set_meta_field", err))?;
             seat.reject_decommissioned()
                 .map_err(|err| map_seat_error("set_meta_field", err))?;
+            let fee_requirements = self.fee_requirements();
+            if request.min_fedi_fee_ppm.is_some_and(|requested| {
+                request.key.0 != crate::guardian_fee::SEND_PPM_META_KEY
+                    || requested != fee_requirements.min_fedi_fee_ppm
+            }) {
+                return Err(ManifoldGuardianError::MetaValueInvalid);
+            }
             seat.submit_meta_field(
                 request.expected_base,
                 request.key.clone(),
                 request.value.clone(),
-                self.min_guardian_fee_ppm(),
+                request.min_fedi_fee_ppm,
+                fee_requirements,
             )
             .await
             .map_err(|err| map_seat_error("set_meta_field", err))?;
@@ -926,7 +955,7 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
                 request.seat_bindings.clone(),
                 request.fa_fee_account.clone().into_account(),
                 request.send_ppm,
-                self.min_guardian_fee_ppm(),
+                self.fee_requirements(),
                 guardian_verification_fee_account.as_account().clone(),
             )
             .await

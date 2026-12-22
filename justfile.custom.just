@@ -1,5 +1,9 @@
 # Local project-specific just recipes.
 
+# The recipes run what they build from ./target. The monorepo's dev shell points
+# CARGO_BUILD_TARGET_DIR at fedi/target-nix; CARGO_TARGET_DIR wins over it.
+export CARGO_TARGET_DIR := env("CARGO_TARGET_DIR", justfile_directory() / "target")
+
 # The nix image is tagged with the workspace version, so derive it here rather
 # than hardcoding a tag that silently goes stale on the next version bump.
 flip_version := `sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1`

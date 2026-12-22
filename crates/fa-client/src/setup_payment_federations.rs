@@ -51,6 +51,17 @@ impl AdmittedSetupPaymentFederation {
     }
 }
 
+/// The guardian-fee minimums Fedi publishes, in ppm of payment volume.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GuardianFeeMinimums {
+    /// The lowest rate, except where `min_fedi_fee_ppm` replaces it.
+    pub min_send_ppm: u64,
+
+    /// Fedi's own minimum share, if one is published. It is also the lowest
+    /// rate for a federation whose ambassador brought the guardians.
+    pub min_fedi_fee_ppm: Option<u64>,
+}
+
 impl<I, P, N, F, C> FaClient<I, P, N, F, C>
 where
     I: FaIdentity,
@@ -80,6 +91,36 @@ where
         let run = DriverRun::new(options, deadline, &lease);
         let result = self.refresh_setup_payment_federations(run).await;
         finish_driver_run(result, self.inner.store.release_driver_lease(lease).await)
+    }
+
+    /// The published guardian-fee minimums, for a fee screen to show before
+    /// the ambassador picks a rate.
+    ///
+    /// Asks the relays for a newer publication first. If that fails, or another
+    /// operation is running, the retained publication answers instead.
+    pub async fn guardian_fee_minimums(
+        &self,
+        options: crate::FormationRunOptions,
+    ) -> GuardianFeeMinimums {
+        if let Err(error) = self.refresh_guardian_fee_minimums(options).await {
+            tracing::warn!(%error, "showing the retained guardian-fee minimums");
+        }
+        GuardianFeeMinimums {
+            min_send_ppm: self.min_guardian_fee_ppm().await,
+            min_fedi_fee_ppm: self.min_fedi_fee_ppm().await,
+        }
+    }
+
+    async fn refresh_guardian_fee_minimums(
+        &self,
+        options: crate::FormationRunOptions,
+    ) -> FaResult<()> {
+        let _run = self.inner.run_guard.try_lock().map_err(|_| FaError::Busy)?;
+        options.validate_for_start(&self.inner.store)?;
+        let (deadline, lease) = start_driver_run(&self.inner.store, options).await?;
+        self.refresh_published_fees(DriverRun::new(options, deadline, &lease))
+            .await;
+        finish_driver_run(Ok(()), self.inner.store.release_driver_lease(lease).await)
     }
 
     /// Whether MGs start a guardian transfer now: the effective feature
@@ -170,19 +211,41 @@ where
     /// [`DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM`], never zero. Only a publication
     /// Fedi actually signed can lower it below that default.
     pub(crate) async fn min_guardian_fee_ppm(&self) -> u64 {
-        let Some(publisher) = self.inner.setup_payment_publisher else {
-            return DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM;
-        };
-        self.inner
-            .store
-            .load_setup_payment_federations_event()
+        self.durable_setup_payment_event()
             .await
-            .and_then(|event| {
-                restore_durably_admitted_setup_payment_federations_event(&event, publisher).ok()
-            })
             .map_or(DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM, |admitted| {
                 admitted.set().min_fee_ppm()
             })
+    }
+
+    /// Fedi's minimum share of payment volume, in ppm, if one is published.
+    /// Read like [`Self::min_guardian_fee_ppm`].
+    pub(crate) async fn min_fedi_fee_ppm(&self) -> Option<u64> {
+        self.durable_setup_payment_event()
+            .await?
+            .set()
+            .min_fedi_fee_ppm()
+    }
+
+    /// Bring the published fee minimums up to date if the relays answer. A
+    /// federation formed without a setup payment may never have fetched them.
+    /// On failure the retained publication stands.
+    pub(crate) async fn refresh_published_fees(&self, run: DriverRun<'_>) {
+        if let Some(publisher) = self.inner.setup_payment_publisher
+            && let Err(error) = self.refresh_setup_payment_policy(publisher, run).await
+        {
+            tracing::warn!(%error, "could not refresh the published guardian-fee minimums");
+        }
+    }
+
+    async fn durable_setup_payment_event(&self) -> Option<AdmittedSetupPaymentFederationsEvent> {
+        let publisher = self.inner.setup_payment_publisher?;
+        let event = self
+            .inner
+            .store
+            .load_setup_payment_federations_event()
+            .await?;
+        restore_durably_admitted_setup_payment_federations_event(&event, publisher).ok()
     }
 
     /// Validate one consumer-selected payer against authenticated policy and

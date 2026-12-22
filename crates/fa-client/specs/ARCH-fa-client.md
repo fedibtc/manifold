@@ -49,7 +49,10 @@ fixed recipient mapping and an initial rate, while post-formation
 `propose_guardian_fees` changes only that rate under the payer-compatible
 210,000-ppm ceiling and at or above the published minimum
 carried by the admitted setup-payment event (1,500 ppm when no event has
-been admitted, never zero). That floor is the same one every MG enforces
+been admitted, never zero). While that event also publishes Fedi's minimum fee,
+a federation on the code-based path, told apart by its final config, may go down
+to that minimum instead. The call first tries to refresh the event and falls
+back to the retained one. That floor is the same one every MG enforces
 ([`SPEC-setup-payment-federations`](../../../specs/SPEC-setup-payment-federations.md));
 refusing it here means a rate the whole fleet would vote down names its own
 reason instead of retrying to the run deadline. Serialized external intent is a
@@ -202,7 +205,11 @@ valid empty stop set and zero-balance members, so a consumer can combine it
 with joined wallet state for selection/refill UI. Ids alone describe only the
 members a consumer has already joined, because an id cannot be turned back
 into an invite; a consumer that offers joining an unjoined member needs the
-join material the publication already carries. Operations that need a payer
+join material the publication already carries. The public
+`guardian_fee_minimums` query returns the fee minimums of the same publication
+for a fee screen. It always answers: with the retained publication when the
+relays do not, and with the default minimum when nothing is retained.
+Operations that need a payer
 check its policy membership, which rejects the empty set, before consulting the
 wallet: a payer the policy removed requires reauthorization even while the
 wallet cannot answer, and a wallet failure for an admitted payer stays a
@@ -478,7 +485,15 @@ accepted limit for formations from before f+1 invites.
 Committed liquidity request bytes are unchanged.
 
 After `Formed`, `propose_guardian_fees` changes only the rate through the generic
-metadata verb. It does not resolve or resend recipient accounts. Directory and
+metadata verb. The caller passes the published Fedi minimum the ambassador
+reviewed, and gets `GuardianFeeMinimumChanged` if another one is published. The
+MGs record that minimum in the same vote when the rate needs it, and the client
+reports success only once consensus carries both. It first reads from each seat
+which minimum that seat knows and asks for votes only once a threshold would vote
+alike ([`SPEC-guardian-fee-policy`](../../mg/specs/SPEC-guardian-fee-policy.md)).
+A guardian that refuses the rate is not asked again until the metadata changes, and the run
+fails only when too few others remain to reach the threshold.
+It does not resolve or resend recipient accounts. Directory and
 recipient keys are formation-owned and generic writes carrying them revalidate
 the stored signed directory and compiled split before voting.
 

@@ -4,8 +4,22 @@ use crate::{
     RpcError, RpcResult,
     frame::{RequestFrame, ResponseFrame, WIRE_VERSION},
 };
-use iroh::endpoint::{Connection, ReadToEndError};
+use iroh::{
+    Endpoint,
+    endpoint::{Connection, ReadToEndError},
+};
 use serde::{Serialize, de::DeserializeOwned};
+
+/// Refuses every connection dialed to `endpoint`, until it closes.
+///
+/// Run this for a long-lived endpoint that only dials out. iroh queues incoming
+/// attempts, up to a high cap, until something takes them, so without this the
+/// attempts and their packets pile up in memory.
+pub async fn refuse_incoming(endpoint: Endpoint) {
+    while let Some(incoming) = endpoint.accept().await {
+        incoming.refuse();
+    }
+}
 
 /// Low-level client for making encoded RPC calls over an existing iroh connection.
 #[derive(Debug, Clone)]
@@ -128,12 +142,18 @@ fn map_response_read_error(error: ReadToEndError) -> RpcError {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use iroh::{
+        Endpoint,
+        endpoint::{RelayMode, presets},
+    };
     use serde::{Deserialize, Serialize};
 
     use crate::RpcError;
     use crate::frame::{RequestFrame, ResponseFrame};
 
-    use super::{decode, encode, remote_error};
+    use super::{decode, encode, refuse_incoming, remote_error};
 
     /// Released servers answer a method they do not have with this exact
     /// text. The client must recognize it for the called method only.
@@ -152,6 +172,33 @@ mod tests {
             remote_error("get_version", "request did not finish".to_owned()),
             RpcError::Remote(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_dial_to_a_client_only_endpoint_is_refused() {
+        async fn local() -> Endpoint {
+            Endpoint::builder(presets::N0)
+                .relay_mode(RelayMode::Disabled)
+                .bind()
+                .await
+                .unwrap()
+        }
+        let client_only = local().await;
+        tokio::spawn(refuse_incoming(client_only.clone()));
+
+        let dialer = local().await;
+        let attempt = dialer.connect(client_only.addr(), b"test");
+        let error = tokio::time::timeout(Duration::from_secs(10), attempt)
+            .await
+            .expect("refused, not left waiting")
+            .unwrap_err();
+        assert!(
+            format!("{error:?}").to_lowercase().contains("refused"),
+            "{error:?}"
+        );
+
+        client_only.close().await;
+        dialer.close().await;
     }
 
     #[test]

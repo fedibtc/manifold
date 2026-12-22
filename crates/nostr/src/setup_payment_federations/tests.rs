@@ -25,6 +25,7 @@ fn content(invites: &[&str]) -> String {
         ),
         unbadged_telemetry_registration_url: None,
         min_fee_ppm: DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
+        min_fedi_fee_ppm: None,
         legacy_features: fedi_decentralized_domain::FeaturePolicy {
             mg_version: "0.1.0".parse().expect("valid MG version"),
             min_uptime_percent: None,

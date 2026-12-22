@@ -22,7 +22,7 @@ The display, terms, and fee keys are:
 | `fedi:federation_icon_url` | Wallet icon | At most 65,536 bytes; trimmed nonempty HTTP(S), at most 2,048 bytes, public host, and no controls. The original URL string is submitted. |
 | `fedi:welcome_message` | Wallet description | At most 65,536 bytes; trimmed nonempty value at most 500 bytes with control, bidirectional-control, and zero-width characters refused. |
 | `fedi:tos_url` | Terms document | Caller-supplied URL, with the same HTTP(S), public-host, length, and control-character checks as the icon URL. The original string is submitted. |
-| `fedi:guardian_fee_send_ppm` | Post-formation fee rate | Canonical decimal in the payer range and at or above the currently published floor. |
+| `fedi:guardian_fee_send_ppm` | Post-formation fee rate | Canonical decimal in the payer range and at or above the currently published floor for this kind of federation. The MG adds `fedi:fedi_min_fee` to the same vote when [Fedi's minimum fee](./SPEC-guardian-fee-policy.md#fedis-minimum-fee) needs it; the FA cannot write that key. |
 
 The Fedi app settings are the federation meta keys the Fedi app reads to
 change behavior and that an FA may own. Each is shared as

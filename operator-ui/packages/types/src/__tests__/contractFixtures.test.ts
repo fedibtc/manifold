@@ -687,7 +687,8 @@ const readGuardianFee = {
   share_matches_policy: true,
   send_ppm: 1_000,
   our_weight: 1,
-  total_weight: 1
+  total_weight: 1,
+  fedi_min_fee_ppm: 100
 };
 
 // The three distinct failures/successes: no derivable account, an account whose
@@ -817,7 +818,8 @@ const mgGuardianFeesMirror = {
     recipients: RECIPIENTS,
     share_matches_policy: true,
     our_weight: 1,
-    total_weight: 1
+    total_weight: 1,
+    fedi_min_fee_ppm: 100
   },
   remittances: [
     {

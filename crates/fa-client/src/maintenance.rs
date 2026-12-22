@@ -5,21 +5,22 @@ use std::time::Duration;
 
 use fedi_decentralized_nostr_clients::FaNostrClient;
 use fedi_decentralized_service_manifold_guardian::{
-    FaId, FederationMetadataUpdate, GatewayApiUrl, ManifoldGuardianError, ManifoldGuardianService,
-    MetaConsensusBase, MetaFieldKey, MetaFieldValue, RegisterGatewayRequest,
+    FaId, FederationMetadataUpdate, GatewayApiUrl, GetStatusRequest, ManifoldGuardianError,
+    ManifoldGuardianService, MetaConsensusBase, MetaFieldKey, MetaFieldValue,
+    RegisterGatewayRequest, Timestamp,
 };
 use fedimint_core::runtime::Instant;
 use futures::stream::{FuturesUnordered, StreamExt as _};
 
 use crate::formation::{
-    DriverRun, FormationRunOptions, FormationRunOptionsConfig, FormationTimingField,
+    DriverRun, FeeMinimum, FormationRunOptions, FormationRunOptionsConfig, FormationTimingField,
     InvalidFormationRunOptions, MetaFieldSubmission, MetaFieldSubmissionError, SeatSession,
-    finish_driver_run, meta_field_matches, sleep_for_retry, snapshot_meta_consensus,
+    finish_driver_run, meta_field_matches, now_secs, sleep_for_retry, snapshot_meta_consensus,
     start_driver_run, validate_consensus_metadata_size,
 };
 use crate::{
     FaClient, FaError, FaIdentity, FaPayments, FaResult, FaStatus, FederationConsensusReader,
-    FormationFreshness, ManifoldGuardianConnector,
+    FederationConsensusSnapshot, FormationFreshness, ManifoldGuardianConnector,
 };
 
 const MAINTENANCE_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
@@ -394,14 +395,24 @@ where
         let (deadline, lease) = start_driver_run(&self.inner.store, options).await?;
         let run = DriverRun::new(options, deadline, &lease);
         let (key, value) = update.into_field();
-        let result = self.update_meta_field_pinned(key, value, fa_id, run).await;
+        let result = self
+            .update_meta_field_pinned(key, value, None, fa_id, run)
+            .await;
         finish_driver_run(result, self.inner.store.release_driver_lease(lease).await)
     }
 
+    /// `fee_minimum` accompanies a guardian-fee rate: the guardians record it in
+    /// the same vote if the rate needs it, and success then also requires the
+    /// readback to carry it. A rate goes only to guardians that would vote for
+    /// the same metadata, and only once those can reach the threshold: a vote
+    /// binds a guardian to its target for this base, so a minority vote would
+    /// block every later change. A guardian that refuses the rate, such as one
+    /// from the public pool, does not stop the others.
     pub(crate) async fn update_meta_field_pinned(
         &self,
         key: MetaFieldKey,
         value: MetaFieldValue,
+        fee_minimum: Option<FeeMinimum>,
         fa_id: FaId,
         run: DriverRun<'_>,
     ) -> FaResult<()> {
@@ -411,12 +422,25 @@ where
             .iter()
             .map(|seat| seat.index)
             .collect::<BTreeSet<_>>();
+        let updated = |meta_value: Option<&[u8]>| -> FaResult<bool> {
+            Ok(meta_field_matches(meta_value, &key, &value)?
+                && match &fee_minimum {
+                    Some(minimum) => minimum.is_recorded(meta_value)?,
+                    None => true,
+                })
+        };
         let mut active_base = None;
         let mut unresolved = all_indices.clone();
         let mut guardian_errors = BTreeMap::new();
         // Key support does not depend on the metadata base. Retry these seats
         // only on a later invocation, after their operators may have upgraded.
         let mut unsupported = BTreeSet::new();
+        // Seats whose policy refused the rate. Enough others may still agree, so
+        // these too are retried only on a later invocation.
+        let mut rejected = BTreeMap::new();
+        // Seats that predate Fedi's minimum fee, while the vote on the active
+        // base has to record it or needs the lower floor that comes with it.
+        let mut outdated = BTreeSet::new();
         // Seats that answered `MetaTargetConflict` for the active base: their
         // live target pin names a different value, so same-base retries
         // are refused work. They stay unresolved (the diagnosis survives into
@@ -468,7 +492,7 @@ where
                     max_bytes: error.max_bytes,
                 }
             })?;
-            if meta_field_matches(snapshot.meta_value.as_deref(), &key, &value)? {
+            if updated(snapshot.meta_value.as_deref())? {
                 return Ok(());
             }
 
@@ -489,14 +513,22 @@ where
             if active_base != Some(expected_base) {
                 active_base = Some(expected_base);
                 unresolved.clone_from(&all_indices);
+                // A refusal of the value may depend on the metadata it joins, so
+                // only a missing key outlives the base.
                 guardian_errors.retain(|index, _| unsupported.contains(index));
+                rejected.clear();
                 pinned_conflicts.clear();
+                outdated.clear();
                 retry_delay = run.poll_interval();
             }
 
             let submit_rows = unresolved
                 .difference(&pinned_conflicts)
-                .filter(|index| !unsupported.contains(*index))
+                .filter(|index| {
+                    !unsupported.contains(*index)
+                        && !rejected.contains_key(*index)
+                        && !outdated.contains(*index)
+                })
                 .copied()
                 .collect::<BTreeSet<_>>();
             let mut sessions = Vec::with_capacity(submit_rows.len());
@@ -512,9 +544,52 @@ where
                 }
             }
 
-            let mut terminal_rejections = BTreeMap::new();
+            // Seats that read another publication than this FA.
+            let mut out_of_step = 0;
+            if let Some(minimum) = &fee_minimum {
+                let needs_update = minimum.send_ppm < minimum.min_send_ppm
+                    || !minimum.is_recorded(snapshot.meta_value.as_deref())?;
+                let mut agreeing = BTreeSet::new();
+                for (index, result) in self.read_seat_fee_minimums(&sessions, fa_id, run).await {
+                    match result {
+                        Ok(Some(ppm)) if ppm == minimum.min_fedi_fee_ppm => {
+                            agreeing.insert(index);
+                        }
+                        Ok(Some(ppm)) => {
+                            out_of_step += 1;
+                            guardian_errors
+                                .insert(index, format!("knows a minimum Fedi fee of {ppm} ppm"));
+                        }
+                        Ok(None) if needs_update => {
+                            outdated.insert(index);
+                            guardian_errors
+                                .insert(index, "predates the minimum Fedi fee".to_owned());
+                        }
+                        Ok(None) => {
+                            agreeing.insert(index);
+                        }
+                        Err(error) => {
+                            guardian_errors.insert(index, error.to_string());
+                        }
+                    }
+                }
+                let accepted = all_indices.len() - unresolved.len();
+                if accepted + agreeing.len() < threshold {
+                    agreeing.clear();
+                }
+                sessions.retain(|session| agreeing.contains(&session.index));
+            }
+
             for (index, result) in self
-                .submit_meta_field_wave(&sessions, fa_id, expected_base, &key, &value, run)
+                .submit_meta_field_wave(
+                    &sessions,
+                    fa_id,
+                    expected_base,
+                    &key,
+                    &value,
+                    fee_minimum.map(|minimum| minimum.min_fedi_fee_ppm),
+                    run,
+                )
                 .await
             {
                 match result {
@@ -560,7 +635,8 @@ where
                         guardian_errors.insert(index, MAINTENANCE_TARGET_CONFLICT.to_owned());
                     }
                     Err(MetaFieldSubmissionError::ManifoldGuardian(error)) => {
-                        terminal_rejections.insert(index, error);
+                        guardian_errors.insert(index, error.to_string());
+                        rejected.insert(index, error);
                     }
                 }
             }
@@ -577,7 +653,7 @@ where
                             max_bytes: error.max_bytes,
                         },
                     )?;
-                    if meta_field_matches(snapshot.meta_value.as_deref(), &key, &value)? {
+                    if updated(snapshot.meta_value.as_deref())? {
                         return Ok(());
                     }
                     let observed_base = MetaConsensusBase::from_consensus(
@@ -594,14 +670,33 @@ where
                 Err(error) => return Err(error),
             }
 
-            if let Some((index, reason)) = terminal_rejections.into_iter().next() {
-                return Err(FaError::MaintenanceRejected { index, reason });
+            let is_tolerated = |reason: &ManifoldGuardianError| {
+                fee_minimum.is_some() && *reason == ManifoldGuardianError::MetaValueInvalid
+            };
+            let possible = all_indices.len() - unsupported.len() - rejected.len() - outdated.len();
+            if let Some((index, reason)) = rejected
+                .iter()
+                .find(|(_, reason)| possible < threshold || !is_tolerated(reason))
+            {
+                return Err(FaError::MaintenanceRejected {
+                    index: *index,
+                    reason: reason.clone(),
+                });
             }
-            if all_indices.len() - unsupported.len() < threshold {
+            if possible < threshold {
                 return Err(FaError::MaintenanceUnsupported {
-                    unsupported: unsupported.into_iter().collect(),
+                    unsupported: unsupported.union(&outdated).copied().collect(),
                     required: threshold,
                 });
+            }
+            // Guardians poll the publication every few minutes, longer than a
+            // caller should wait here.
+            if possible - out_of_step < threshold {
+                return Err(maintenance_convergence(
+                    &unresolved,
+                    &guardian_errors,
+                    consensus_error,
+                ));
             }
             sleep_for_maintenance_retry(
                 run,
@@ -612,6 +707,44 @@ where
             )
             .await?;
         }
+    }
+
+    /// Ask each seat which minimum Fedi fee it would record.
+    async fn read_seat_fee_minimums(
+        &self,
+        sessions: &[SeatSession<F::Client>],
+        fa_id: FaId,
+        run: DriverRun<'_>,
+    ) -> Vec<(u16, FaResult<Option<u64>>)> {
+        let mut pending = sessions
+            .iter()
+            .map(|session| async move {
+                let result = async {
+                    let request = GetStatusRequest {
+                        ts: Timestamp(now_secs()?),
+                        fa_id,
+                        seat_id: session.seat_id.clone(),
+                    };
+                    let request = run
+                        .construct("signing GetStatus request", || self.sign(&request))
+                        .await?;
+                    let status = run
+                        .call("reading a guardian's minimum Fedi fee", || {
+                            Ok(session.client.get_status(request))
+                        })
+                        .await?
+                        .map_err(|error| FaError::Registry(error.to_string()))?;
+                    Ok(status.min_fedi_fee_ppm)
+                }
+                .await;
+                (session.index, result)
+            })
+            .collect::<FuturesUnordered<_>>();
+        let mut minimums = Vec::with_capacity(sessions.len());
+        while let Some(minimum) = pending.next().await {
+            minimums.push(minimum);
+        }
+        minimums
     }
 
     pub(crate) async fn connect_unresolved_formed_sessions(
@@ -657,6 +790,34 @@ where
             }
         }
         Ok(outcomes)
+    }
+
+    /// Read the formed federation's config and metadata, retrying a failed read
+    /// until the run deadline.
+    pub(crate) async fn read_maintenance_consensus(
+        &self,
+        fa_id: FaId,
+        run: DriverRun<'_>,
+    ) -> FaResult<FederationConsensusSnapshot> {
+        let authority = self.maintenance_authority(fa_id).await?;
+        let seats = authority.seats.iter().map(|seat| seat.index).collect();
+        let mut retry_delay = run.poll_interval();
+        loop {
+            let error = match self.read_formed_consensus(&authority, run).await {
+                Ok(Ok(snapshot)) => return Ok(snapshot),
+                Ok(Err(error)) => error.to_string(),
+                Err(FaError::Timeout(message)) => message,
+                Err(error) => return Err(error),
+            };
+            sleep_for_maintenance_retry(
+                run,
+                &mut retry_delay,
+                &seats,
+                &BTreeMap::new(),
+                Some(error),
+            )
+            .await?;
+        }
     }
 
     pub(crate) async fn maintenance_authority(

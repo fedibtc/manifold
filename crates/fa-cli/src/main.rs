@@ -1581,10 +1581,12 @@ async fn run_inner(
                 .context("reconcile and update federation metadata")
                 .and_then(|()| output.metadata_consensus(&field, &value, format)),
                 MaintenancePreflight::GuardianFees { send_ppm, options } => {
-                    reconcile_then_run_post_formation(
-                        client.resume(),
-                        client.propose_guardian_fees(send_ppm, options),
-                    )
+                    reconcile_then_run_post_formation(client.resume(), async {
+                        let reviewed = client.guardian_fee_minimums(options).await;
+                        client
+                            .propose_guardian_fees(send_ppm, reviewed.min_fedi_fee_ppm, options)
+                            .await
+                    })
                     .await
                     .context("reconcile and configure guardian fees")
                     .and_then(|()| output.guardian_fee_consensus(send_ppm.value(), format))

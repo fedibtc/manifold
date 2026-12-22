@@ -227,3 +227,87 @@ fn dkg_status_has_only_peer_connections() {
         serde_json::json!({ "peer_connections": [] }),
     );
 }
+
+#[test]
+fn fedi_min_fee_accepts_only_its_canonical_encoding() {
+    let minimum = FediMinFee::new(raw_account(31).id(), 100);
+    let value = minimum.canonical_string().unwrap();
+    assert_eq!(
+        value,
+        format!(
+            r#"{{"account_id":"{}","min_ppm":100,"version":1}}"#,
+            raw_account(31).id()
+        )
+    );
+    assert_eq!(FediMinFee::parse_canonical(&value), Ok(minimum));
+
+    for refused in [
+        value.replace("\"version\":1", "\"version\":2"),
+        value.replace(',', ", "),
+        value.replace('}', ",\"extra\":1}"),
+        " ".repeat(MAX_FEDI_MIN_FEE_BYTES + 1),
+        String::new(),
+    ] {
+        assert_eq!(FediMinFee::parse_canonical(&refused), Err(FediMinFeeError));
+    }
+}
+
+/// Fedi's weighted share equals 100 ppm at 100 * (guardians + 5) ppm.
+#[test]
+fn a_rate_needs_fedis_minimum_only_below_the_crossover() {
+    let fedi = raw_account(31);
+    let minimum = Some(FediMinFee::new(fedi.id(), 100));
+    for (guardians, crossover) in [(4_u8, 900), (10, 1_500), (13, 1_800), (20, 2_500)] {
+        let mut recipients = (1..=guardians)
+            .map(|byte| (raw_account(byte), 1))
+            .chain([(raw_account(30), 4), (fedi.clone(), 1)])
+            .map(|(account, weight)| GuardianFeeRecipient::new(account.try_into().unwrap(), weight))
+            .collect::<Vec<_>>();
+        recipients.sort_by_key(|recipient| recipient.account.as_account().id());
+        let list = canonical_guardian_fee_recipient_list(&recipients).unwrap();
+        let mut fields = std::collections::BTreeMap::from([(
+            GUARDIAN_FEE_RECIPIENTS_META_FIELD_KEY.to_owned(),
+            serde_json::Value::String(list),
+        )]);
+        let needed = |fields: &_, ppm| fedi_min_fee_for_rate(fields, fedi.id(), ppm, 100);
+
+        assert_eq!(needed(&fields, 100), minimum);
+        assert_eq!(needed(&fields, crossover - 1), minimum);
+        assert_eq!(needed(&fields, crossover), None);
+        assert_eq!(needed(&fields, u64::MAX), None);
+        // An account the list does not pay cannot have a minimum.
+        assert_eq!(
+            fedi_min_fee_for_rate(&fields, raw_account(32).id(), 100, 100),
+            None
+        );
+
+        // Once recorded, it follows the published value at every rate.
+        fields.insert(FEDI_MIN_FEE_META_FIELD_KEY.to_owned(), "stale".into());
+        assert_eq!(needed(&fields, crossover), minimum);
+    }
+}
+
+/// Requests from an FA that knows no minimum are byte-identical to older ones.
+#[test]
+fn an_unknown_fedi_minimum_stays_off_the_wire() {
+    let secret = secp256k1::SecretKey::from_slice(&[2; 32]).unwrap();
+    let request = SetMetaFieldRequest {
+        ts: Timestamp(1),
+        fa_id: FaId(
+            secp256k1::PublicKey::from_secret_key(&secp256k1::SECP256K1, &secret)
+                .x_only_public_key()
+                .0,
+        ),
+        seat_id: SeatId::from(crate::QuoteId([3; 32])),
+        expected_base: MetaConsensusBase::Absent,
+        key: MetaFieldKey(GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY.to_owned()),
+        value: MetaFieldValue("5000".to_owned()),
+        min_fedi_fee_ppm: None,
+    };
+    let encoded = serde_json::to_string(&request).unwrap();
+    assert!(!encoded.contains("min_fedi_fee_ppm"));
+    assert_eq!(
+        serde_json::from_str::<SetMetaFieldRequest>(&encoded).unwrap(),
+        request
+    );
+}

@@ -157,6 +157,8 @@ export type SeatGuardianFee =
       send_ppm: number | null;
       our_weight: number | null;
       total_weight: number | null;
+      // Absent from daemons that predate it; see FeePolicy.
+      fedi_min_fee_ppm?: number | null;
     };
 
 export interface PaymentFederation {
@@ -212,6 +214,9 @@ export interface FeePolicy {
   // Null when the recipient list does not provably name this MG.
   our_weight: number | null;
   total_weight: number | null;
+  // Fedi's recorded minimum, taken before the weights split the rest. Absent
+  // from daemons that predate it.
+  fedi_min_fee_ppm?: number | null;
 }
 
 export type FeePolicyRead = FeePolicy | { policy_error: string };

@@ -179,7 +179,7 @@ guardian accounts come from signed seat acceptances.
 the recipient policy already installed by formation. It accepts no FA,
 guardian, or Guardian Verification Fee account input. Omitting the rate uses
 5,000 ppm; fa-client also enforces the admitted published minimum with a
-1,500-ppm fallback.
+1,500-ppm fallback, or Fedi's published minimum fee for a code-based federation.
 
 Every maintenance command reopens the formed federation, reconciles it
 through `fa-client::resume`, and invokes the typed library operation through the

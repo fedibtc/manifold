@@ -257,6 +257,7 @@ pub async fn serve(args: Args) -> Result<(), Box<dyn Error>> {
         (None, Admission::Badged) => Endpoint::builder(presets::N0).bind().await?,
         (None, Admission::Unbadged(_)) => crate::dial_policy::bind_relay_only().await?,
     };
+    tokio::spawn(fedi_iroh_rpc::refuse_incoming(collector_endpoint.clone()));
     let journal_poller = JournalPoller::new(
         store.clone(),
         archive,

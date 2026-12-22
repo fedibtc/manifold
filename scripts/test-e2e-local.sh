@@ -46,6 +46,8 @@ case "$target_dir" in
   /*) ;;
   *) target_dir="$PWD/$target_dir" ;;
 esac
+# The monorepo's dev shell sets CARGO_BUILD_TARGET_DIR; this one wins over it.
+export CARGO_TARGET_DIR="$target_dir"
 bin_dir="$target_dir/$profile_dir"
 
 # The binaries defe spawns as resources plus the ones the e2e tests spawn

@@ -161,6 +161,7 @@ fn policy_reader_derives_a_view_from_the_consensus_meta_map() {
             send_ppm: 1_000,
             recipients,
             our_share: Some((3, 4)),
+            fedi_min_fee_ppm: None,
             live_policy_matches: false,
         }
     );
@@ -226,6 +227,7 @@ fn share_policy_requires_the_live_split_and_our_compiled_weight() {
         send_ppm: 1_000,
         recipients: String::new(),
         our_share: Some((GUARDIAN_RECIPIENT_WEIGHT, 7)),
+        fedi_min_fee_ppm: None,
         live_policy_matches: true,
     };
     assert!(expected.share_matches_policy());
@@ -235,6 +237,7 @@ fn share_policy_requires_the_live_split_and_our_compiled_weight() {
             send_ppm: 1_000,
             recipients: String::new(),
             our_share: Some((GUARDIAN_RECIPIENT_WEIGHT, 7)),
+            fedi_min_fee_ppm: None,
             live_policy_matches: false,
         }
         .share_matches_policy()
@@ -244,6 +247,7 @@ fn share_policy_requires_the_live_split_and_our_compiled_weight() {
             send_ppm: 1_000,
             recipients: String::new(),
             our_share: None,
+            fedi_min_fee_ppm: None,
             live_policy_matches: true,
         }
         .share_matches_policy()
@@ -449,4 +453,191 @@ fn the_published_minimum_gates_new_proposals_only() {
             FeePolicy::Configured { .. }
         ));
     }
+}
+
+fn fee_fields(
+    guardians: u8,
+    fedi: &Account,
+    minimum: Option<FediMinFee>,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let accounts = (1..=guardians).map(account).collect::<Vec<_>>();
+    let recipients = canonical_formation_proposal(5_000, &accounts, &account(0x30), fedi).unwrap();
+    let mut fields = std::collections::BTreeMap::from([(
+        REMITTANCE_ACCOUNT_META_KEY.to_owned(),
+        recipients.into(),
+    )]);
+    if let Some(minimum) = minimum {
+        fields.insert(
+            FEDI_MIN_FEE_META_FIELD_KEY.to_owned(),
+            minimum.canonical_string().unwrap().into(),
+        );
+    }
+    fields
+}
+
+fn requirements(fedi: &Account) -> FeeRequirements {
+    FeeRequirements {
+        min_send_ppm: 1_500,
+        min_fedi_fee_ppm: 100,
+        fedi_account: Some(fedi.clone()),
+    }
+}
+
+/// The rate and the minimum that `required` would vote for, or its refusal.
+fn applied(
+    required: &FeeRequirements,
+    send_ppm: u64,
+    fields: &std::collections::BTreeMap<String, serde_json::Value>,
+    byo_guardians: bool,
+) -> Result<Option<u64>, FeePolicyError> {
+    let mut fields = fields.clone();
+    required.apply_rate(
+        send_ppm,
+        Some(required.min_fedi_fee_ppm),
+        &mut fields,
+        byo_guardians,
+    )?;
+    Ok(fields.get(FEDI_MIN_FEE_META_FIELD_KEY).map(|value| {
+        let minimum = FediMinFee::parse_canonical(value.as_str().unwrap()).unwrap();
+        assert_eq!(
+            Some(minimum.account_id),
+            required.fedi_account.as_ref().map(Account::id)
+        );
+        minimum.min_ppm
+    }))
+}
+
+#[test]
+fn the_rate_floor_depends_on_who_brought_the_guardians() {
+    let fedi = account(0x31);
+    let fields = fee_fields(4, &fedi, None);
+    let required = requirements(&fedi);
+
+    assert_eq!(applied(&required, 100, &fields, true).unwrap(), Some(100));
+    assert!(matches!(
+        applied(&required, 99, &fields, true),
+        Err(FeePolicyError::SendPpmTooLow { minimum: 100 })
+    ));
+    assert_eq!(applied(&required, 1_500, &fields, false).unwrap(), None);
+    assert!(matches!(
+        applied(&required, 1_499, &fields, false),
+        Err(FeePolicyError::SendPpmTooLow { minimum: 1_500 })
+    ));
+}
+
+/// Unpublished, or without Fedi's account in the split, nothing changes.
+#[test]
+fn without_a_usable_fedi_minimum_the_ordinary_floor_stands() {
+    let fedi = account(0x31);
+    let fields = fee_fields(13, &fedi, None);
+    let unpublished = FeeRequirements {
+        min_fedi_fee_ppm: 0,
+        ..requirements(&fedi)
+    };
+    let no_account = FeeRequirements {
+        fedi_account: None,
+        ..requirements(&fedi)
+    };
+    let not_paid = requirements(&account(0x32));
+    for required in [unpublished, no_account, not_paid] {
+        assert!(matches!(
+            applied(&required, 1_499, &fields, true),
+            Err(FeePolicyError::SendPpmTooLow { minimum: 1_500 })
+        ));
+        assert_eq!(applied(&required, 1_500, &fields, true).unwrap(), None);
+    }
+}
+
+#[test]
+fn a_rate_below_the_crossover_records_fedis_minimum() {
+    let fedi = account(0x31);
+    let required = requirements(&fedi);
+
+    // Four guardians: Fedi's weighted share reaches 100 ppm at 900 ppm.
+    // Thirteen: at 1,800 ppm, above the ordinary floor.
+    for (guardians, crossover, byo) in [(4, 900, true), (13, 1_800, false)] {
+        let fields = fee_fields(guardians, &fedi, None);
+        assert_eq!(applied(&required, crossover, &fields, byo).unwrap(), None);
+        assert_eq!(
+            applied(&required, crossover - 1, &fields, byo).unwrap(),
+            Some(100)
+        );
+    }
+
+    // One recorded earlier follows the published value, up or down, and is
+    // kept above the crossover, where it changes no split.
+    for recorded in [50, 200] {
+        let fields = fee_fields(4, &fedi, Some(FediMinFee::new(fedi.id(), recorded)));
+        for rate in [100, 5_000] {
+            assert_eq!(applied(&required, rate, &fields, true).unwrap(), Some(100));
+            let unpublished = FeeRequirements {
+                min_fedi_fee_ppm: 0,
+                ..requirements(&fedi)
+            };
+            if rate == 5_000 {
+                assert_eq!(applied(&unpublished, rate, &fields, true).unwrap(), Some(0));
+            }
+        }
+    }
+}
+
+/// The published value decides only whether a request is admitted. What an
+/// admitted one votes for is the same on every guardian.
+#[test]
+fn a_request_without_the_published_minimum_never_changes_the_recorded_one() {
+    let fedi = account(0x31);
+    let required = requirements(&fedi);
+    let minimum = |account: &Account, ppm| Some(FediMinFee::new(account.id(), ppm));
+    let vote = |recorded, requested, rate| {
+        let mut fields = fee_fields(13, &fedi, recorded);
+        let before = fields.get(FEDI_MIN_FEE_META_FIELD_KEY).cloned();
+        required.apply_rate(rate, requested, &mut fields, false)?;
+        assert_eq!(fields.get(FEDI_MIN_FEE_META_FIELD_KEY), before.as_ref());
+        Ok::<_, FeePolicyError>(())
+    };
+
+    // Thirteen guardians: Fedi's weighted share reaches 100 ppm at 1,800 ppm.
+    vote(None, None, 1_800).unwrap();
+    vote(minimum(&fedi, 50), None, 1_800).unwrap();
+    vote(minimum(&fedi, 100), None, 1_500).unwrap();
+    for recorded in [None, minimum(&fedi, 50), minimum(&account(0x32), 100)] {
+        assert!(matches!(
+            vote(recorded, None, 1_799),
+            Err(FeePolicyError::StaleFediMinimum)
+        ));
+    }
+    // A minimum above the published one would keep overpaying Fedi.
+    for published in [0, 50] {
+        let lowered = FeeRequirements {
+            min_fedi_fee_ppm: published,
+            ..requirements(&fedi)
+        };
+        let vote = |rate| {
+            let mut fields = fee_fields(13, &fedi, minimum(&fedi, 100));
+            lowered.apply_rate(rate, None, &mut fields, false)
+        };
+        assert!(matches!(vote(1_799), Err(FeePolicyError::StaleFediMinimum)));
+        vote(1_800).unwrap();
+    }
+    for requested in [0, 99, 101] {
+        assert!(matches!(
+            vote(None, Some(requested), 5_000),
+            Err(FeePolicyError::FediMinimumMismatch)
+        ));
+    }
+}
+
+#[test]
+fn the_operator_view_carries_fedis_recorded_minimum() {
+    let fedi = account(0x31);
+    let mut fields = fee_fields(4, &fedi, Some(FediMinFee::new(fedi.id(), 100)));
+    fields.insert(SEND_PPM_META_KEY.to_owned(), "100".into());
+    assert!(matches!(
+        fee_policy_from_meta(&fields, account(1).id(), true).unwrap(),
+        FeePolicy::Configured {
+            our_share: Some((1, 9)),
+            fedi_min_fee_ppm: Some(100),
+            ..
+        }
+    ));
 }

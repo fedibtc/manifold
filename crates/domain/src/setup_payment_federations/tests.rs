@@ -48,6 +48,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
         ),
         unbadged_telemetry_registration_url: None,
         min_fee_ppm,
+        min_fedi_fee_ppm: None,
         legacy_features: crate::FeaturePolicy {
             mg_version: "0.1.0".parse().expect("valid MG version"),
             min_uptime_percent: None,
@@ -140,6 +141,41 @@ fn rejects_a_published_min_fee_ppm_above_the_payer_cap() {
     .expect_err("a minimum above the payer cap is rejected");
 
     assert_eq!(error, SetupPaymentFederationsContentError::MinFeePpmTooHigh);
+}
+
+#[test]
+fn min_fedi_fee_ppm_is_absent_until_published() {
+    let raw = content(vec![]);
+    let admitted = AdmittedSetupPaymentFederations::parse(&raw)
+        .expect("content without the field is admitted");
+    assert_eq!(admitted.min_fedi_fee_ppm(), None);
+    assert!(!String::from_utf8(raw).unwrap().contains("min_fedi_fee_ppm"));
+}
+
+#[test]
+fn admits_a_published_min_fedi_fee_ppm_from_one_to_the_minimum_rate() {
+    for value in [1, 100, crate::DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM] {
+        let raw = format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations","min_fedi_fee_ppm":{value}}}"#
+        );
+        let admitted = AdmittedSetupPaymentFederations::parse(raw.as_bytes())
+            .expect("an in-range Fedi share is admitted");
+        assert_eq!(admitted.min_fedi_fee_ppm(), Some(value));
+    }
+}
+
+#[test]
+fn rejects_a_zero_or_too_large_min_fedi_fee_ppm() {
+    for value in [0, crate::DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM + 1] {
+        let raw = format!(
+            r#"{{"version":1,"fman_version":"0.1.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations","min_fedi_fee_ppm":{value}}}"#
+        );
+        assert_eq!(
+            AdmittedSetupPaymentFederations::parse(raw.as_bytes())
+                .expect_err("an out-of-range Fedi share is refused"),
+            SetupPaymentFederationsContentError::MinFediFeePpmOutOfRange
+        );
+    }
 }
 
 fn content_with_min_uptime(field: &str) -> String {
@@ -280,6 +316,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
             telemetry_registration_url: Url(invalid.to_owned()),
             unbadged_telemetry_registration_url: None,
             min_fee_ppm: DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
+            min_fedi_fee_ppm: None,
             legacy_features: crate::FeaturePolicy {
                 mg_version: "0.1.0".parse().unwrap(),
                 min_uptime_percent: None,

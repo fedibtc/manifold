@@ -379,6 +379,15 @@ pub struct SetupPaymentFederationsContent {
     /// stay admissible.
     #[serde(default = "default_min_fee_ppm")]
     pub min_fee_ppm: u64,
+
+    /// Fedi's minimum share of payment volume, in parts per million, and so
+    /// the smallest rate a code-based federation may propose. Optional on the
+    /// wire: while it is absent there is no such minimum and `min_fee_ppm` is
+    /// every federation's floor. Publish it only once the MGs that must record
+    /// it have updated
+    /// ([`SPEC-guardian-fee-policy`](../../mg/specs/SPEC-guardian-fee-policy.md)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_fedi_fee_ppm: Option<u64>,
 }
 
 /// How an MG runs its seats' guardians.
@@ -659,6 +668,7 @@ pub struct AdmittedSetupPaymentFederations {
     telemetry_registration_url: Url,
     unbadged_telemetry_registration_url: Option<Url>,
     min_fee_ppm: u64,
+    min_fedi_fee_ppm: Option<u64>,
     features: AdmittedFeaturePolicy,
 }
 
@@ -720,6 +730,12 @@ impl AdmittedSetupPaymentFederations {
         if content.min_fee_ppm > SETUP_PAYMENT_MAX_MIN_FEE_PPM {
             return Err(SetupPaymentFederationsContentError::MinFeePpmTooHigh);
         }
+        if content
+            .min_fedi_fee_ppm
+            .is_some_and(|ppm| ppm == 0 || ppm > content.min_fee_ppm)
+        {
+            return Err(SetupPaymentFederationsContentError::MinFediFeePpmOutOfRange);
+        }
         for url in std::iter::once(&content.telemetry_registration_url)
             .chain(&content.unbadged_telemetry_registration_url)
         {
@@ -751,6 +767,7 @@ impl AdmittedSetupPaymentFederations {
             telemetry_registration_url: content.telemetry_registration_url,
             unbadged_telemetry_registration_url: content.unbadged_telemetry_registration_url,
             min_fee_ppm: content.min_fee_ppm,
+            min_fedi_fee_ppm: content.min_fedi_fee_ppm,
             features: content.legacy_features.admit()?,
         })
     }
@@ -803,6 +820,13 @@ impl AdmittedSetupPaymentFederations {
     #[must_use]
     pub fn min_fee_ppm(&self) -> u64 {
         self.min_fee_ppm
+    }
+
+    /// Return Fedi's minimum share of payment volume, in ppm, if published:
+    /// never zero and never above [`Self::min_fee_ppm`].
+    #[must_use]
+    pub fn min_fedi_fee_ppm(&self) -> Option<u64> {
+        self.min_fedi_fee_ppm
     }
 }
 
@@ -1198,6 +1222,10 @@ pub enum PolicyContentError {
     /// ceiling, so no rate would satisfy both bounds.
     MinFeePpmTooHigh,
 
+    /// Fedi's published minimum fee share is zero or exceeds the published
+    /// minimum guardian fee rate.
+    MinFediFeePpmOutOfRange,
+
     /// The published per-seat memory budget is outside the admitted range.
     SeatMemoryBudgetOutOfRange,
 
@@ -1260,6 +1288,9 @@ impl core::fmt::Display for PolicyContentError {
             }
             Self::MinFeePpmTooHigh => {
                 "setup-payment federation set sets a minimum guardian fee rate above the payer cap"
+            }
+            Self::MinFediFeePpmOutOfRange => {
+                "setup-payment federation set sets Fedi's minimum fee share to zero or above the minimum guardian fee rate"
             }
             Self::SeatMemoryBudgetOutOfRange => {
                 "setup-payment federation set sets a per-seat memory budget outside the admitted range"

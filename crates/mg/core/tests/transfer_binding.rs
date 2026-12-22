@@ -137,6 +137,7 @@ async fn transfer_binding_preserves_whole_object_and_replays_an_ambiguous_vote()
                 f.base(),
                 MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.into()),
                 MetaFieldValue("conflict".into()),
+                None,
                 NO_FEE_FLOOR
             )
             .await,
@@ -191,6 +192,7 @@ async fn transfer_vote_resets_the_moved_peer_on_every_attempt() {
             MetaConsensusBase::from_consensus(Some((6, &f.original))),
             MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.into()),
             MetaFieldValue("renamed".into()),
+            None,
             NO_FEE_FLOOR,
         )
         .await
@@ -371,6 +373,7 @@ async fn transfer_binding_shares_admission_with_ordinary_metadata_and_bounds_tar
             f.base(),
             MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.into()),
             MetaFieldValue("first".into()),
+            None,
             NO_FEE_FLOOR,
         )
         .await

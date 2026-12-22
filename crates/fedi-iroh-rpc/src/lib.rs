@@ -11,7 +11,7 @@ mod rpc_return;
 mod server;
 
 pub use async_trait;
-pub use client::RpcClient;
+pub use client::{RpcClient, refuse_incoming};
 pub use error::{RpcError, RpcResult};
 pub use fedi_iroh_rpc_macros::service;
 pub use iroh;

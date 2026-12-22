@@ -231,6 +231,18 @@ impl core::fmt::Display for FederationConfigError {
 
 impl std::error::Error for FederationConfigError {}
 
+/// Whether the federation was formed from guardians the ambassador brought.
+///
+/// Such a federation is the only kind formed with Fedi's `fedi-social` module
+/// (SPEC-seat-grant *Modules*), and the module set is fixed at DKG.
+#[must_use]
+pub fn has_byo_guardians(config: &ClientConfig) -> bool {
+    config
+        .modules
+        .values()
+        .any(|module| module.kind.as_str() == "fedi-social")
+}
+
 /// Derive the authoritative federation facts from a final config.
 ///
 /// The guardian consensus identity is the peer's broadcast public key in

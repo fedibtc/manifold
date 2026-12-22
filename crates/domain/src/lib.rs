@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 pub use federation_config::{
     FEDERATION_CONFIG_HASH_DOMAIN_SEPARATOR, FederationConfigError, FederationSeat,
     FederationSeats, consensus_threshold, federation_config_hash, federation_id, federation_seats,
-    parse_protocol_peer_id, protocol_peer_id,
+    has_byo_guardians, parse_protocol_peer_id, protocol_peer_id,
 };
 pub use gateway::{GatewayApiUrl, InvalidGatewayApiUrl};
 pub use guardian_reports::GuardianReports;
