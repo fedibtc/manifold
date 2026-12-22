@@ -10,7 +10,7 @@ flip_admin_token := "flip-local-admin-token"
 
 # Build the FLIP Docker image tarball with Nix.
 flip-docker-build:
-  nix build path:.#liquidityManagerDockerImage -o "{{flip_image_result}}" --no-write-lock-file
+  nix-build default.nix -A packages.liquidityManagerDockerImage -o "{{flip_image_result}}"
 
 # Load the FLIP Docker image into the local Docker image store.
 flip-docker-load: flip-docker-build

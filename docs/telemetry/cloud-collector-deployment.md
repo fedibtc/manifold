@@ -75,11 +75,11 @@ create a second deployment guide.
 
 ## Image and process contract
 
-Build or load the image on Linux:
+Build and load the image on Linux:
 
 ```console
-nix build .#cloud-fman-telemetry-oci-image
-nix run .#cloud-fman-telemetry-container-load
+nix-build default.nix -A packages.cloud-fman-telemetry-oci-image
+docker load -i result
 ```
 
 The image runs as numeric UID/GID `10001:10001`, exposes public registration on

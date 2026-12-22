@@ -73,27 +73,26 @@ grep -q 'FLEET_MANAGER_BITCOIND_URL' "$tmp_dir/error"
 grep -q 'fleet-manager serve' packages/fleet-manager/entrypoint.sh
 
 # The image is built with Nix, not a vendored Dockerfile. Guard against a
-# Dockerfile creeping back in and assert
-# the flake still exposes the image and its container-load app.
+# Dockerfile creeping back in and assert that default.nix still exposes the
+# image, its checks and its container-load app.
 test ! -e packages/fleet-manager/Dockerfile
-grep -q 'fleet-manager-oci-image' flake.nix
-grep -q 'fleetManagerContainerImage' flake.nix
-grep -q 'fleet-manager-container-load' flake.nix
+grep -q 'fleet-manager-oci-image = fleetManagerContainerImage;' default.nix
+grep -q 'fleetManagerOciImage = fleetManagerContainerImageCheck;' default.nix
+grep -q 'fleetManagerCliContract = ' default.nix
+grep -q 'fleetManagerReleaseSync = ' default.nix
+grep -q 'fleet-manager-container-load = {' default.nix
 
 if [ "${1:-}" = --runtime-only ]; then
   exit 0
-elif command -v nix >/dev/null 2>&1; then
-  system=$(nix eval --raw --impure --expr builtins.currentSystem)
+elif command -v nix-build >/dev/null 2>&1; then
   # Enforce the CLI contract the image entrypoint depends on (the `serve`
   # subcommand and its flags), the fedimint release-identity synchronization,
-  # and the produced OCI image's runtime contract.
-  nix build --accept-flake-config -L --no-link ".#ci.${system}.fleetManagerCliContract"
-  nix build --accept-flake-config -L --no-link ".#ci.${system}.fleetManagerReleaseSync"
-  case "$system" in
-    *-linux)
-      nix build --accept-flake-config -L --no-link ".#ci.${system}.fleetManagerOciImage"
-      ;;
-  esac
+  # and, on Linux, the produced OCI image's runtime contract.
+  checks=(-A ci.fleetManagerCliContract -A ci.fleetManagerReleaseSync)
+  if [ "$(uname -s)" = Linux ]; then
+    checks+=(-A ci.fleetManagerOciImage)
+  fi
+  nix-build default.nix --no-out-link "${checks[@]}"
 else
-  echo "nix not found; skipped fleet-manager image + CLI-contract checks" >&2
+  echo "nix-build not found; skipped fleet-manager image + CLI-contract checks" >&2
 fi

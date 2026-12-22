@@ -107,8 +107,10 @@ Each architecture pushes `<git-sha>-<arch>`; a follow-up job assembles those
 into manifest lists published as `<git-sha>` (immutable, what deployments pin
 and roll back to) and a moving tag named after the ref (`master` in the usual
 case). That job is the sole writer of the unsuffixed tags and requires every
-architecture to have succeeded, so a canonical tag is never single-platform, and
-it re-reads the registry afterwards to assert the published list serves exactly
+requested architecture to have succeeded. Only a run with both architectures
+publishes the current commit's `<git-sha>` tag. A single-architecture run
+makes the moving tag and any `extra_tag` single-platform. The job re-reads
+the registry afterwards to assert the published list serves exactly
 the expected platforms. The registry credential is the workflow's own
 `GITHUB_TOKEN`; no long-lived keys are stored.
 
@@ -118,12 +120,12 @@ from `default.nix`.
 arm64 builds `packages.release-container-images-aarch64-linux`,
 which cross-compiles the daemons with the flakebox `aarch64-linux` toolchain and
 takes the image base packages from `pkgsCross.aarch64-multiplatform`. The
-runner's Nix store keeps both dependency graphs warm between runs. Each publish
-also pushes the built image closures to the public `fedibtc` Cachix cache.
+runner's Nix store keeps both dependency graphs warm between runs. The workflow
+uses Cachix for downloads only.
 
 A manual `workflow_dispatch` run takes two inputs: `architectures` (`both`,
 `amd64`, or `arm64`, for a quick single-architecture publish) and an optional
-`extra_tag` published alongside `<git-sha>`.
+`extra_tag` published alongside the moving tag.
 
 The images are published to the `ghcr.io/fedibtc/manifold-fman`,
 `manifold-flip`, `manifold-cloud-fman-telemetry` and `manifold-push-gateway`

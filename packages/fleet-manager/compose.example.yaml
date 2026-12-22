@@ -3,7 +3,7 @@
 # package: review secure-deployment.md and replace every <placeholder> first.
 #
 # Build the image from the release commit you reviewed, then load it:
-#   nix build .#fleet-manager-oci-image && docker load -i result
+#   nix-build default.nix -A packages.fleet-manager-oci-image && docker load -i result
 # `docker load` prints the image name to put below.
 #
 # Bitcoin Core: give MG its own RPC user with a fixed password, an `rpcauth=`

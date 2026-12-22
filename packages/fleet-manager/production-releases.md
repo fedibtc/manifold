@@ -1,11 +1,15 @@
 # Production MG releases
 
-Production releases are prepared manually in the Umbrel and StartOS packaging
-repositories. Manifold continues publishing images on master pushes or manual
-workflow runs; it does not trigger platform releases.
+Production releases are prepared manually in the packaging repositories,
+[getumbrel/umbrel-apps](https://github.com/getumbrel/umbrel-apps) for Umbrel and
+[Start9-Community/manifold-fedimint-guardian-startos](https://github.com/Start9-Community/manifold-fedimint-guardian-startos)
+for StartOS. Manifold publishes images only when a maintainer runs the
+[publish workflow](../../README.md#image-publishing); a push to `master`
+publishes nothing, and publishing does not trigger platform releases.
 
-1. Choose a successful Manifold image publish containing both amd64 and arm64.
-   Use its full source commit as the image tag, not a moving branch tag.
+1. Choose a successful Manifold image publish run with `architectures` set to
+   `both`. Pin the full `fedibtc/manifold` commit it ran on as the image tag,
+   not a moving branch tag or a commit from another repository.
 2. Run the release checks in [`docs/mg-release-checks.md`](../../docs/mg-release-checks.md)
    on that image against the previous release's image, and continue only if
    they pass. They do not replace the stored-data qualification below.

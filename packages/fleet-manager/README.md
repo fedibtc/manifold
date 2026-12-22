@@ -4,15 +4,15 @@ This directory contains the smallest useful packaging artifact for the
 Manifold Guardian daemon described by
 [`ARCH-manifold-guardian`](../../crates/mg/specs/ARCH-manifold-guardian.md):
 
-- a Nix-built OCI image (`nix build .#fleet-manager-oci-image`) carrying the
-  single `fleet-manager` binary, which is also the `fedimintd` its seats run;
+- a Nix-built OCI image (`packages.fleet-manager-oci-image` in
+  [`default.nix`](../../default.nix)) carrying the single `fleet-manager`
+  binary, which is also the `fedimintd` its seats run;
 - an entrypoint that wires Bitcoin mainnet and Bitcoin Core RPC settings into
   the daemon's 0.1 CLI args.
 
 Real, shipping packages live outside this repo and pin the published GHCR
-images: [manifold-umbrel-store](https://github.com/fedibtc/manifold-umbrel-store)
-(Umbrel) and
-[manifold-fman-startos](https://github.com/fedibtc/manifold-fman-startos)
+images: [umbrel-apps](https://github.com/getumbrel/umbrel-apps) (Umbrel) and
+[manifold-fedimint-guardian-startos](https://github.com/Start9-Community/manifold-fedimint-guardian-startos)
 (StartOS 0.4). Production packages are updated manually in those repositories;
 see [production-releases.md](./production-releases.md). This directory owns
 the image entrypoint and operator deployment contract.
@@ -26,16 +26,15 @@ daemon and checks the OCI runtime contract. Publishing uses the same image
 constructor with the release-profile daemon through `release-container-images`;
 the optimized image is first built in the trusted publish workflow.
 
-The bundled `fedimintd` is compiled into the daemon binary from the `fedimint`
-flake input pinned in
-[`flake.nix`](../../flake.nix), at the Fedi fork tag
+The bundled `fedimintd` is compiled into the daemon binary from the Fedimint
+source pinned in `npins/sources.json`, at the Fedi fork tag
 [`v0.13.1-fedi3.5`](https://github.com/fedibtc/fedimint/tree/v0.13.1-fedi3.5):
 `v0.13.1-fedi3.3` plus the guardian library the seats host runs
 and Fedimint's Iroh 1.x relays, each listed under one name. It
-has no binary release. `flake.lock` records its exact source revision.
+has no binary release. The pin records its exact source revision.
 The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi3.5`, while the typed DKG
 identity in `FEDIMINTD_VERSION_0_1` is `0.12.0+fedi`. To update the source pin, change
-the `fedimint` flake input and `flake.lock`, not this package. The
+the Fedimint entry in `npins/sources.json`, not this package. The
 `fleet-manager-cli-contract` / OCI-image checks fail if the source pin, DKG constant,
 this document, and image label drift apart.
 
@@ -125,9 +124,7 @@ packages/fleet-manager/validate.sh
 To build and load the image locally:
 
 ```sh
-nix build .#fleet-manager-oci-image && docker load -i result
-# or, equivalently:
-nix run .#fleet-manager-container-load
+nix-build default.nix -A packages.fleet-manager-oci-image && docker load -i result
 ```
 
 For a host that runs plain Docker Compose next to its own Bitcoin Core node,
@@ -136,4 +133,4 @@ unprivileged user with a dedicated RPC user. It is an example to adapt, not a
 supported package.
 
 Package manifests are validated in their own repos
-(manifold-umbrel-store, manifold-fman-startos), not here.
+(umbrel-apps, manifold-fedimint-guardian-startos), not here.

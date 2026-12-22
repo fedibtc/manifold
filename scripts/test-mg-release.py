@@ -2,10 +2,11 @@
 """Release QA for a published Manifold Guardian image.
 
 Usage, from a checkout of the release commit:
-  nix develop --command scripts/test-mg-release.py <new-image-commit> <previous-image-commit> \
-      [--rounds 5] [--guardians 10]
+  pin=$(nix-instantiate --eval --raw -E '(import ./npins).nixpkgs')
+  nix-shell --pure -I "nixpkgs=$pin" --run 'unset NIX_SSL_CERT_FILE; TMPDIR=/tmp scripts/test-mg-release.py NEW_SHA PREVIOUS_SHA'
 
-Both commits name published ghcr.io/fedibtc/manifold-fman images; fleet-manager
+Replace NEW_SHA and PREVIOUS_SHA with full commit hashes of published
+ghcr.io/fedibtc/manifold-fman images; fleet-manager
 and fman-cli are copied out of them through the registry API (no Docker
 needed). fa-cli is not in the image and is built from this checkout.
 
@@ -214,7 +215,7 @@ def regtest(args, new_bins, prev_bins, work):
          "--bin", "fman-cli", "--bin", "manifold-test-issuer"], timeout=3600, cwd=ROOT)
     # The harness runs its test issuer from beside each MG binary.
     (new_bins / "manifold-test-issuer").symlink_to(bin_dir / "manifold-test-issuer")
-    tool = lambda name: shutil.which(name) or sys.exit(f"{name} not on PATH; run inside nix develop")
+    tool = lambda name: shutil.which(name) or sys.exit(f"{name} not on PATH; run inside nix-shell")
     env = os.environ | {
         "MG_E2E": "1", "MG_E2E_LOCAL_IROH": "1", "FMAN_E2E_LOCAL_IROH": "1", "MG_E2E_LOG_FILES": "1",
         # Local Iroh routes only; DHT bootstrap would wait on public DNS.

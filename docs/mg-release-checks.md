@@ -5,12 +5,14 @@ before it goes anywhere else. Run it on the image you will pin, after the
 image is published and before any store PR (Start9, Umbrel) is opened.
 
 ```bash
-nix develop --command scripts/test-mg-release.py <new image commit> <previous image commit>
+pin=$(nix-instantiate --eval --raw -E '(import ./npins).nixpkgs')
+nix-shell --pure -I "nixpkgs=$pin" --run 'unset NIX_SSL_CERT_FILE; TMPDIR=/tmp scripts/test-mg-release.py NEW_SHA PREVIOUS_SHA'
 ```
 
-Run it from a checkout of the new image's commit. Both arguments are full
-commit hashes of published `ghcr.io/fedibtc/manifold-fman` images: the
-release candidate, and the release it replaces. The script copies
+Run it from a `fedibtc/manifold` checkout of the new image's commit. Replace
+`NEW_SHA` and `PREVIOUS_SHA` with the full commit hashes of the published
+`ghcr.io/fedibtc/manifold-fman` images: the release candidate and the release
+it replaces. The script copies
 `fleet-manager` and `fman-cli` out of both images through the registry API
 (Docker is not needed) and builds `fa-cli`, which the image does not ship,
 from the checkout.
@@ -76,4 +78,6 @@ staging formation takes about a minute including MG start-up and teardown,
 the regtest test about 4 minutes, plus image download and builds. A
 formation that hangs uses its full `--formation-timeout`, so a failing
 image takes longer (5 hung rounds took 23 minutes).
-Logs of every MG stay in the work directory the script prints.
+Logs and downloaded binaries stay in the work directory the script prints.
+If `/tmp` disallows execution, set `TMPDIR` in the command to a private
+directory that permits it. Remove the work directory after reviewing the logs.
