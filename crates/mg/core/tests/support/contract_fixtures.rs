@@ -348,6 +348,7 @@ fn fee_policy() -> FeePolicy {
             remittance_account()
         ),
         our_share: Some((1, 1)),
+        fedi_min_fee_ppm: Some(100),
         live_policy_matches: true,
     }
 }
