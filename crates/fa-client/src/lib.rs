@@ -103,7 +103,7 @@ pub use selection::{
     MgSelectionRequest, SeatProvenance, SelectedMgSeat, TransferDestinationApproval,
     TransferDestinationPreview, VerifiedBadgeFacts, VerifiedCandidate,
 };
-pub use setup_payment_federations::AdmittedSetupPaymentFederation;
+pub use setup_payment_federations::{AdmittedSetupPaymentFederation, GuardianFeeMinimums};
 /// Exact SPv2 account type returned by [`FaFeeAccountProvider`].
 ///
 /// This re-export keeps the capability boundary on `fa-client`'s exact

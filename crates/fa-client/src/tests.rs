@@ -8784,6 +8784,62 @@ async fn a_byo_federation_may_charge_down_to_fedis_published_minimum() {
     assert_eq!(fields()[FEDI_MIN_FEE_META_FIELD_KEY], recorded(150));
 }
 
+/// A fee screen gets the newest publication, and the retained one when the
+/// relays do not answer or another operation is running.
+#[tokio::test]
+async fn guardian_fee_minimums_fall_back_to_the_retained_publication() {
+    let (payments, _) = TestPayments::new();
+    let registry = TestRegistry::default();
+    let client = open_client_with_registry(
+        MemDatabase::new().into_database(),
+        payments,
+        Arc::new(MgState::default()),
+        MgConfig::paid(),
+        registry.clone(),
+    )
+    .await;
+    let minimums = |min_fedi_fee_ppm| crate::GuardianFeeMinimums {
+        min_send_ppm: 1_500,
+        min_fedi_fee_ppm,
+    };
+    let publish = |age, min_ppm| {
+        *registry.candidates.lock().unwrap() = vec![setup_payment_event_with_fedi_minimum(
+            test_now_secs() - age,
+            min_ppm,
+        )];
+    };
+    registry.candidates.lock().unwrap().clear();
+    assert_eq!(
+        client.guardian_fee_minimums(options()).await,
+        minimums(None)
+    );
+
+    publish(20, 100);
+    assert_eq!(
+        client.guardian_fee_minimums(options()).await,
+        minimums(Some(100))
+    );
+
+    publish(10, 150);
+    registry.fail.store(true, Ordering::SeqCst);
+    assert_eq!(
+        client.guardian_fee_minimums(options()).await,
+        minimums(Some(100))
+    );
+    registry.fail.store(false, Ordering::SeqCst);
+    {
+        let _running = client.inner.run_guard.try_lock().unwrap();
+        assert_eq!(
+            client.guardian_fee_minimums(options()).await,
+            minimums(Some(100))
+        );
+    }
+    assert_eq!(
+        client.guardian_fee_minimums(options()).await,
+        minimums(Some(150))
+    );
+}
+
 /// Guardians whose policy refuses a value do not stop the ones that agree.
 #[tokio::test]
 async fn a_minority_of_policy_refusals_does_not_stop_a_fee_change() {

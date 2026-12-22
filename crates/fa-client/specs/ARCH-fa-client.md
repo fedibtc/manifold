@@ -205,7 +205,11 @@ valid empty stop set and zero-balance members, so a consumer can combine it
 with joined wallet state for selection/refill UI. Ids alone describe only the
 members a consumer has already joined, because an id cannot be turned back
 into an invite; a consumer that offers joining an unjoined member needs the
-join material the publication already carries. Operations that need a payer
+join material the publication already carries. The public
+`guardian_fee_minimums` query returns the fee minimums of the same publication
+for a fee screen. It always answers: with the retained publication when the
+relays do not, and with the default minimum when nothing is retained.
+Operations that need a payer
 check its policy membership, which rejects the empty set, before consulting the
 wallet: a payer the policy removed requires reauthorization even while the
 wallet cannot answer, and a wallet failure for an admitted payer stays a
