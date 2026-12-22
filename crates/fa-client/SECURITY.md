@@ -36,12 +36,12 @@ every credential candidate is definitively unusable, without removing any newer
 concurrent replacement. Any transient or
 indeterminate outcome, unchecked candidate, or reached deadline causes the FA
 to reject admission but retain the evidence.
-After an authenticated `invalid_credentials` or `policy_mismatch` rejection
-from a provider, the FA marks the exact submitted cached documents for refresh
-on the next explicit start. It retains fallback and does not mark a concurrent
-replacement. Fetching the identical refused document does not clear the marker;
-the FA honors it on every cache shortcut. Cache writes retain and return a
-strictly newer valid document transactionally.
+After an authenticated `invalid_credentials`, `expired_credentials`, or
+`policy_mismatch` rejection from a provider, the FA marks the exact submitted
+cached documents for refresh on the next explicit start. It retains fallback and
+does not mark a concurrent replacement. Fetching the identical refused document
+does not clear the marker; the FA honors it on every cache shortcut. Cache
+writes retain and return a strictly newer valid document transactionally.
 At the start of provider discovery, the FA makes one bounded, concurrent batch
 of best-effort reads to refresh cached MG documents older than thirty minutes
 for old FLIPs that enforce a one-hour expiry. Failed reads do not prevent
