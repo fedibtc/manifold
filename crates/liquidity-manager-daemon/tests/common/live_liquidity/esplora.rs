@@ -59,7 +59,12 @@ impl EsploraFixture {
             .arg(format!("--electrum-rpc-addr=127.0.0.1:{electrum_port}"))
             // Index over RPC instead of reading bitcoind's on-disk block files,
             // which a defe-managed node may keep in an incompatible format.
-            .arg("--jsonrpc-import");
+            .arg("--jsonrpc-import")
+            // Match electrs's default `--daemon-parallelism=4`: its header sync
+            // uses Rayon's global pool (defaulting to host core count), which
+            // otherwise opens dozens of keep-alive HTTP connections on large
+            // runners and deadlocks against bitcoind's `-rpcmaxconnections`.
+            .env("RAYON_NUM_THREADS", "4");
         let process = ManagedProcess::spawn(
             "esplora",
             &mut command,

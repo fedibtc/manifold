@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 704605d..0be6ac2 100644
+index 6a095ee..3b35b84 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -14,12 +14,12 @@ bitcoin = { version = "0.32.4", features = ["rand", "serde"] }
@@ -22,18 +22,18 @@ index 704605d..0be6ac2 100644
  itertools = "0.14"
  rand = "0.8"
 diff --git a/crates/client/src/lib.rs b/crates/client/src/lib.rs
-index f10e775..a4af691 100644
+index 1cb381a..a5f5046 100644
 --- a/crates/client/src/lib.rs
 +++ b/crates/client/src/lib.rs
-@@ -22,6 +22,7 @@ use fedi_stability_pool_common::{
-     UnlockRequestStatus, WithdrawalInput,
+@@ -19,6 +19,7 @@ use fedi_stability_pool_common::{
+     UnlockForWithdrawalInput, UnlockRequestStatus, WithdrawalInput,
  };
  use fedimint_api_client::api::{DynModuleApi, FederationApiExt as _, FederationError};
 +use fedimint_client::module::error::ClientModuleError;
  use fedimint_client::module::module::init::{ClientModuleInit, ClientModuleInitArgs};
  use fedimint_client::module::module::recovery::NoModuleBackup;
  use fedimint_client::module::module::{ClientContext, OutPointRange};
-@@ -96,7 +97,10 @@ impl ModuleInit for StabilityPoolClientInit {
+@@ -94,7 +95,10 @@ impl ModuleInit for StabilityPoolClientInit {
  impl ClientModuleInit for StabilityPoolClientInit {
      type Module = StabilityPoolClientModule;
  
@@ -45,10 +45,10 @@ index f10e775..a4af691 100644
          Ok(StabilityPoolClientModule {
              cfg: args.cfg().to_owned(),
              client_key_pair: args
-@@ -199,8 +203,11 @@ impl ClientModule for StabilityPoolClientModule {
+@@ -198,8 +202,11 @@ impl ClientModule for StabilityPoolClientModule {
      async fn handle_cli_command(
          &self,
-         args: &[ffi::OsString],
+         args: &[std::ffi::OsString],
 -    ) -> anyhow::Result<serde_json::Value> {
 -        self.handle_cli_command_inner(args).await
 +    ) -> Result<serde_json::Value, ClientModuleError> {
@@ -59,7 +59,7 @@ index f10e775..a4af691 100644
      }
  }
  
-@@ -1468,6 +1475,7 @@ async fn submit_tx_with_output_dbtx(
+@@ -1168,6 +1175,7 @@ async fn submit_tx_with_output_dbtx(
              tx,
          )
          .await
@@ -67,7 +67,7 @@ index f10e775..a4af691 100644
  }
  
  /// Composes an atomic multi-output deposit into an existing caller-owned DB
-@@ -1492,6 +1500,7 @@ async fn submit_tx_with_deposit_outputs_dbtx(
+@@ -1192,6 +1200,7 @@ async fn submit_tx_with_deposit_outputs_dbtx(
              tx,
          )
          .await
@@ -75,7 +75,7 @@ index f10e775..a4af691 100644
  }
  
  fn validate_btc_balance_deposit_batch(
-@@ -1883,8 +1892,7 @@ mod tests {
+@@ -1464,8 +1473,7 @@ mod tests {
              client_key_pair: module_root_secret.clone().to_secp_key(secp256k1::SECP256K1),
              btc_depositor_keypair_override,
              module_api: DynGlobalApi::new(
@@ -86,7 +86,7 @@ index f10e775..a4af691 100644
                  None,
              )
 diff --git a/crates/common/src/lib.rs b/crates/common/src/lib.rs
-index 46d540d..ed450ee 100644
+index bddf903..9f6b673 100644
 --- a/crates/common/src/lib.rs
 +++ b/crates/common/src/lib.rs
 @@ -213,7 +213,8 @@ impl Decodable for Account {

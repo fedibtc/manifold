@@ -243,9 +243,9 @@ proc-macro2 = "1"
 quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-stability-pool-client = { git = "https://github.com/fedibtc/stability-pool", rev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d", package = "fedi-stability-pool-client" }
-stability-pool-common = { git = "https://github.com/fedibtc/stability-pool", rev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d", package = "fedi-stability-pool-common" }
-stability-pool-server = { git = "https://github.com/fedibtc/stability-pool", rev = "212c29d7e09f1fd7eee44e0132ca2092d41efa8d", package = "fedi-stability-pool-server" }
+stability-pool-client = { git = "https://github.com/fedibtc/stability-pool", rev = "860d7a3cf2b6298494d2aac4279783572225a7a8", package = "fedi-stability-pool-client" }
+stability-pool-common = { git = "https://github.com/fedibtc/stability-pool", rev = "860d7a3cf2b6298494d2aac4279783572225a7a8", package = "fedi-stability-pool-common" }
+stability-pool-server = { git = "https://github.com/fedibtc/stability-pool", rev = "860d7a3cf2b6298494d2aac4279783572225a7a8", package = "fedi-stability-pool-server" }
 strum = { version = "0.26", features = ["derive"] }
 syn = { version = "2", features = ["full"] }
 thiserror = "2"
@@ -327,7 +327,9 @@ iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad79
 iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-dns" }
 iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-relay" }
 
-# Route the pinned stability-pool modules to the Nix-provided `.nix-deps/stability-pool` source.
+# Route the pinned stability-pool modules to the Nix-provided `.nix-deps/stability-pool` source
+# (patched by `default.nix` via `pkgs.applyPatches` with
+# `patches/stability-pool-config-version.patch` and `patches/stability-pool-fedimint-0.13.patch`).
 [patch."https://github.com/fedibtc/stability-pool"]
 fedi-stability-pool-client = { path = ".nix-deps/stability-pool/crates/client" }
 fedi-stability-pool-common = { path = ".nix-deps/stability-pool/crates/common" }

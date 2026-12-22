@@ -5,6 +5,14 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, vi } from 'vitest';
 import { SetupGate } from '@/app/components/setup-gate/SetupGate';
 import { RootLayout } from '../RootLayout';
+// RootLayout loads the mock panel lazily, from these modules. Load them up
+// front: on a busy machine the first import alone can outlast `waitFor`.
+import '@operator-ui/mock-devtools/panel';
+import '@/mocks/panel-config';
+import '@/mocks/routes';
+import '@/mocks/scenarios';
+import '@/mocks/store';
+import '@/mocks/verb-log';
 
 vi.mock('@/shared/api/hooks/use-setup-state/useSetupState', () => ({
   SETUP_STATE_KEY: ['setup-state'],

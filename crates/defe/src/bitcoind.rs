@@ -4,7 +4,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use defe_api::{ApiError, ApiErrorKind, BitcoindInfo, ResourceDescriptor};
@@ -25,6 +25,7 @@ pub struct BitcoindDriver {
     resource_root: PathBuf,
     log_dir: PathBuf,
     stable: Mutex<HashMap<ResourceSlotId, StableBitcoindAllocation>>,
+    supports_rpcmaxconnections: OnceLock<bool>,
 }
 
 impl BitcoindDriver {
@@ -40,7 +41,29 @@ impl BitcoindDriver {
             resource_root: resource_root.into(),
             log_dir: log_dir.into(),
             stable: Mutex::new(HashMap::new()),
+            supports_rpcmaxconnections: OnceLock::new(),
         }
+    }
+
+    fn supports_rpcmaxconnections(&self) -> bool {
+        *self.supports_rpcmaxconnections.get_or_init(|| {
+            // Pass a writable `-datadir` and `-noconf`: Bitcoin Core 32+
+            // tries to initialize `$HOME/.bitcoin/wallets` even for `--help`,
+            // which fails under Nix sandboxes where `HOME=/homeless-shelter`.
+            let probe_dir = self.resource_root.join("bitcoind").join(".help-probe");
+            let _ = fs::create_dir_all(&probe_dir);
+            let supported = Command::new(&self.bitcoind_bin)
+                .arg(format!("-datadir={}", probe_dir.display()))
+                .arg("-noconf")
+                .arg("--help")
+                .output()
+                .is_ok_and(|output| {
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).contains("-rpcmaxconnections")
+                });
+            let _ = fs::remove_dir_all(&probe_dir);
+            supported
+        })
     }
 
     fn stable_allocation(
@@ -110,7 +133,7 @@ impl BitcoindDriver {
         }
 
         let stable = self.stable_allocation(allocation)?;
-        stable.prepare_files()?;
+        stable.prepare_files(self.supports_rpcmaxconnections())?;
         let log_path = bitcoind_log_path(&self.log_dir, allocation.slot_id, allocation.generation);
 
         let process = Arc::new(
@@ -256,7 +279,7 @@ struct StableBitcoindAllocation {
 }
 
 impl StableBitcoindAllocation {
-    fn prepare_files(&self) -> Result<(), ApiError> {
+    fn prepare_files(&self, supports_rpcmaxconnections: bool) -> Result<(), ApiError> {
         fs::create_dir_all(&self.data_dir)
             .map_err(|err| {
                 ApiError::new(
@@ -268,7 +291,11 @@ impl StableBitcoindAllocation {
                 )
             })
             .and_then(|()| {
-                fs::write(self.data_dir.join("bitcoin.conf"), self.bitcoin_conf()).map_err(|err| {
+                fs::write(
+                    self.data_dir.join("bitcoin.conf"),
+                    self.bitcoin_conf(supports_rpcmaxconnections),
+                )
+                .map_err(|err| {
                     ApiError::new(
                         ApiErrorKind::ResourceStartFailed,
                         format!(
@@ -292,7 +319,15 @@ impl StableBitcoindAllocation {
         }
     }
 
-    fn bitcoin_conf(&self) -> String {
+    fn bitcoin_conf(&self, supports_rpcmaxconnections: bool) -> String {
+        // Bitcoin Core 32+ enforces `-rpcmaxconnections` (default 16) for
+        // concurrent persistent HTTP clients. Multi-federation E2E stacks and
+        // electrs header sync routinely hold >16 keep-alive connections open.
+        let rpc_max_connections = if supports_rpcmaxconnections {
+            "rpcmaxconnections=1024\n"
+        } else {
+            ""
+        };
         format!(
             "\
 regtest=1
@@ -305,7 +340,7 @@ zmqpubrawblock=tcp://127.0.0.1:{zmq_pub_raw_block}
 zmqpubrawtx=tcp://127.0.0.1:{zmq_pub_raw_tx}
 rpcworkqueue=1024
 rpcthreads=64
-deprecatedrpc=warnings
+{rpc_max_connections}deprecatedrpc=warnings
 dnsseed=0
 [regtest]
 port={p2p_port}
@@ -452,6 +487,72 @@ mod tests {
 
     #[test]
     fn bitcoind_enables_full_transaction_index() {
-        assert!(stable_allocation().bitcoin_conf().contains("txindex=1\n"));
+        assert!(
+            stable_allocation()
+                .bitcoin_conf(false)
+                .contains("txindex=1\n")
+        );
+    }
+
+    #[test]
+    fn bitcoind_sets_rpcmaxconnections_only_when_supported() {
+        assert!(
+            stable_allocation()
+                .bitcoin_conf(true)
+                .contains("rpcmaxconnections=1024\n")
+        );
+        assert!(
+            !stable_allocation()
+                .bitcoin_conf(false)
+                .contains("rpcmaxconnections=")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bitcoind_help_probe_uses_writable_datadir_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "defe-bitcoind-help-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        let script = root.join("fake-bitcoind");
+        fs::create_dir_all(&root).expect("create probe test root");
+        // Mimic Bitcoin Core 32+: require an explicit writable `-datadir` and
+        // `-noconf` before printing `-rpcmaxconnections`.
+        fs::write(
+            &script,
+            "#!/bin/sh\n\
+             datadir=\"\"\n\
+             noconf=0\n\
+             help=0\n\
+             for arg in \"$@\"; do\n\
+               case \"$arg\" in\n\
+                 -datadir=*) datadir=\"${arg#-datadir=}\" ;;\n\
+                 -noconf) noconf=1 ;;\n\
+                 --help) help=1 ;;\n\
+               esac\n\
+             done\n\
+             if [ \"$help\" -eq 1 ] && [ \"$noconf\" -eq 1 ] && [ -n \"$datadir\" ] && [ -d \"$datadir\" ] && [ -w \"$datadir\" ]; then\n\
+               touch \"$datadir/settings.json\"\n\
+               printf '  -rpcmaxconnections=<n>\\n'\n\
+               exit 0\n\
+             fi\n\
+             exit 1\n",
+        )
+        .expect("write fake bitcoind");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+            .expect("chmod fake bitcoind");
+
+        let driver = BitcoindDriver::new(&script, root.join("resources"), root.join("logs"));
+        assert!(driver.supports_rpcmaxconnections());
+        assert!(!root.join("resources/bitcoind/.help-probe").exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

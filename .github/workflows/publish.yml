@@ -1,14 +1,11 @@
 name: Publish images
 
-# Image publishing is deliberately separate from SelfCI so registry credentials
-# and writes remain unavailable to pull requests. SelfCI builds UI-embedded
-# CI-profile packaging checks without registry access; this workflow alone
-# builds the release-profile aggregate and performs the privileged registry
-# side effects.
+# This workflow builds the release-profile images and writes to GHCR.
+# Keep it separate from pull request checks.
+#
+# Manual only. To publish a release commit, run this on `master` while that
+# commit is its tip, with both architectures.
 on:
-  push:
-    branches:
-      - master
   workflow_dispatch:
     inputs:
       architectures:
@@ -50,8 +47,8 @@ env:
 
 jobs:
   # Resolves what this run publishes, so the build matrix and the manifest job
-  # cannot disagree about which architectures exist. A `push` always does both;
-  # a manual run may pick one, for a quick single-architecture publish.
+  # cannot disagree about which architectures exist. A run does both unless it
+  # picks one, for a quick single-architecture publish.
   setup:
     name: Resolve publish plan
     runs-on: [self-hosted, linux]
@@ -65,7 +62,6 @@ jobs:
       - name: Resolve architectures and tags
         id: plan
         env:
-          # Empty on `push`, which is what selects the `both` default below.
           REQUESTED: ${{ inputs.architectures }}
           EXTRA_TAG: ${{ inputs.extra_tag }}
           REF_NAME: ${{ github.ref_name }}
@@ -76,8 +72,8 @@ jobs:
           # keeps the Cargo dependency graph warm between runs. arm64 is
           # cross-compiled there. A fresh native arm64 runner rebuilt the whole
           # graph on every run.
-          amd64='{"arch":"amd64","package":"packages.x86_64-linux.release-container-images"}'
-          arm64='{"arch":"arm64","package":"packages.x86_64-linux.release-container-images-aarch64-linux"}'
+          amd64='{"arch":"amd64","package":"packages.release-container-images"}'
+          arm64='{"arch":"arm64","package":"packages.release-container-images-aarch64-linux"}'
 
           case "${REQUESTED:-both}" in
             amd64) matrix="[$amd64]"; arches="amd64" ;;
@@ -121,14 +117,6 @@ jobs:
       - name: Verify Nix installation
         run: nix --version
 
-      # Archive the inputs and root their paths so a concurrent GC cannot
-      # collect them mid-build.
-      - name: Archive Nix inputs
-        run: nix flake archive --no-update-lock-file --json > "$RUNNER_TEMP/publish-flake-archive.json"
-
-      - name: Root archived Nix inputs
-        run: .github/scripts/root-flake-archive "$RUNNER_TEMP/publish-flake-archive.json" "$RUNNER_TEMP/publish-nix-roots"
-
       - uses: cachix/cachix-action@ad2ddac53f961de1989924296a1f236fcfbaa4fc # v15
         with:
           name: fedibtc-public
@@ -138,14 +126,33 @@ jobs:
 
       # One per-platform aggregate owns every release image so the FMan,
       # FLIP, cloud collector and push gateway package selections cannot drift
-      # between separate workflow steps. SelfCI checks the same image
-      # constructors and embedded UI with CI-profile daemons, avoiding a second
-      # release Cargo graph on every pull request.
+      # between separate workflow steps. CI-profile image checks are not a
+      # substitute for verifying the release-profile images.
+      #
+      # Root the derivation before building it, so a concurrent GC cannot
+      # collect its sources mid-build. Both platforms build on x86_64.
       - name: Build release images
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
-          nix build --accept-flake-config -L \
-            ".#${{ matrix.package }}" \
-            -o result-release-images
+          set -euo pipefail
+          caches=(
+            --option extra-substituters
+            "https://fedibtc-public.cachix.org https://fedimint.cachix.org"
+            --option extra-trusted-public-keys
+            "fedibtc-public.cachix.org-1:mfQdWhP6FRvPKgQJ02b7K14BWZTll/nZx64E/7AU9KE= fedimint.cachix.org-1:FpJJjy1iPVlvyv4OMiN5y9+/arFLPcnZhZVVCHCDYTs="
+          )
+          nix-instantiate default.nix "${caches[@]}" \
+            --argstr system x86_64-linux -A "$PACKAGE" \
+            --add-root "$RUNNER_TEMP/publish-release-images.drv"
+          nix-store --realise "$RUNNER_TEMP/publish-release-images.drv" \
+            "${caches[@]}" --add-root "$PWD/result-release-images"
+
+      # From the pinned nixpkgs, and before the registry credential exists.
+      - name: Build skopeo
+        run: |
+          nix-build -E '(import (import ./npins).nixpkgs { }).skopeo' \
+            -o "$RUNNER_TEMP/publish-skopeo"
 
       # The images go from the Nix-built archives straight to the registry
       # with skopeo, without the runner's Docker daemon. The legs run in
@@ -159,8 +166,7 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" \
-            | nix shell --inputs-from . nixpkgs#skopeo -c \
-              skopeo login --authfile "$RUNNER_TEMP/publish-registry-auth.json" \
+            | "$RUNNER_TEMP/publish-skopeo/bin/skopeo" login --authfile "$RUNNER_TEMP/publish-registry-auth.json" \
                 --username "$GITHUB_ACTOR" --password-stdin "$GHCR_REGISTRY"
 
       # The packages were recreated from post-scrub source and flipped public
@@ -190,9 +196,12 @@ jobs:
                 # package is private. Read the top-level field instead. The
                 # nix fallback covers a runner without jq -- nix is guaranteed
                 # here because this workflow builds with it.
-                visibility=$(printf '%s' "$body" \
-                  | { command -v jq > /dev/null && jq -r '.visibility' \
-                      || nix run nixpkgs#jq -- -r '.visibility'; })
+                if command -v jq > /dev/null; then
+                  jq=jq
+                else
+                  jq="$(nix-build --no-out-link -E '(import (import ./npins).nixpkgs { }).jq')/bin/jq"
+                fi
+                visibility=$(printf '%s' "$body" | "$jq" -r '.visibility')
                 if [ "$visibility" = "public" ]; then
                   echo "$pkg: public"
                 else
@@ -226,8 +235,7 @@ jobs:
           # source here is the local archive this job built.
           push_one() {
             local archive="result-release-images/$1" dest_repo="$2"
-            nix shell --inputs-from . nixpkgs#skopeo -c \
-              skopeo --insecure-policy copy \
+            "$RUNNER_TEMP/publish-skopeo/bin/skopeo" --insecure-policy copy \
                 --dest-authfile "$RUNNER_TEMP/publish-registry-auth.json" \
                 "docker-archive:$archive" "docker://$dest_repo:$SHA-$ARCH"
           }
@@ -244,7 +252,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/publish-registry-auth.json"
           rm -f result-release-images
-          rm -rf "$RUNNER_TEMP/publish-nix-roots" "$RUNNER_TEMP/publish-flake-archive.json"
+          rm -f "$RUNNER_TEMP/publish-release-images.drv" "$RUNNER_TEMP/publish-skopeo"
 
   manifest:
     name: Publish multi-arch manifests

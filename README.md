@@ -28,42 +28,9 @@ For security-sensitive bugs, please follow our
 
 ## Development environment
 
-Nix is required for builds and development. Enter `nix develop` (or allow
-direnv to load the flake) before running Cargo commands; Cargo outside the Nix
-environment is unsupported because Nix provides source path dependencies
-under `.nix-deps/`.
+Run `nix-shell` in this directory before Cargo commands. The shell provides source dependencies under `.nix-deps/`. In a shared checkout, use the root `npins/sources.json`; the standalone tree includes its own copy.
 
-All source inputs used by the development shell are public. The `github:`
-fetcher uses the GitHub API, not `ssh-agent`, and needs no repository access
-token for these inputs.
-
-To update the PeerBadge SDK intentionally, update its Nix input first, then
-refresh the Rust dependency graph in a new dev shell:
-
-```bash
-nix flake update peerbadge-sdk-src
-nix develop --command cargo update -p peerbadge-protocol
-nix develop --command cargo metadata --locked
-```
-
-Review both lockfiles: `flake.lock` owns the SDK source revision and content
-hash, while `Cargo.lock` owns the resolved Rust package graph.
-
-### Running the Linux CI locally (Docker)
-
-CI runs on Linux. To build the `.#ci.*` checks from a macOS workstation — which
-has no native Linux builder and, unless configured as a Nix trusted-user, cannot
-use the fedimint binary cache — run them inside a `nixos/nix` Docker container:
-
-```bash
-just ci-docker clippy    # lint/compile the whole workspace
-just ci-docker tests     # full test suite; needs Docker Desktop memory >= ~24 GiB
-```
-
-Inside the container we are a trusted Nix user, so the fedimint closure is fetched
-prebuilt instead of compiled from source. See
-[docs/local-linux-ci.md](./docs/local-linux-ci.md) for targets, the `tests`
-memory requirement, and container setup.
+To update the PeerBadge SDK, update the `peerbadge-sdk` pin with `npins` from the directory containing `npins/`, then enter a fresh shell here and run `cargo update -p peerbadge-protocol` and `cargo metadata --locked`. Review both the source revision and hash in `npins/sources.json` and the package graph in `Cargo.lock`.
 
 ## `defe` development test runner
 
@@ -99,11 +66,11 @@ cargo run -p defe -- --binary-path target/debug exec target/debug/defe-cli --req
 For iterative local development, start a persistent dev server from the Nix dev shell:
 
 ```bash
-nix develop
+nix-shell
 just defe-serve
 ```
 
-In another `nix develop` terminal, run tests normally:
+In another `nix-shell` terminal, run tests normally:
 
 ```bash
 cargo test
@@ -123,27 +90,18 @@ Plain workspace test runs outside `defe exec` or `just defe-serve` should exclud
 
 ## CI packaging
 
-Default `selfci check` includes Rust Clippy, the full workspace and
-external-service nextest suite, formatting, lockfile freshness, dependency
-source hygiene, release metadata, and Lean proofs.
-
-On Linux, SelfCI builds CI-profile OCI runtime-contract checks for Push Gateway,
-Manifold Guardian, and FLIP, including the Manifold Guardian entrypoint CLI contract.
-The MG and FLIP checks use their `embedded-operator-ui` feature, so Nix must
-fetch and build the real operator UI and package it with each daemon. All Rust
-compilation remains on the CI profile.
+On Linux, run `nix-build default.nix -A ci.clippy -A ci.tests --no-out-link` for the workspace checks. The OCI runtime checks are separate `ci` attributes in `default.nix`.
 
 ## Image publishing
 
 `.github/workflows/publish.yml` pushes the Manifold Guardian, FLIP
 liquidity-manager, cloud MG telemetry and push gateway images to GHCR on
-every push to `master`, and on manual `workflow_dispatch`. Publishing remains
-separate from SelfCI so a fork pull request can never obtain registry
-credentials or write to the registry. Its build phase uses one
-`release-container-images` Nix target per architecture, each containing all four
-release-profile images. SelfCI uses the same image constructors and embedded
-UI with CI-profile daemons; publishing is where the optimized Rust graph is
-first built, loaded, tagged, and pushed.
+manual `workflow_dispatch` only: a push to `master` publishes nothing.
+Run it on `master` while the approved release commit is the tip, with
+`architectures` set to `both`. Check the run's SHA before using its images.
+One `release-container-images` Nix target per architecture contains all
+four release-profile images. The CI packaging checks use CI-profile
+daemons; they do not test the optimized release builds.
 
 Each architecture pushes `<git-sha>-<arch>`; a follow-up job assembles those
 into manifest lists published as `<git-sha>` (immutable, what deployments pin
@@ -155,8 +113,9 @@ the expected platforms. The registry credential is the workflow's own
 `GITHUB_TOKEN`; no long-lived keys are stored.
 
 Both `amd64` and `arm64` are built, each on the usual `[self-hosted, linux]`
-x86_64 runner. amd64 builds `packages.x86_64-linux.release-container-images`.
-arm64 builds `packages.x86_64-linux.release-container-images-aarch64-linux`,
+x86_64 runner. amd64 builds `packages.release-container-images`
+from `default.nix`.
+arm64 builds `packages.release-container-images-aarch64-linux`,
 which cross-compiles the daemons with the flakebox `aarch64-linux` toolchain and
 takes the image base packages from `pkgsCross.aarch64-multiplatform`. The
 runner's Nix store keeps both dependency graphs warm between runs. Each publish

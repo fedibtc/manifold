@@ -45,8 +45,6 @@ For tests using `defe`, run `just defe-serve` in a separate terminal. See the
 [`defe-testing` skill](./.agents/skills/defe-testing/SKILL.md) for local test
 guidance.
 
-### `selfci`
+### Local checks
 
-- `selfci check` runs the full local CI verification.
-- It is slower than focused checks, but runs independently of the working copy state, so it can safely run in parallel while files are being modified.
-- Prefer running it as the final verification step after major changes and/or before publishing PRs.
+- Enter `nix-shell` in this directory before running Cargo. For Linux CI checks see [CI packaging](README.md#ci-packaging).

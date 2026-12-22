@@ -7463,6 +7463,10 @@ impl Esplora {
             .arg(format!("--electrum-rpc-addr=127.0.0.1:{}", http_port + 2))
             // Index over RPC rather than reading defe's on-disk block files.
             .arg("--jsonrpc-import")
+            // Bound electrs's Rayon header-sync pool to match its default
+            // `--daemon-parallelism=4` instead of opening one keep-alive RPC
+            // connection per host core.
+            .env("RAYON_NUM_THREADS", "4")
             .stdout(log.try_clone()?)
             .stderr(log)
             .kill_on_drop(true);

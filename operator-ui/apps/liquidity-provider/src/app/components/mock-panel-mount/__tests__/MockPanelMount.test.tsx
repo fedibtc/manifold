@@ -2,6 +2,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, vi } from 'vitest';
+// Loading the panel's modules for the first time takes seconds on a busy
+// machine. Do it here, before any test's own timeout starts; the re-imports
+// after `vi.resetModules()` then only run the modules again.
+import '../MockPanelMount';
+import '@operator-ui/mock-devtools/panel';
+import '@/mocks/store';
+import '@/mocks/scenarios';
+import '@/mocks/panel-config';
+import '@/mocks/verb-log';
+import '@/mocks/routes';
 
 afterEach(() => {
   vi.unstubAllEnvs();

@@ -14,10 +14,9 @@ The default development shell's PeerBadge SDK, Fedi, and Fedimint source
 inputs are public and pinned in the lockfiles. Neither local builds nor CI need
 a cross-repository GitHub token to fetch them.
 
-The flake and Docker CI wrapper advertise the public `fedibtc-public` Cachix
-cache alongside the Fedimint cache. SelfCI and the release workflow read
-`fedibtc-public` and retain `fedibtc` for existing cached paths. Both workflows
-use anonymous reads with `skipPush: true`. CI must not hold cache write access:
+The release workflow reads the public `fedibtc-public` Cachix cache alongside
+the Fedimint cache, and retains `fedibtc` for existing cached paths. It uses
+anonymous reads with `skipPush: true`. CI must not hold cache write access:
 anyone who can publish signed paths can affect the binaries consumers
 substitute. The release workflow still delivers container images to GHCR.
 
@@ -46,8 +45,8 @@ that they are true.
 ## Image publishing credentials
 
 `.github/workflows/publish.yml` is the only workflow that holds write access to
-anything outside this repository. It runs solely on pushes to `master` and on
-manual `workflow_dispatch`, never on `pull_request`, so a fork pull request
+anything outside this repository. It runs solely on manual
+`workflow_dispatch`, never on `pull_request`, so a fork pull request
 cannot reach the registry. Keep it that way: adding a `pull_request` trigger
 would expose registry write access to untrusted contributors.
 
@@ -72,7 +71,7 @@ asserts its declared entrypoint, runtime environment, volumes, and working
 directory. The MG and FLIP checks package UI-enabled CI-profile daemons, which
 forces Nix to fetch and build the real operator UI while keeping Rust checks on
 one Cargo profile. They validate packaging shape, not the optimized binaries.
-Every publish architecture consumes the system-qualified
+Every publish architecture consumes its own
 `release-container-images` aggregate, and only the trusted publish workflow
 builds and pushes those release-profile images. Supply deployment configuration
 at runtime instead.

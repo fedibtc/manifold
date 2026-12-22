@@ -1,6 +1,14 @@
 [profile.default]
 slow-timeout = { period = "40s", terminate-after = 1 }
 
+# Multi-guardian formation and live-daemon integration tests each spawn whole
+# local stacks (bitcoind, nostr-rs-relay, fleet-manager, and up to 22 fedimintd
+# processes in one test). Keep fast unit tests fully parallel while bounding
+# concurrent live-daemon tests so large CI runners do not starve DKG/consensus
+# deadlines or exceed worker cgroup memory limits.
+[test-groups]
+live-daemons = { max-threads = 4 }
+
 # Leave time to clean up if the message-exchange test reaches its own deadline.
 [[profile.default.overrides]]
 filter = 'test(=restart_dkg::fa_client_restarts_interrupted_message_exchange_under_defe)'
@@ -11,10 +19,26 @@ slow-timeout = { period = "210s", terminate-after = 1 }
 filter = 'test(measure_seat_runtime_memory_under_defe)'
 slow-timeout = { period = "9000s", terminate-after = 1 }
 
+# Spawns 8 fleet-managers + 3x 7-guardian federations (~30 live daemons, ~12 cores).
+# Run it exclusively (taking all nextest worker slots) so other live-daemon tests
+# cannot push its DKG/formation loop past fa-cli's retry timeout on CI runners.
+[[profile.default.overrides]]
+filter = 'test(=mg_restore_of_two_diverged_hosts_under_defe)'
+slow-timeout = { period = "660s", terminate-after = 1 }
+test-group = "@global"
+threads-required = "num-cpus"
+
+# Unreliable, cause not known yet: failed 1 of 8 runs. nextest reports a run
+# that passed on a later try as FLAKY; the time limit below is per try.
+[[profile.default.overrides]]
+filter = 'test(=manifold_guardian_0_1_paid_formation_through_a_v1_payment_federation_under_defe)'
+retries = 2
+
 # The paid formation owns an explicit ten-minute protocol deadline.
 [[profile.default.overrides]]
 filter = 'binary(manifold_guardian_0_1_formation)'
 slow-timeout = { period = "660s", terminate-after = 1 }
+test-group = "live-daemons"
 
 # Integration tests that start a real daemon own longer deadlines while running
 # alongside the rest of the suite: each opens its own SQLite and runs the WAL
@@ -23,3 +47,4 @@ slow-timeout = { period = "660s", terminate-after = 1 }
 [[profile.default.overrides]]
 filter = 'package(tests-e2e) | binary(daemon_e2e) | binary(defe_e2e) | binary(integration_live_liquidity) | binary(integration_nostr_relay) | binary(integration_flip_operator_e2e) | binary(integration_daemon_smoke) | binary(integration_holder_authorization)'
 slow-timeout = { period = "180s", terminate-after = 1 }
+test-group = "live-daemons"

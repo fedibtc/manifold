@@ -1,0 +1,111 @@
+{
+  "pins": {
+    "dpc-public-skills": {
+      "type": "Git",
+      "repository": {
+        "type": "Git",
+        "url": "https://radicle.dpc.pw/z2HR882B4c4mTdAgdt4SozpdeTuMf.git"
+      },
+      "branch": "master",
+      "submodules": false,
+      "revision": "bcd053b4ba4d1d074594bd612db31a9d9412667d",
+      "url": null,
+      "hash": "sha256-brAJWSZgmkNkKdSrfl/iMYsjtQybTAHSQILdvd1Wcp8="
+    },
+    "fedi": {
+      "type": "Git",
+      "repository": {
+        "type": "GitHub",
+        "owner": "fedixyz",
+        "repo": "fedi"
+      },
+      "branch": "master",
+      "submodules": false,
+      "revision": "59e406974ccf7d0cd1d719a78e6cc46fd51870e6",
+      "url": "https://github.com/fedixyz/fedi/archive/59e406974ccf7d0cd1d719a78e6cc46fd51870e6.tar.gz",
+      "hash": "sha256-hSCkWedZhWtK7OsnEFJWsHewnCqqgZG3tQ1IGdK0kt4=",
+      "frozen": true
+    },
+    "fedimint": {
+      "type": "Git",
+      "repository": {
+        "type": "GitHub",
+        "owner": "fedibtc",
+        "repo": "fedimint"
+      },
+      "branch": "v0.13.1-fedi3.5",
+      "submodules": false,
+      "revision": "e4606fcf7e2cbc8a4d685b2e7447981a899fae7f",
+      "url": "https://github.com/fedibtc/fedimint/archive/e4606fcf7e2cbc8a4d685b2e7447981a899fae7f.tar.gz",
+      "hash": "sha256-VmyRD3PhvuDBiwgcnkKoXJTwMYCcGbCCROMd3BsucPE="
+    },
+    "flake-compat": {
+      "type": "Git",
+      "repository": {
+        "type": "GitHub",
+        "owner": "edolstra",
+        "repo": "flake-compat"
+      },
+      "branch": "master",
+      "submodules": false,
+      "revision": "5edf11c44bc78a0d334f6334cdaf7d60d732daab",
+      "url": "https://github.com/edolstra/flake-compat/archive/5edf11c44bc78a0d334f6334cdaf7d60d732daab.tar.gz",
+      "hash": "sha256-vNpUSpF5Nuw8xvDLj2KCwwksIbjua2LZCqhV1LNRDns="
+    },
+    "flakebox": {
+      "type": "Git",
+      "repository": {
+        "type": "GitHub",
+        "owner": "dpc",
+        "repo": "flakebox"
+      },
+      "branch": "master",
+      "submodules": false,
+      "revision": "52e287e576e92644d04d43def75307f85b226a52",
+      "url": "https://github.com/dpc/flakebox/archive/52e287e576e92644d04d43def75307f85b226a52.tar.gz",
+      "hash": "sha256-roMGccr5hyBYyM9QFxUgPqiWT7eUHf7jGlUaBsz9FdA=",
+      "frozen": true
+    },
+    "nixpkgs": {
+      "type": "Git",
+      "repository": {
+        "type": "GitHub",
+        "owner": "NixOS",
+        "repo": "nixpkgs"
+      },
+      "branch": "nixos-26.05",
+      "submodules": false,
+      "revision": "c56a87d8e41ce69bd2af57eb35dcc117a9dfca33",
+      "url": "https://github.com/NixOS/nixpkgs/archive/c56a87d8e41ce69bd2af57eb35dcc117a9dfca33.tar.gz",
+      "hash": "sha256-/cpdPHaySDIyCgZI6EWngiM6jK3YLUNzv1b7lTzy6Bk="
+    },
+    "peerbadge-sdk": {
+      "type": "Git",
+      "repository": {
+        "type": "GitHub",
+        "owner": "fedibtc",
+        "repo": "peerbadge-sdk"
+      },
+      "branch": "main",
+      "submodules": false,
+      "revision": "ad6e954301f6684dcef14b070332d7171b61a408",
+      "url": "https://github.com/fedibtc/peerbadge-sdk/archive/ad6e954301f6684dcef14b070332d7171b61a408.tar.gz",
+      "hash": "sha256-jXxNn8LYzcb7pQ0bDBIg6bJ568jjAtj8ESBPuLhwHSc="
+    },
+    "stability-pool": {
+      "type": "Git",
+      "repository": {
+        "type": "GitHub",
+        "owner": "fedibtc",
+        "repo": "stability-pool"
+      },
+      "branch": "main",
+      "submodules": false,
+      "revision": "860d7a3cf2b6298494d2aac4279783572225a7a8",
+      "url": "https://github.com/fedibtc/stability-pool/archive/860d7a3cf2b6298494d2aac4279783572225a7a8.tar.gz",
+      "hash": "sha256-A9KqVyi/adYBXxVYxRqkIRqa0THi1BEarPBLeaVnOB8=",
+      "frozen": true
+    }
+  },
+  "version": 7
+}
