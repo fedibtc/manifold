@@ -143,7 +143,6 @@ fn formation_meta_request_rejects_too_many_bindings_during_deserialization() {
         fa_fee_account: account(2),
         guardian_verification_fee_account: account(3),
         send_ppm: 5_000,
-        expected_min_fedi_fee_ppm: None,
     };
     let mut value = serde_json::to_value(request).unwrap();
     assert!(
@@ -244,7 +243,6 @@ fn fedi_min_fee_accepts_only_its_canonical_encoding() {
 
     for refused in [
         value.replace("\"version\":1", "\"version\":2"),
-        value.replace("100", "0"),
         value.replace(',', ", "),
         value.replace('}', ",\"extra\":1}"),
         " ".repeat(MAX_FEDI_MIN_FEE_BYTES + 1),
@@ -304,10 +302,10 @@ fn an_unknown_fedi_minimum_stays_off_the_wire() {
         expected_base: MetaConsensusBase::Absent,
         key: MetaFieldKey(GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY.to_owned()),
         value: MetaFieldValue("5000".to_owned()),
-        expected_min_fedi_fee_ppm: None,
+        min_fedi_fee_ppm: None,
     };
     let encoded = serde_json::to_string(&request).unwrap();
-    assert!(!encoded.contains("expected_min_fedi_fee_ppm"));
+    assert!(!encoded.contains("min_fedi_fee_ppm"));
     assert_eq!(
         serde_json::from_str::<SetMetaFieldRequest>(&encoded).unwrap(),
         request

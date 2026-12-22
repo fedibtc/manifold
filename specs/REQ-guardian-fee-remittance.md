@@ -49,8 +49,7 @@ consensus.
 
 1. **The FA chooses the rate, not the recipient policy.** The FA may propose
    `0..=210,000` ppm (the payer ceiling), subject to the published minimums. It
-   cannot write Fedi's minimum, which every MG derives from the published
-   amount. It cannot change the 4:1:1 split, drop a recipient,
+   cannot choose Fedi's minimum: every MG records only the published amount. It cannot change the 4:1:1 split, drop a recipient,
    duplicate an entitlement, or alter a weight; every MG validates the
    canonical full-account vector before casting its guardian vote. Each
    accepted account is repeated in that seat's signed post-DKG attestation.

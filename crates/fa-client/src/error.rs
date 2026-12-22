@@ -638,6 +638,17 @@ pub enum FaError {
         /// Number of guardian votes needed for adoption.
         required: usize,
     },
+    /// Fedi published another minimum fee after the ambassador reviewed one.
+    /// Nothing was sent to the guardians.
+    #[error(
+        "Fedi's minimum fee changed since it was reviewed: {reviewed_ppm:?} ppm, now {published_ppm:?} ppm"
+    )]
+    GuardianFeeMinimumChanged {
+        /// The minimum the ambassador saw, if any.
+        reviewed_ppm: Option<u64>,
+        /// The minimum published now, if any.
+        published_ppm: Option<u64>,
+    },
     /// A real consensus read returned a metadata object too large to hash,
     /// parse, clone, or fan out under Manifold's bounded maintenance policy.
     #[error(
@@ -746,6 +757,7 @@ impl FaError {
             | Self::MaintenanceUnsynced
             | Self::MaintenanceRejected { .. }
             | Self::MaintenanceUnsupported { .. }
+            | Self::GuardianFeeMinimumChanged { .. }
             | Self::MaintenanceConsensusTooLarge { .. }
             | Self::MaintenanceConsensusInvalid { .. } => FailureDisposition::Terminal,
         }
@@ -762,7 +774,9 @@ impl FaError {
                 }
                 _ => FaErrorCode::ManifoldGuardian,
             },
-            Self::InvalidIntent(_) => FaErrorCode::InvalidIntent,
+            Self::InvalidIntent(_) | Self::GuardianFeeMinimumChanged { .. } => {
+                FaErrorCode::InvalidIntent
+            }
             Self::InvalidOptions(_) => FaErrorCode::InvalidOptions,
             Self::Storage(_) | Self::StorageInvariant(_) => FaErrorCode::Storage,
             Self::Identity(_) => FaErrorCode::Identity,

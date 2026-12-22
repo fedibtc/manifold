@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use fedi_decentralized_service_manifold_guardian::DEFAULT_GUARDIAN_FEE_SEND_PPM;
+
 /// A guardian fee rate in the inclusive `0..=1_000_000` parts-per-million domain.
 ///
 /// Serde encodes and decodes this type as an unwrapped numeric value.
@@ -19,7 +21,7 @@ impl GuardianFeePpm {
 
     /// Default initial and post-formation rate for a Manifold federation:
     /// 0.5%, represented exactly as 5,000 ppm.
-    pub const MANIFOLD_DEFAULT: Self = Self(5_000);
+    pub const MANIFOLD_DEFAULT: Self = Self(DEFAULT_GUARDIAN_FEE_SEND_PPM);
 
     /// Return the fee rate as parts per million.
     pub const fn value(self) -> u32 {

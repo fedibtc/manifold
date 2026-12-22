@@ -1003,16 +1003,12 @@ async fn terminal_guardian_refusal_is_typed_and_not_retried() {
         .lock()
         .expect("test lock")
         .clear();
-    mg_state
-        .offline_indices
-        .lock()
-        .expect("test lock")
-        .insert(0);
+    *mg_state.offline_indices.lock().expect("test lock") = [0, 1].into_iter().collect();
     mg_state
         .meta_terminal_errors
         .lock()
         .expect("test lock")
-        .extend([2, 3, 4].map(|index| (index, ManifoldGuardianError::MetaValueInvalid)));
+        .insert(2, ManifoldGuardianError::MetaValueInvalid);
 
     let error = client
         .update_federation_metadata(
@@ -1020,7 +1016,7 @@ async fn terminal_guardian_refusal_is_typed_and_not_retried() {
             maintenance_options(),
         )
         .await
-        .expect_err("three refusals leave too few guardians for the threshold");
+        .expect_err("four accepting seats cannot hide the fifth seat's terminal refusal");
     assert!(matches!(
         error,
         FaError::MaintenanceRejected {

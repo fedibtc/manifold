@@ -554,6 +554,7 @@ enum SeatCommand {
         expected_base: MetaConsensusBase,
         key: MetaFieldKey,
         value: MetaFieldValue,
+        min_fedi_fee_ppm: Option<u64>,
         fee_requirements: crate::guardian_fee::FeeRequirements,
         reply: oneshot::Sender<Result<(), SeatVerbError>>,
     },
@@ -1010,12 +1011,14 @@ impl Seat {
         expected_base: MetaConsensusBase,
         key: MetaFieldKey,
         value: MetaFieldValue,
+        min_fedi_fee_ppm: Option<u64>,
         fee_requirements: crate::guardian_fee::FeeRequirements,
     ) -> Result<(), SeatVerbError> {
         self.verb_request(|reply| SeatCommand::SubmitMetaField {
             expected_base,
             key,
             value,
+            min_fedi_fee_ppm,
             fee_requirements,
             reply,
         })
@@ -1507,11 +1510,18 @@ impl SeatLoop {
                     expected_base,
                     key,
                     value,
+                    min_fedi_fee_ppm,
                     fee_requirements,
                     reply,
                 } => {
                     let result = self
-                        .submit_meta_field(expected_base, &key, &value, &fee_requirements)
+                        .submit_meta_field(
+                            expected_base,
+                            &key,
+                            &value,
+                            min_fedi_fee_ppm,
+                            &fee_requirements,
+                        )
                         .await;
                     let _ = reply.send(result);
                 }
@@ -2306,8 +2316,7 @@ impl SeatLoop {
         fee_requirements: &crate::guardian_fee::FeeRequirements,
         guardian_verification_fee_account: &Account,
     ) -> Result<(), SeatVerbError> {
-        fee_requirements
-            .prevalidate_rate(send_ppm)
+        crate::guardian_fee::prevalidate_guardian_fee_rate(send_ppm, fee_requirements.min_send_ppm)
             .map_err(|err| self.fee_policy_refused(&err))?;
 
         let (client, config) = self.running_client_config().await?;
@@ -2381,8 +2390,12 @@ impl SeatLoop {
             crate::guardian_fee::REMITTANCE_ACCOUNT_META_KEY.to_owned(),
             serde_json::Value::String(recipients),
         );
+        fields.insert(
+            crate::guardian_fee::SEND_PPM_META_KEY.to_owned(),
+            serde_json::Value::String(send_ppm.to_string()),
+        );
         fee_requirements
-            .apply_rate(send_ppm, &mut fields, self.is_byo_guardian(&config))
+            .admit_formation_rate(send_ppm, &fields)
             .map_err(|err| self.fee_policy_refused(&err))?;
         let encoded = serde_json_canonicalizer::to_vec(&fields).map_err(|err| {
             SeatVerbError::internal(anyhow!("could not canonicalize consensus metadata: {err}"))
@@ -2454,6 +2467,7 @@ impl SeatLoop {
         expected_base: MetaConsensusBase,
         key: &MetaFieldKey,
         value: &MetaFieldValue,
+        min_fedi_fee_ppm: Option<u64>,
         fee_requirements: &crate::guardian_fee::FeeRequirements,
     ) -> Result<(), SeatVerbError> {
         validate_meta_field(key, value).map_err(|err| self.meta_field_error(key.0.len(), err))?;
@@ -2476,7 +2490,7 @@ impl SeatLoop {
             expected_base,
             |fields| {
                 if let Some(send_ppm) = send_ppm {
-                    fee_requirements.apply_rate(send_ppm, fields, byo_guardians)
+                    fee_requirements.apply_rate(send_ppm, min_fedi_fee_ppm, fields, byo_guardians)
                 } else {
                     fields.insert(key.0.clone(), serde_json::Value::String(value.0.clone()));
                     Ok(())

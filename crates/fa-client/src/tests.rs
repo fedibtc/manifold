@@ -909,10 +909,11 @@ struct MgState {
     meta_call_release: Notify,
     /// Deterministic terminal metadata refusal returned by selected seats.
     meta_terminal_errors: Mutex<HashMap<usize, ManifoldGuardianError>>,
-    /// Fedi's minimum fee as every fake currently reads it, if published.
-    min_fedi_fee_ppm: Mutex<Option<u64>>,
-    /// The minimum the fakes derived when they last voted for a rate.
-    voted_min_fedi_fee_ppm: Mutex<Option<u64>>,
+    /// The minimum Fedi fee each seat knows, `None` for an MG that predates it.
+    /// A seat that is not listed knows that none is published.
+    seat_fee_minimums: Mutex<HashMap<usize, Option<u64>>>,
+    /// The recorded minimum in the metadata each seat voted for with a rate.
+    voted_fee_minimums: Mutex<HashMap<usize, Option<String>>>,
     /// Wakes cancellation tests after a fake accepts a metadata proposal.
     meta_submission_changed: Notify,
     attestation_calls: AtomicUsize,
@@ -1719,6 +1720,7 @@ impl ManifoldGuardianService for TestMg {
                 .unwrap_or(ServiceStatus::Running),
             detail: StatusDetail::None,
             seat_health: Some(SeatHealth::Healthy),
+            min_fedi_fee_ppm: self.state.seat_fee_minimum(self.index),
         })
     }
 
@@ -1937,13 +1939,18 @@ impl ManifoldGuardianService for TestMg {
             }
         }
         if request.key.0 == GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY {
-            let published = *self.state.min_fedi_fee_ppm.lock().expect("test lock");
-            if request.expected_min_fedi_fee_ppm.is_some()
-                && request.expected_min_fedi_fee_ppm != published
-            {
+            let known = self.state.seat_fee_minimum(self.index);
+            if known.is_some() && known != request.min_fedi_fee_ppm {
                 return Err(ManifoldGuardianError::MetaValueInvalid);
             }
-            *self.state.voted_min_fedi_fee_ppm.lock().expect("test lock") = published;
+            self.state
+                .voted_fee_minimums
+                .lock()
+                .expect("test lock")
+                .insert(
+                    self.index,
+                    self.state.recorded_minimum_after(&request.value.0, known),
+                );
         }
         self.state
             .meta_submissions
@@ -2374,13 +2381,21 @@ impl TestConsensusReader {
             .map(|((_, value), _)| value)
     }
 
-    fn agreed_maintenance_field(&self) -> Option<(String, String)> {
+    /// The field a threshold voted for, with the minimum Fedi fee those votes
+    /// carry: guardians agree only on identical metadata.
+    fn agreed_maintenance_field(&self) -> Option<(String, String, Option<String>)> {
         let submissions = self.state.meta_submissions.lock().expect("test lock");
         let threshold = test_federation_seats().consensus_threshold() as usize;
-        let mut counts: HashMap<(String, String), usize> = HashMap::new();
-        for entry in submissions.values() {
-            if entry.0 != fedi_decentralized_domain::MG_SEAT_BINDINGS_META_FIELD_KEY {
-                *counts.entry(entry.clone()).or_default() += 1;
+        let minimums = self.state.voted_fee_minimums.lock().expect("test lock");
+        let mut counts: HashMap<(String, String, Option<String>), usize> = HashMap::new();
+        for (index, (key, value)) in submissions.iter() {
+            if key != fedi_decentralized_domain::MG_SEAT_BINDINGS_META_FIELD_KEY {
+                let minimum = (key == GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY)
+                    .then(|| minimums.get(index).cloned().flatten())
+                    .flatten();
+                *counts
+                    .entry((key.clone(), value.clone(), minimum))
+                    .or_default() += 1;
             }
         }
         counts
@@ -2523,7 +2538,7 @@ impl FederationConsensusReader for TestConsensusReader {
                 meta_value = Some(value);
             }
         }
-        if let Some((key, value)) = self.agreed_maintenance_field()
+        if let Some((key, value, voted_minimum)) = self.agreed_maintenance_field()
             && self
                 .delayed_meta_reads
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |reads| {
@@ -2537,20 +2552,8 @@ impl FederationConsensusReader for TestConsensusReader {
                 .transpose()
                 .expect("test metadata is valid JSON")
                 .unwrap_or_default();
-            let voted_minimum = *self.state.voted_min_fedi_fee_ppm.lock().expect("test lock");
-            if key == GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY
-                && let Some(min_ppm) = voted_minimum
-                && let Some(minimum) = fedi_min_fee_for_rate(
-                    &fields,
-                    guardian_fee_account(31).id(),
-                    value.parse().expect("test rate is a number"),
-                    min_ppm,
-                )
-            {
-                fields.insert(
-                    FEDI_MIN_FEE_META_FIELD_KEY.to_owned(),
-                    minimum.canonical_string().unwrap().into(),
-                );
+            if let Some(minimum) = voted_minimum {
+                fields.insert(FEDI_MIN_FEE_META_FIELD_KEY.to_owned(), minimum.into());
             }
             fields.insert(key, serde_json::Value::String(value));
             let next = serde_json::to_vec(&fields).expect("test metadata serializes");
@@ -8192,7 +8195,7 @@ async fn formed_fa_proposes_and_confirms_the_fixed_4_1_1_policy() {
         .unwrap();
 
     client
-        .propose_guardian_fees(GuardianFeePpm::MANIFOLD_DEFAULT, options())
+        .propose_guardian_fees(GuardianFeePpm::MANIFOLD_DEFAULT, None, options())
         .await
         .unwrap();
 
@@ -8542,6 +8545,7 @@ async fn a_guardian_fee_below_the_admitted_minimum_never_reaches_a_guardian_vote
                 client
                     .propose_guardian_fees(
                         send_ppm.try_into().unwrap(),
+                        None,
                         options(),
                     )
                     .await,
@@ -8559,7 +8563,7 @@ async fn a_guardian_fee_below_the_admitted_minimum_never_reaches_a_guardian_vote
 
     // The floor itself is a rate an FA may propose.
     client
-        .propose_guardian_fees(2_500.try_into().unwrap(), options())
+        .propose_guardian_fees(2_500.try_into().unwrap(), None, options())
         .await
         .unwrap();
     let raw = mg_state
@@ -8601,7 +8605,7 @@ async fn an_explicit_no_op_rate_write_must_satisfy_the_current_floor() {
 
     assert!(matches!(
         client
-            .propose_guardian_fees(GuardianFeePpm::MANIFOLD_DEFAULT, options())
+            .propose_guardian_fees(GuardianFeePpm::MANIFOLD_DEFAULT, None, options())
             .await,
         Err(FaError::InvalidIntent(message))
             if message.contains("below the published minimum of 6000")
@@ -8642,6 +8646,7 @@ async fn the_default_guardian_fee_minimum_applies_before_any_publication_is_admi
         client
             .propose_guardian_fees(
                 (default_minimum - 1).try_into().unwrap(),
+                None,
                 options(),
             )
             .await,
@@ -8656,7 +8661,7 @@ async fn the_default_guardian_fee_minimum_applies_before_any_publication_is_admi
     // Anything above the floor is untouched: the 5,000-ppm Manifold default
     // proposes exactly as it did before the floor existed.
     client
-        .propose_guardian_fees(GuardianFeePpm::MANIFOLD_DEFAULT, options())
+        .propose_guardian_fees(GuardianFeePpm::MANIFOLD_DEFAULT, None, options())
         .await
         .unwrap();
     let raw = mg_state
@@ -8669,19 +8674,57 @@ async fn the_default_guardian_fee_minimum_applies_before_any_publication_is_admi
     assert_eq!(fields["fedi:guardian_fee_send_ppm"], "5000");
 }
 
-fn setup_payment_event_with_fedi_minimum(created_at: u64, min_fedi_fee_ppm: u64) -> Event {
-    setup_payment_raw_event(
-        created_at,
-        serde_json::json!({
-            "version": 1,
-            "fman_version": "0.1.0",
-            "federations": [PAYMENT_INVITE],
-            "telemetry_registration_url":
-                "https://push.fedi.example/v1/telemetry/registrations",
-            "min_fedi_fee_ppm": min_fedi_fee_ppm,
-        })
-        .to_string(),
-    )
+fn setup_payment_event_with_fedi_minimum(created_at: u64, min_fedi_fee_ppm: Option<u64>) -> Event {
+    let mut content = serde_json::json!({
+        "version": 1,
+        "fman_version": "0.1.0",
+        "federations": [PAYMENT_INVITE],
+        "telemetry_registration_url":
+            "https://push.fedi.example/v1/telemetry/registrations",
+    });
+    if let Some(ppm) = min_fedi_fee_ppm {
+        content["min_fedi_fee_ppm"] = ppm.into();
+    }
+    setup_payment_raw_event(created_at, content.to_string())
+}
+
+impl MgState {
+    /// Fedi's minimum fee in the metadata a guardian that knows `min_ppm`
+    /// votes for at `rate`. One that knows none carries the recorded value over.
+    fn recorded_minimum_after(&self, rate: &str, min_ppm: Option<u64>) -> Option<String> {
+        let raw = self.meta_consensus_raw.lock().expect("test lock").clone()?;
+        let fields: BTreeMap<String, serde_json::Value> =
+            serde_json::from_slice(&raw).expect("test metadata is valid JSON");
+        min_ppm
+            .and_then(|min_ppm| {
+                fedi_min_fee_for_rate(
+                    &fields,
+                    guardian_fee_account(31).id(),
+                    rate.parse().expect("test rate is a number"),
+                    min_ppm,
+                )
+            })
+            .map(|minimum| minimum.canonical_string().unwrap())
+            .or_else(|| {
+                Some(
+                    fields
+                        .get(FEDI_MIN_FEE_META_FIELD_KEY)?
+                        .as_str()?
+                        .to_owned(),
+                )
+            })
+    }
+
+    fn seat_fee_minimum(&self, index: usize) -> Option<u64> {
+        let minimums = self.seat_fee_minimums.lock().expect("test lock");
+        minimums.get(&index).copied().unwrap_or(Some(0))
+    }
+
+    /// Let the seats in `indices` know `minimum`.
+    fn set_fee_minimum(&self, indices: std::ops::Range<usize>, minimum: Option<u64>) {
+        let mut minimums = self.seat_fee_minimums.lock().expect("test lock");
+        minimums.extend(indices.map(|index| (index, minimum)));
+    }
 }
 
 /// A BYO federation may go down to Fedi's minimum once Fedi publishes one, and
@@ -8730,10 +8773,12 @@ async fn a_byo_federation_may_charge_down_to_fedis_published_minimum() {
             .await
             .unwrap();
     };
-    let propose = |ppm: u32| client.propose_guardian_fees(ppm.try_into().unwrap(), options());
-    let assert_floor = async |ppm, floor: u64| {
+    let propose = |ppm: u32, reviewed: Option<u64>| {
+        client.propose_guardian_fees(ppm.try_into().unwrap(), reviewed, options())
+    };
+    let assert_floor = async |ppm, reviewed, floor: u64| {
         assert!(matches!(
-            propose(ppm).await,
+            propose(ppm, reviewed).await,
             Err(FaError::InvalidIntent(message))
                 if message.ends_with(&format!("below the published minimum of {floor}"))
         ));
@@ -8743,45 +8788,136 @@ async fn a_byo_federation_may_charge_down_to_fedis_published_minimum() {
 
     // Nothing published: BYO guardians change nothing.
     reader.byo_guardians.store(true, Ordering::SeqCst);
-    assert_floor(1_499, 1_500).await;
+    assert_floor(1_499, None, 1_500).await;
 
-    publish(10, 100).await;
-    *mg_state.min_fedi_fee_ppm.lock().unwrap() = Some(100);
+    publish(10, Some(100)).await;
+    mg_state.set_fee_minimum(0..seats, Some(100));
     reader.byo_guardians.store(false, Ordering::SeqCst);
-    assert_floor(1_499, 1_500).await;
+    assert_floor(1_499, Some(100), 1_500).await;
     reader.byo_guardians.store(true, Ordering::SeqCst);
-    assert_floor(99, 100).await;
+    assert_floor(99, Some(100), 100).await;
 
     // At seven guardians Fedi's weighted share reaches 100 ppm at 1,200 ppm,
     // so that rate needs no recorded minimum.
-    propose(1_200).await.unwrap();
+    propose(1_200, Some(100)).await.unwrap();
     assert_eq!(requests(), seats);
     assert!(!fields().contains_key(FEDI_MIN_FEE_META_FIELD_KEY));
 
-    propose(100).await.unwrap();
+    propose(100, Some(100)).await.unwrap();
     assert_eq!(requests(), seats, "rate and minimum share one vote");
     assert_eq!(fields()["fedi:guardian_fee_send_ppm"], "100");
     assert_eq!(fields()[FEDI_MIN_FEE_META_FIELD_KEY], recorded(100));
 
-    // Saving the same rate again applies a minimum Fedi has since raised, but
-    // only once the guardians have read the new publication too.
-    propose(1_200).await.unwrap();
-    requests();
-    publish(20, 150).await;
+    // The ambassador must have seen the minimum that applies.
+    publish(20, Some(150)).await;
     assert!(matches!(
-        propose(1_200).await,
-        Err(FaError::MaintenanceRejected {
-            reason: ManifoldGuardianError::MetaValueInvalid,
-            ..
+        propose(1_600, Some(100)).await,
+        Err(FaError::GuardianFeeMinimumChanged {
+            reviewed_ppm: Some(100),
+            published_ppm: Some(150),
         })
     ));
-    assert_eq!(requests(), seats);
-    assert_eq!(fields()[FEDI_MIN_FEE_META_FIELD_KEY], recorded(100));
-    *mg_state.min_fedi_fee_ppm.lock().unwrap() = Some(150);
-    propose(1_200).await.unwrap();
-    assert_eq!(requests(), seats);
-    assert_eq!(fields()["fedi:guardian_fee_send_ppm"], "1200");
+    assert_eq!(requests(), 0);
+
+    // Saving the same rate again is enough to apply a changed minimum, and to
+    // clear it once Fedi publishes none.
+    mg_state.set_fee_minimum(0..seats, Some(150));
+    propose(1_600, Some(150)).await.unwrap();
     assert_eq!(fields()[FEDI_MIN_FEE_META_FIELD_KEY], recorded(150));
+    publish(30, None).await;
+    mg_state.set_fee_minimum(0..seats, Some(0));
+    requests();
+    propose(1_600, None).await.unwrap();
+    assert_eq!(requests(), seats);
+    assert_eq!(fields()["fedi:guardian_fee_send_ppm"], "1600");
+    assert_eq!(fields()[FEDI_MIN_FEE_META_FIELD_KEY], recorded(0));
+}
+
+/// Votes for different metadata would bind guardians to targets that can never
+/// win, so nobody is asked to vote until a threshold would vote alike.
+#[tokio::test]
+async fn a_rate_goes_out_only_once_a_threshold_would_record_the_same_minimum() {
+    enum Outcome {
+        Adopted(usize),
+        Outdated,
+        OutOfStep,
+    }
+    // Seven guardians, threshold five, 100 ppm published. A rate of 100 needs
+    // the minimum recorded, a rate of 5,000 does not.
+    for (rate, others, count, outcome) in [
+        (100, None, 2, Outcome::Adopted(5)),
+        (100, None, 3, Outcome::Outdated),
+        (100, Some(0), 2, Outcome::Adopted(5)),
+        (100, Some(0), 3, Outcome::OutOfStep),
+        (100, Some(150), 3, Outcome::OutOfStep),
+        (5_000, None, 3, Outcome::Adopted(7)),
+        (5_000, Some(150), 3, Outcome::OutOfStep),
+    ] {
+        let (payments, _) = TestPayments::new();
+        let mg_state = Arc::new(MgState::default());
+        let reader = TestConsensusReader::new(mg_state.clone());
+        let client = open_client_with_reader(
+            MemDatabase::new().into_database(),
+            payments,
+            mg_state.clone(),
+            MgConfig::given_away(),
+            reader.clone(),
+        )
+        .await;
+        client
+            .create_at(intent(), locators(), options())
+            .await
+            .unwrap();
+        client
+            .inner
+            .store
+            .store_setup_payment_federations_event(setup_payment_event_with_fedi_minimum(
+                test_now_secs(),
+                Some(100),
+            ))
+            .await
+            .unwrap();
+        reader.byo_guardians.store(true, Ordering::SeqCst);
+        let seats = usize::from(MIN_FEDERATION_SIZE);
+        mg_state.set_fee_minimum(0..count, others);
+        mg_state.set_fee_minimum(count..seats, Some(100));
+        mg_state.meta_request_bases.lock().unwrap().clear();
+
+        // Formation already set 5,000, so start from another rate.
+        if rate == 5_000 {
+            let raw = mg_state.meta_consensus_raw.lock().unwrap().clone().unwrap();
+            let mut fields: BTreeMap<String, serde_json::Value> =
+                serde_json::from_slice(&raw).unwrap();
+            fields.insert("fedi:guardian_fee_send_ppm".to_owned(), "4000".into());
+            *mg_state.meta_consensus_raw.lock().unwrap() =
+                Some(serde_json::to_vec(&fields).unwrap());
+        }
+        let result = client
+            .propose_guardian_fees(rate.try_into().unwrap(), Some(100), options())
+            .await;
+        let votes = mg_state.meta_request_bases.lock().unwrap().len();
+        match outcome {
+            Outcome::Adopted(expected) => {
+                result.unwrap();
+                assert_eq!(votes, expected);
+            }
+            Outcome::Outdated => {
+                assert!(matches!(
+                    result,
+                    Err(FaError::MaintenanceUnsupported { unsupported, required: 5 })
+                        if unsupported == [0, 1, 2]
+                ));
+                assert_eq!(votes, 0);
+            }
+            Outcome::OutOfStep => {
+                assert!(matches!(
+                    result,
+                    Err(FaError::MaintenanceConvergence { .. })
+                ));
+                assert_eq!(votes, 0);
+            }
+        }
+    }
 }
 
 /// A fee screen gets the newest publication, and the retained one when the
@@ -8805,7 +8941,7 @@ async fn guardian_fee_minimums_fall_back_to_the_retained_publication() {
     let publish = |age, min_ppm| {
         *registry.candidates.lock().unwrap() = vec![setup_payment_event_with_fedi_minimum(
             test_now_secs() - age,
-            min_ppm,
+            Some(min_ppm),
         )];
     };
     registry.candidates.lock().unwrap().clear();
@@ -8865,7 +9001,7 @@ async fn a_minority_of_policy_refusals_does_not_stop_a_fee_change() {
             .extend((0..refusing).map(|index| (index, ManifoldGuardianError::MetaValueInvalid)));
 
         let result = client
-            .propose_guardian_fees(2_000.try_into().unwrap(), options())
+            .propose_guardian_fees(2_000.try_into().unwrap(), None, options())
             .await;
         if adopted {
             result.unwrap();
@@ -8925,7 +9061,7 @@ async fn guardian_fee_policy_rebases_after_a_stale_wave_and_preserves_other_fiel
     reader.change_base_after_next_read(initial.clone(), concurrent.clone());
     let revision_before = mg_state.meta_consensus_revision.load(Ordering::SeqCst);
     client
-        .propose_guardian_fees(2_500.try_into().unwrap(), options())
+        .propose_guardian_fees(2_500.try_into().unwrap(), None, options())
         .await
         .unwrap();
 
@@ -8984,13 +9120,17 @@ async fn generic_open_fails_closed_for_the_deployment_guardian_verification_fee_
 
     assert!(matches!(
         client
-            .propose_guardian_fees((MAX_GUARDIAN_FEE_PPM + 1).try_into().unwrap(), options(),)
+            .propose_guardian_fees(
+                (MAX_GUARDIAN_FEE_PPM + 1).try_into().unwrap(),
+                None,
+                options(),
+            )
             .await,
         Err(FaError::InvalidIntent(_))
     ));
     assert!(matches!(
         client
-            .propose_guardian_fees(GuardianFeePpm::MANIFOLD_DEFAULT, options(),)
+            .propose_guardian_fees(GuardianFeePpm::MANIFOLD_DEFAULT, None, options(),)
             .await,
         Err(FaError::NoActiveFormation)
     ));
@@ -9561,7 +9701,7 @@ async fn formed_resume_accepts_a_later_rate_without_fee_account_capabilities() {
         .await
         .unwrap();
     client
-        .propose_guardian_fees(2_500.try_into().unwrap(), options())
+        .propose_guardian_fees(2_500.try_into().unwrap(), None, options())
         .await
         .unwrap();
     drop(client);
@@ -9690,7 +9830,7 @@ async fn fee_rate_uses_terminal_maintenance_rejection() {
 
     assert!(matches!(
         client
-            .propose_guardian_fees(2_500.try_into().unwrap(), options())
+            .propose_guardian_fees(2_500.try_into().unwrap(), None, options())
             .await,
         Err(FaError::MaintenanceRejected { .. })
     ));

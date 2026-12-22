@@ -369,7 +369,7 @@ the fleet.
   It also projects the federation's current guardian-fee metadata as `policy`:
   `configured`, `send_ppm`, the raw `recipients` value, and this MG's own
   entry in it as `our_weight` out of `total_weight`. `fedi_min_fee_ppm` is
-  Fedi's recorded minimum, or `null`: payers take it before splitting the rest
+  Fedi's recorded minimum, or `null` if there is none: payers take it before splitting the rest
   by weight, so at a rate at or below it this MG earns nothing.
   `share_matches_policy` summarizes policy integrity: an unset policy is
   acceptable because guardian fees are optional, but a configured policy must

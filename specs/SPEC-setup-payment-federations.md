@@ -186,8 +186,8 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   Optional: absent means Fedi has no minimum, and `min_fee_ppm` is every
   federation's floor. Publishing it turns the minimum on, and also makes it the
   smallest rate an FA of a code-based federation may propose. It ranges from 1
-  to `min_fee_ppm`. A published or changed value applies to a federation when it
-  forms or its FA next sets the rate
+  to `min_fee_ppm`. A published, changed or removed value applies to a federation
+  when its FA next sets the rate
   ([SPEC-guardian-fee-policy](../crates/mg/specs/SPEC-guardian-fee-policy.md)).
   Consumers that predate it ignore it, so publish it only once the guardians in
   use have updated;

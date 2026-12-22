@@ -485,11 +485,13 @@ accepted limit for formations from before f+1 invites.
 Committed liquidity request bytes are unchanged.
 
 After `Formed`, `propose_guardian_fees` changes only the rate through the generic
-metadata verb. The request names the published Fedi minimum the client knows, if
-any; the MGs record that minimum in the same vote when the rate needs it, and
-the client reports success only once consensus carries both
-([`SPEC-guardian-fee-policy`](../../mg/specs/SPEC-guardian-fee-policy.md)).
-A guardian that refuses the change is not asked again in that run, and the run
+metadata verb. The caller passes the published Fedi minimum the ambassador
+reviewed, and gets `GuardianFeeMinimumChanged` if another one is published. The
+MGs record that minimum in the same vote when the rate needs it, and the client
+reports success only once consensus carries both. It first reads from each seat
+which minimum that seat knows and asks for votes only once a threshold would vote
+alike ([`SPEC-guardian-fee-policy`](../../mg/specs/SPEC-guardian-fee-policy.md)).
+A guardian that refuses the rate is not asked again in that run, and the run
 fails only when too few others remain to reach the threshold.
 It does not resolve or resend recipient accounts. Directory and
 recipient keys are formation-owned and generic writes carrying them revalidate

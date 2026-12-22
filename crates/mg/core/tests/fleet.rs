@@ -595,7 +595,7 @@ fn fee_recipient(account: Account, weight: u64) -> GuardianFeeRecipient {
 /// floor, so they pass the one value that admits any rate.
 const NO_FEE_FLOOR: crate::guardian_fee::FeeRequirements = crate::guardian_fee::FeeRequirements {
     min_send_ppm: 0,
-    min_fedi_fee_ppm: None,
+    min_fedi_fee_ppm: 0,
     fedi_account: None,
 };
 
@@ -608,7 +608,7 @@ fn guardian_verification_fee_account() -> Account {
 fn published_fees() -> crate::guardian_fee::FeeRequirements {
     crate::guardian_fee::FeeRequirements {
         min_send_ppm: fedi_decentralized_domain::DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
-        min_fedi_fee_ppm: Some(100),
+        min_fedi_fee_ppm: 100,
         fedi_account: Some(guardian_verification_fee_account()),
     }
 }
@@ -616,7 +616,7 @@ fn published_fees() -> crate::guardian_fee::FeeRequirements {
 /// The same deployment before Fedi publishes its minimum.
 fn ordinary_fees() -> crate::guardian_fee::FeeRequirements {
     crate::guardian_fee::FeeRequirements {
-        min_fedi_fee_ppm: None,
+        min_fedi_fee_ppm: 0,
         ..published_fees()
     }
 }
@@ -4821,6 +4821,7 @@ async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
             MetaConsensusBase::Absent,
             MetaFieldKey("fedi:something_else".to_owned()),
             MetaFieldValue("anything".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -4846,6 +4847,7 @@ async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
                     .to_owned(),
             ),
             MetaFieldValue(" ".repeat(65_537)),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -4870,6 +4872,7 @@ async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
             MetaConsensusBase::Absent,
             MetaFieldKey("x".repeat(65_537)),
             MetaFieldValue("anything".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -4892,6 +4895,7 @@ async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
             MetaConsensusBase::Absent,
             MetaFieldKey(fedi_decentralized_domain::MG_SEAT_BINDINGS_META_FIELD_KEY.to_owned()),
             MetaFieldValue("{\"version\":1}".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -4907,6 +4911,7 @@ async fn meta_write_refuses_unknown_keys_and_bad_values_without_submitting() {
             MetaConsensusBase::Absent,
             MetaFieldKey(fedi_decentralized_domain::MG_SEAT_BINDINGS_META_FIELD_KEY.to_owned()),
             MetaFieldValue(fixture_directory(&other)),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -4941,6 +4946,7 @@ async fn set_meta_refuses_formation_owned_directory_and_recipient_keys() {
                 MetaConsensusBase::Absent,
                 MetaFieldKey(key.to_owned()),
                 MetaFieldValue("not inspected".to_owned()),
+                Some(100),
                 NO_FEE_FLOOR,
             )
             .await,
@@ -5000,6 +5006,7 @@ async fn meta_write_submits_the_directory_and_keeps_the_other_fields() {
             fedi_decentralized_service_manifold_guardian::FEDERATION_NAME_META_FIELD_KEY.to_owned(),
         ),
         MetaFieldValue(padded_name.clone()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5066,6 +5073,7 @@ async fn app_setting_write_submits_the_exact_string_and_refuses_fedi_operated_ke
                 MetaConsensusBase::from_consensus(Some((0, &existing))),
                 MetaFieldKey(key.to_owned()),
                 MetaFieldValue("[]".to_owned()),
+                Some(100),
                 NO_FEE_FLOOR,
             )
             .await,
@@ -5081,6 +5089,7 @@ async fn app_setting_write_submits_the_exact_string_and_refuses_fedi_operated_ke
         MetaConsensusBase::from_consensus(Some((0, &existing))),
         MetaFieldKey("fedi:default_group_chats".to_owned()),
         MetaFieldValue(rooms.to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5138,6 +5147,7 @@ async fn generic_meta_write_preserves_formation_owned_fields_without_revalidatin
         MetaConsensusBase::from_consensus(Some((0, &current))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Renamed".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5260,6 +5270,7 @@ async fn meta_write_refuses_a_stale_base_without_submitting() {
                     .to_owned(),
             ),
             MetaFieldValue("New Federation".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -5311,6 +5322,7 @@ async fn meta_write_enforces_the_complete_object_cap_before_parse_and_submit() {
         MetaConsensusBase::from_consensus(Some((0, &existing))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Bounded Federation".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5338,6 +5350,7 @@ async fn meta_write_enforces_the_complete_object_cap_before_parse_and_submit() {
             MetaConsensusBase::from_consensus(Some((0, &under_cap_source))),
             MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
             MetaFieldValue("Bounded Federation".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -5357,6 +5370,7 @@ async fn meta_write_enforces_the_complete_object_cap_before_parse_and_submit() {
             MetaConsensusBase::from_consensus(Some((0, &oversized))),
             MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
             MetaFieldValue("Never Parsed".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -5397,6 +5411,7 @@ async fn same_base_admission_fences_a_handler_delayed_before_the_seat_queue() {
                 base,
                 MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
                 MetaFieldValue("Older A".to_owned()),
+                None,
                 NO_FEE_FLOOR,
             )
             .await
@@ -5413,6 +5428,7 @@ async fn same_base_admission_fences_a_handler_delayed_before_the_seat_queue() {
         base,
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Newer B".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5453,6 +5469,7 @@ async fn same_base_admission_fences_a_handler_delayed_before_the_seat_queue() {
             base,
             MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
             MetaFieldValue("Older A".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -5489,6 +5506,7 @@ async fn same_base_admission_survives_an_ambiguous_submit_response() {
             base,
             MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
             MetaFieldValue("Admitted B".to_owned()),
+            None,
             NO_FEE_FLOOR,
         )
         .await;
@@ -5500,6 +5518,7 @@ async fn same_base_admission_survives_an_ambiguous_submit_response() {
             base,
             MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
             MetaFieldValue("Conflicting A".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -5511,6 +5530,7 @@ async fn same_base_admission_survives_an_ambiguous_submit_response() {
         base,
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Admitted B".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5554,6 +5574,7 @@ async fn recurring_content_under_a_fresh_revision_stales_a_delayed_handler() {
                 original_base,
                 MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
                 MetaFieldValue("Delayed A".to_owned()),
+                None,
                 NO_FEE_FLOOR,
             )
             .await
@@ -5564,6 +5585,7 @@ async fn recurring_content_under_a_fresh_revision_stales_a_delayed_handler() {
         original_base,
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Newer B".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5575,6 +5597,7 @@ async fn recurring_content_under_a_fresh_revision_stales_a_delayed_handler() {
         MetaConsensusBase::from_consensus(Some((revision_b, &target_b))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Original O".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5623,6 +5646,7 @@ async fn superseded_pin_is_discarded_when_the_base_moves() {
         MetaConsensusBase::from_consensus(Some((0, &original))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("First Target".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5637,6 +5661,7 @@ async fn superseded_pin_is_discarded_when_the_base_moves() {
         MetaConsensusBase::from_consensus(Some((revision, &adopted))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Second Target".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5650,6 +5675,7 @@ async fn superseded_pin_is_discarded_when_the_base_moves() {
             MetaConsensusBase::from_consensus(Some((revision, &adopted))),
             MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
             MetaFieldValue("Third Target".to_owned()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -5659,6 +5685,7 @@ async fn superseded_pin_is_discarded_when_the_base_moves() {
         MetaConsensusBase::from_consensus(Some((revision, &adopted))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Second Target".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5696,6 +5723,7 @@ async fn revert_then_depart_in_a_new_direction_does_not_wedge() {
         MetaConsensusBase::from_consensus(Some((0, &state_a))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Name B".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5708,6 +5736,7 @@ async fn revert_then_depart_in_a_new_direction_does_not_wedge() {
         MetaConsensusBase::from_consensus(Some((revision_b, &state_b))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Name A".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5723,6 +5752,7 @@ async fn revert_then_depart_in_a_new_direction_does_not_wedge() {
         MetaConsensusBase::from_consensus(Some((revision_a_again, &state_a))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Name C".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5920,6 +5950,7 @@ async fn fee_and_metadata_proposals_cross_block_on_a_shared_admitted_base() {
         MetaConsensusBase::from_consensus(Some((0, &original))),
         MetaFieldKey(FEDERATION_NAME_META_FIELD_KEY.to_owned()),
         MetaFieldValue("Metadata First".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -5935,6 +5966,7 @@ async fn fee_and_metadata_proposals_cross_block_on_a_shared_admitted_base() {
             MetaConsensusBase::from_consensus(Some((0, &original))),
             MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
             MetaFieldValue((42).to_string()),
+            None,
             NO_FEE_FLOOR
         )
         .await,
@@ -5970,6 +6002,7 @@ async fn set_meta_fee_rate_refuses_invalid_values_without_child_access() {
                 MetaConsensusBase::Absent,
                 MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
                 MetaFieldValue(value),
+                None,
                 published_fees(),
             )
             .await,
@@ -6051,6 +6084,7 @@ async fn guardian_fee_rate_update_preserves_partial_live_metadata() {
         MetaConsensusBase::from_consensus(Some((0, &existing))),
         MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
         MetaFieldValue("42".to_owned()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -6112,6 +6146,7 @@ async fn guardian_fee_proposal_below_the_published_minimum_casts_no_vote() {
                 MetaConsensusBase::from_consensus(Some((0, &existing))),
                 MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
                 MetaFieldValue((send_ppm).to_string()),
+                None,
                 published_fees()
             )
             .await,
@@ -6129,6 +6164,7 @@ async fn guardian_fee_proposal_below_the_published_minimum_casts_no_vote() {
         MetaConsensusBase::from_consensus(Some((0, &existing))),
         MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
         MetaFieldValue((floor).to_string()),
+        None,
         published_fees(),
     )
     .await
@@ -6182,6 +6218,7 @@ async fn canonical_guardian_fee_submission(
         MetaConsensusBase::from_consensus(Some((0, &current))),
         MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
         MetaFieldValue((42).to_string()),
+        None,
         NO_FEE_FLOOR,
     )
     .await
@@ -7064,6 +7101,7 @@ async fn a_byo_seat_votes_for_a_low_rate_and_fedis_minimum_together() {
                 MetaConsensusBase::from_consensus(Some((0, &formed))),
                 MetaFieldKey(key.to_owned()),
                 MetaFieldValue(value),
+                Some(100),
                 published_fees(),
             )
         };
@@ -7093,18 +7131,25 @@ async fn a_byo_seat_votes_for_a_low_rate_and_fedis_minimum_together() {
     }
 }
 
-/// Formation records Fedi's minimum too, in any federation whose first rate
-/// leaves Fedi's weighted share below it.
+/// Formation records no minimum, so it refuses a rate that would leave Fedi
+/// below it, except for the default rate that every new federation starts at.
 #[tokio::test]
-async fn formation_meta_carries_fedis_minimum_when_the_rate_needs_it() {
-    use fedi_decentralized_service_manifold_guardian::{FEDI_MIN_FEE_META_FIELD_KEY, FediMinFee};
+async fn formation_refuses_a_rate_that_underpays_fedi() {
+    use fedi_decentralized_service_manifold_guardian::FEDI_MIN_FEE_META_FIELD_KEY;
 
-    // Four guardians at 1,500 ppm: Fedi's weighted share is 166 ppm.
-    for (min_fedi_fee_ppm, recorded) in [(100, false), (300, true)] {
+    // Four guardians: Fedi's weighted share is 166 ppm at a rate of 1,500, and
+    // 555 at 5,000.
+    for (send_ppm, min_fedi_fee_ppm, admitted) in [
+        (1_499, 100, false),
+        (1_500, 100, true),
+        (1_500, 300, false),
+        (5_000, 600, true),
+    ] {
         let temp = TempDir::new().unwrap();
         let config = config(&temp, 1, reserved_port_base(1)).await;
         let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
-        let (_, seat_id) = create_free_seat(&fleet, 74).await;
+        // The ordinary floor holds for a given-away seat too.
+        let seat_id = create_grant_seat(&fleet, 74).await;
         let seat = fleet.seat_by_id(&seat_id).unwrap();
         let fake = fleet
             .form_fake_child(&seat_id, running_federation(0, None))
@@ -7114,30 +7159,30 @@ async fn formation_meta_carries_fedis_minimum_when_the_rate_needs_it() {
             0,
             &fleet.identity().derive_service_nostr_keys(),
         );
-        seat.propose_formation_meta(
-            MetaConsensusBase::Absent,
-            formation_seat_bindings(&directory),
-            fee_account(0x30),
-            1_500,
-            crate::guardian_fee::FeeRequirements {
-                min_fedi_fee_ppm: Some(min_fedi_fee_ppm),
-                ..published_fees()
-            },
-            guardian_verification_fee_account(),
-        )
-        .await
-        .unwrap();
+        let result = seat
+            .propose_formation_meta(
+                MetaConsensusBase::Absent,
+                formation_seat_bindings(&directory),
+                fee_account(0x30),
+                send_ppm,
+                crate::guardian_fee::FeeRequirements {
+                    min_fedi_fee_ppm,
+                    ..published_fees()
+                },
+                guardian_verification_fee_account(),
+            )
+            .await;
         let votes = fake.state().meta_submissions;
-        let fields: std::collections::BTreeMap<String, serde_json::Value> =
-            serde_json::from_slice(&votes[0]).unwrap();
-        assert_eq!(fields["fedi:guardian_fee_send_ppm"], "1500");
-        let expected = recorded.then(|| {
-            FediMinFee::new(guardian_verification_fee_account().id(), min_fedi_fee_ppm)
-                .canonical_string()
-                .unwrap()
-                .into()
-        });
-        assert_eq!(fields.get(FEDI_MIN_FEE_META_FIELD_KEY), expected.as_ref());
+        if admitted {
+            result.unwrap();
+            let fields: std::collections::BTreeMap<String, serde_json::Value> =
+                serde_json::from_slice(&votes[0]).unwrap();
+            assert_eq!(fields["fedi:guardian_fee_send_ppm"], send_ppm.to_string());
+            assert!(!fields.contains_key(FEDI_MIN_FEE_META_FIELD_KEY));
+        } else {
+            assert!(matches!(result, Err(SeatVerbError::MetaValueInvalid)));
+            assert!(votes.is_empty());
+        }
         fleet.shutdown().await;
     }
 }
