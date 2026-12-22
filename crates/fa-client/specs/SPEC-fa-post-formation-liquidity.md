@@ -51,13 +51,14 @@ the matching cached document when it definitively rejects all credential
 candidates. Transient or indeterminate outcomes, or unchecked candidates, cause
 it to reject admission but retain the document.
 
-After an authenticated `invalid_credentials` or `policy_mismatch` rejection
-from a provider, the FA marks only the submitted matching cached documents for
-refresh on the next explicit start. It never resubmits liquidity automatically
-or deletes usable fallback, and cannot mark a newer concurrent replacement.
-The FA honors the marker on every cache shortcut; fetching the identical refused
-document does not clear it. Cache writes retain a strictly newer valid document
-transactionally and return that retained document to the caller.
+After an authenticated `invalid_credentials`, `expired_credentials`, or
+`policy_mismatch` rejection from a provider, the FA marks only the submitted
+matching cached documents for refresh on the next explicit start. It never
+resubmits liquidity automatically or deletes usable fallback, and cannot mark a
+newer concurrent replacement. The FA honors the marker on every cache shortcut;
+fetching the identical refused document does not clear it. Cache writes retain a
+strictly newer valid document transactionally and return that retained document
+to the caller.
 
 Liquidity is post-formation work. `federation_created` remains the terminal
 formation success state and is never delayed or rewritten by gateway or

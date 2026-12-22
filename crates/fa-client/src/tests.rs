@@ -3398,7 +3398,7 @@ enum LiquidityResponseFault {
     WrongItemSet,
     BelowMinimum,
     AboveMaximum,
-    Rejected,
+    Rejected(liquidity_api::PublicRejectionCode),
 }
 
 struct TestLiquidityProviderState {
@@ -3546,7 +3546,7 @@ impl liquidity_api::PublicLiquidityApi for TestLiquidityProvider {
 
         let provider = liquidity_api::Pubkey(liquidity_provider_keys().public_key().to_string());
         let fault = self.0.response_fault.lock().expect("test lock").take();
-        if fault == Some(LiquidityResponseFault::Rejected) {
+        if let Some(LiquidityResponseFault::Rejected(code)) = fault {
             // A signed rejection is terminal: no allocation is created.
             let payload = liquidity_api::RequestLiquidityResponse {
                 version: request.payload.version,
@@ -3555,7 +3555,7 @@ impl liquidity_api::PublicLiquidityApi for TestLiquidityProvider {
                 issued_at: liquidity_api::Timestamp(test_now_secs()),
                 outcome: liquidity_api::RequestLiquidityOutcome::Rejected(
                     liquidity_api::PublicRejection {
-                        code: liquidity_api::PublicRejectionCode::PolicyMismatch,
+                        code,
                         reason: Some("injected rejection".to_owned()),
                     },
                 ),
@@ -15169,7 +15169,9 @@ async fn provider_not_found_cannot_overturn_durable_acceptance_evidence() {
 #[tokio::test]
 async fn provider_rejection_is_terminal_and_frees_the_federation() {
     let (client, formation_id, mg_state, connector) = formed_client_for_liquidity().await;
-    *connector.0.response_fault.lock().expect("test lock") = Some(LiquidityResponseFault::Rejected);
+    *connector.0.response_fault.lock().expect("test lock") = Some(
+        LiquidityResponseFault::Rejected(liquidity_api::PublicRejectionCode::PolicyMismatch),
+    );
     let provider = liquidity_api::Pubkey(liquidity_provider_keys().public_key().to_string());
     let rejected = client
         .start_liquidity_for_test(
@@ -15228,6 +15230,48 @@ async fn provider_rejection_is_terminal_and_frees_the_federation() {
             .expect("the canonical live operation is readable"),
         Some(fresh),
         "the fresh accepted operation is the federation's current one",
+    );
+}
+
+#[tokio::test]
+async fn expired_credentials_rejection_refreshes_trust_material_on_next_start() {
+    let (client, formation_id, mg_state, connector) = formed_client_for_liquidity().await;
+    *connector.0.response_fault.lock().expect("test lock") = Some(
+        LiquidityResponseFault::Rejected(liquidity_api::PublicRejectionCode::ExpiredCredentials),
+    );
+    let provider = liquidity_api::Pubkey(liquidity_provider_keys().public_key().to_string());
+    let rejected = client
+        .start_liquidity_for_test(
+            &formation_id,
+            &provider,
+            LiquidityRequestIntent::gateway(230_000, None),
+            &connector,
+            &TestLiquidityVerifier,
+        )
+        .await
+        .expect("a signed rejection is a durable terminal outcome");
+    assert_eq!(rejected.phase, LiquidityOperationPhase::Rejected);
+    assert_eq!(
+        rejected.rejection_code.as_deref(),
+        Some("expired_credentials")
+    );
+
+    mg_state.trust_material_requests.lock().unwrap().clear();
+    let fresh = client
+        .start_liquidity_for_test(
+            &formation_id,
+            &provider,
+            LiquidityRequestIntent::gateway(240_000, None),
+            &connector,
+            &TestLiquidityVerifier,
+        )
+        .await
+        .expect("a rejected federation may start fresh");
+    assert_eq!(fresh.phase, LiquidityOperationPhase::Accepted);
+    assert_eq!(
+        mg_state.trust_material_requests.lock().unwrap().len(),
+        usize::from(MIN_FEDERATION_SIZE),
+        "a new explicit start refreshes the evidence refused as expired",
     );
 }
 

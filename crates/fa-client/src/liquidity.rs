@@ -1260,7 +1260,9 @@ where
         if let RequestLiquidityOutcome::Rejected(rejection) = &response.payload.outcome
             && matches!(
                 rejection.code,
-                PublicRejectionCode::InvalidCredentials | PublicRejectionCode::PolicyMismatch
+                PublicRejectionCode::InvalidCredentials
+                    | PublicRejectionCode::ExpiredCredentials
+                    | PublicRejectionCode::PolicyMismatch
             )
         {
             // The authenticated refusal may reflect a stricter reader's age or
