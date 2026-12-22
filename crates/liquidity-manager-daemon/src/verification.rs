@@ -420,6 +420,10 @@ impl VerificationPipeline {
                     FLIP_TRUST_MATERIAL_MAX_VALIDITY_SECS,
                 )
                 .map_err(|error| {
+                    // ExpiredCredentials is reserved for reader rollout.
+                    // Revisit using it for Expired after an FA release that can
+                    // read the new code has shipped. Keep the historical code
+                    // until then: old readers cannot decode the new one.
                     (
                         PublicRejectionCode::InvalidCredentials,
                         format!("MG trust material failed verification: {error}"),

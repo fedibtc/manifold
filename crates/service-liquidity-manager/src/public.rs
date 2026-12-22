@@ -583,6 +583,15 @@ pub enum PublicRejectionCode {
     #[strum(serialize = "invalid_credentials")]
     InvalidCredentials,
 
+    /// Credentials exceed the reader's freshness limit.
+    ///
+    /// Reserved for reader rollout; FLIP must still emit `InvalidCredentials`.
+    /// Older FA readers reject unknown rejection codes during deserialization.
+    /// Revisit enabling this after an FA release that can read the new code has
+    /// shipped.
+    #[strum(serialize = "expired_credentials")]
+    ExpiredCredentials,
+
     /// MG peer attestation is missing or invalid.
     #[strum(serialize = "invalid_seat_binding")]
     InvalidSeatBinding,
