@@ -105,18 +105,19 @@ pub use signing::{
     manager_response_signing_digest,
 };
 pub use status::{
-    DkgStatusInfo, EndedReason, EndedStatusInfo, FA_GUARDIAN_FEE_WEIGHT, FederationStatusInfo,
+    DkgStatusInfo, EndedReason, EndedStatusInfo, FA_GUARDIAN_FEE_WEIGHT,
+    FEDI_MIN_FEE_META_FIELD_KEY, FederationStatusInfo, FediMinFee, FediMinFeeError,
     FormationSeatBinding, GUARDIAN_FEE_RECIPIENTS_META_FIELD_KEY,
     GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY, GUARDIAN_GUARDIAN_FEE_WEIGHT,
     GUARDIAN_VERIFICATION_FEE_WEIGHT, GetFedimintStatsRequest, GetFedimintStatsResponse,
     GetInviteCodeRequest, GetInviteCodeResponse, GetPeerAttestationRequest,
     GetPeerAttestationResponse, GetStatusRequest, GetStatusResponse, GuardianFeeAccount,
     GuardianFeeAccountError, GuardianFeeRecipient, GuardianFeeRecipientListError,
-    MAX_GUARDIAN_FEE_ACCOUNT_BYTES, MAX_GUARDIAN_FEE_RECIPIENT_LIST_BYTES,
+    MAX_FEDI_MIN_FEE_BYTES, MAX_GUARDIAN_FEE_ACCOUNT_BYTES, MAX_GUARDIAN_FEE_RECIPIENT_LIST_BYTES,
     MAX_GUARDIAN_FEE_RECIPIENTS, PeerConnectionInfo, ProposeFormationMetaRequest,
     ProposeFormationMetaResponse, RegisterGatewayRequest, RegisterGatewayResponse, ServiceStatus,
     SetMetaFieldRequest, SetMetaFieldResponse, StatusDetail, SuspendedStatusInfo,
-    canonical_guardian_fee_recipient_list,
+    canonical_guardian_fee_recipient_list, needs_fedi_min_fee,
 };
 pub use telemetry::{
     FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GUARDIAN_TELEMETRY_ALPN,

@@ -1206,19 +1206,24 @@ where
     /// Propose a new guardian-fee rate after formation.
     ///
     /// Formation fixes the canonical recipient split. This operation changes
-    /// only its rate through the generic metadata verb, bound to the exact live
+    /// the rate through the generic metadata verb, bound to the exact live
     /// whole-object metadata base; success is confirmed by a fresh consensus
     /// read containing the requested rate.
     ///
-    /// The resolved FA account must be a single-signature `BtcDepositor`
-    /// account and the rate must be within the pinned payer's inclusive
-    /// `0..=210_000`-ppm ceiling and at or above the published minimum
-    /// carried by the admitted setup-payment publication (1,500 ppm when none
-    /// is admitted).
-    /// Both bounds are refused here, before any guardian is contacted, so a
-    /// rate every MG would vote down reports its own reason instead of
-    /// retrying to a timeout. MG remains
-    /// the authoritative split validator and may reject a proposal before
+    /// When Fedi's weighted share of the new rate is below its published
+    /// minimum, the minimum is recorded in metadata first, as a separate
+    /// write, so consensus never holds such a rate without it. A recorded
+    /// minimum that differs from the published one is brought up to date too.
+    /// Guardians too old to record it fail with
+    /// [`FaError::MaintenanceUnsupported`], leaving the rate unchanged.
+    ///
+    /// The rate must be within the pinned payer's inclusive
+    /// `0..=210_000`-ppm ceiling and at or above the published minimum for
+    /// this kind of federation: Fedi's minimum when the ambassador brought the
+    /// guardians, the ordinary minimum otherwise. Both bounds are refused
+    /// here, before any guardian vote, so a rate every MG would vote down
+    /// reports its own reason instead of retrying to a timeout. MG remains
+    /// the authoritative validator and may reject a proposal before
     /// casting its guardian vote. Transport, stale-base, or consensus-read
     /// failures may yield a timeout; cancellation stores no partial policy
     /// record, and retrying the same call safely rereads, rebases, and confirms
@@ -1236,22 +1241,80 @@ where
                 crate::MAX_GUARDIAN_FEE_PPM
             )));
         }
-        let min_send_ppm = self.min_guardian_fee_ppm().await;
-        if u64::from(send_ppm.value()) < min_send_ppm {
-            return Err(FaError::InvalidIntent(format!(
-                "guardian fee ppm is below the published minimum of {min_send_ppm}"
-            )));
-        }
         let fa_id = self.fa_id()?;
         let (deadline, lease) = start_driver_run(&self.inner.store, options).await?;
         let run = DriverRun::new(options, deadline, &lease);
-        let key = MetaFieldKey(
-            fedi_decentralized_service_manifold_guardian::GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY
-                .to_owned(),
-        );
-        let value = MetaFieldValue(send_ppm.value().to_string());
-        let result = self.update_meta_field_pinned(key, value, fa_id, run).await;
+        let result = self.update_guardian_fee(send_ppm, fa_id, run).await;
         finish_driver_run(result, self.inner.store.release_driver_lease(lease).await)
+    }
+
+    async fn update_guardian_fee(
+        &self,
+        send_ppm: GuardianFeePpm,
+        fa_id: FaId,
+        run: DriverRun<'_>,
+    ) -> FaResult<()> {
+        let min_fedi_fee_ppm = self.min_fedi_fee_ppm().await;
+        let snapshot = self.read_maintenance_consensus(fa_id, run).await?;
+        let floor = if fedi_decentralized_domain::has_byo_guardians(&snapshot.config) {
+            min_fedi_fee_ppm
+        } else {
+            self.min_guardian_fee_ppm().await.max(min_fedi_fee_ppm)
+        };
+        let rate = u64::from(send_ppm.value());
+        if rate < floor {
+            return Err(FaError::InvalidIntent(format!(
+                "guardian fee ppm is below the published minimum of {floor}"
+            )));
+        }
+
+        // Formation fixes the split, so the weights follow from the seat count.
+        let total_weight = snapshot.config.global.api_endpoints.len() as u64
+            * GUARDIAN_GUARDIAN_FEE_WEIGHT
+            + FA_GUARDIAN_FEE_WEIGHT
+            + GUARDIAN_VERIFICATION_FEE_WEIGHT;
+        validate_consensus_metadata_size(snapshot.meta_value.as_deref()).map_err(|error| {
+            FaError::MaintenanceConsensusTooLarge {
+                actual_bytes: error.actual_bytes,
+                max_bytes: error.max_bytes,
+            }
+        })?;
+        let recorded =
+            consensus_string_field(snapshot.meta_value.as_deref(), FEDI_MIN_FEE_META_FIELD_KEY)?;
+        if recorded.is_some()
+            || needs_fedi_min_fee(
+                rate,
+                GUARDIAN_VERIFICATION_FEE_WEIGHT,
+                total_weight,
+                min_fedi_fee_ppm,
+            )
+        {
+            let account = self
+                .inner
+                .guardian_verification_fee_account
+                .as_ref()
+                .ok_or(FaError::CapabilityUnavailable(
+                    crate::Capability::FeeArrangement,
+                ))?;
+            let minimum = FediMinFee::new(account.id(), min_fedi_fee_ppm)
+                .canonical_string()
+                .map_err(|error| FaError::InvalidIntent(error.to_string()))?;
+            // Returns without a vote when consensus already holds this value.
+            self.update_meta_field_pinned(
+                MetaFieldKey(FEDI_MIN_FEE_META_FIELD_KEY.to_owned()),
+                MetaFieldValue(minimum),
+                fa_id,
+                run,
+            )
+            .await?;
+        }
+        self.update_meta_field_pinned(
+            MetaFieldKey(GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY.to_owned()),
+            MetaFieldValue(rate.to_string()),
+            fa_id,
+            run,
+        )
+        .await
     }
 
     /// Explicitly replace every unfinished guardian ceremony, without paying
@@ -5178,19 +5241,20 @@ pub(crate) fn meta_field_matches(
     key: &MetaFieldKey,
     expected: &MetaFieldValue,
 ) -> FaResult<bool> {
-    let Some(fields) = parse_metadata_object(meta_value).map_err(|error| {
+    Ok(consensus_string_field(meta_value, &key.0)?.as_ref() == Some(&expected.0))
+}
+
+fn consensus_string_field(meta_value: Option<&[u8]>, key: &str) -> FaResult<Option<String>> {
+    let fields = parse_metadata_object(meta_value).map_err(|error| {
         FaError::MaintenanceConsensusInvalid {
             reason: format!("metadata is not a JSON object: {error}"),
         }
-    })?
-    else {
-        return Ok(false);
-    };
-    match fields.get(&key.0) {
-        None => Ok(false),
-        Some(serde_json::Value::String(value)) => Ok(value == &expected.0),
+    })?;
+    match fields.and_then(|mut fields| fields.remove(key)) {
+        None => Ok(None),
+        Some(serde_json::Value::String(value)) => Ok(Some(value)),
         Some(_) => Err(FaError::MaintenanceConsensusInvalid {
-            reason: format!("{} consensus metadata is not a string", key.0),
+            reason: format!("{key} consensus metadata is not a string"),
         }),
     }
 }

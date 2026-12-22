@@ -38,9 +38,10 @@ use std::ops::Range;
 
 use bitcoin::secp256k1;
 use fedi_decentralized_service_manifold_guardian::{
-    FA_GUARDIAN_FEE_WEIGHT, FEDERATION_NAME_META_FIELD_KEY, FederationName,
-    GUARDIAN_GUARDIAN_FEE_WEIGHT, GuardianFeeAccount, GuardianFeeRecipient,
-    MAX_GUARDIAN_FEE_RECIPIENTS, SeatId, canonical_guardian_fee_recipient_list,
+    FA_GUARDIAN_FEE_WEIGHT, FEDERATION_NAME_META_FIELD_KEY, FEDI_MIN_FEE_META_FIELD_KEY,
+    FederationName, FediMinFee, GUARDIAN_GUARDIAN_FEE_WEIGHT, GuardianFeeAccount,
+    GuardianFeeRecipient, MAX_GUARDIAN_FEE_RECIPIENTS, SeatId,
+    canonical_guardian_fee_recipient_list, needs_fedi_min_fee,
 };
 use fedimint_core::Amount;
 use fedimint_core::config::FederationId;
@@ -246,6 +247,108 @@ pub enum FeePolicyError {
         "guardian-fee recipient list is not the authenticated 4:1:1 split: expected {expected} recipients, got {got}"
     )]
     InvalidSplit { expected: usize, got: usize },
+    #[error("Fedi's minimum fee is not the published {published} ppm")]
+    FediMinFeeNotPublished { published: u64 },
+    #[error("Fedi's minimum fee does not name the Fedi account in the recipient list")]
+    FediMinFeeAccount,
+    #[error("guardian-fee rate needs a recorded Fedi minimum of at least {minimum} ppm")]
+    FediMinFeeMissing { minimum: u64 },
+}
+
+/// What this deployment currently requires of a changed guardian fee.
+#[derive(Debug, Clone)]
+pub struct FeeRequirements {
+    /// Published lowest rate for a federation without BYO guardians.
+    pub min_send_ppm: u64,
+    /// Published minimum share of payment volume for Fedi, and the lowest rate
+    /// for a federation with BYO guardians.
+    pub min_fedi_fee_ppm: u64,
+    /// The Guardian Verification Fee account, which receives Fedi's share.
+    pub fedi_account: Option<Account>,
+}
+
+impl FeeRequirements {
+    /// Admit a new rate for a federation whose consensus metadata is `fields`.
+    ///
+    /// A federation whose recipient list does not pay Fedi's account cannot
+    /// record a minimum for it, so it keeps the ordinary published floor.
+    pub(crate) fn validate_rate(
+        &self,
+        send_ppm: u64,
+        fields: &BTreeMap<String, serde_json::Value>,
+        byo_guardians: bool,
+    ) -> Result<(), FeePolicyError> {
+        let fedi_share = self.fedi_account.as_ref().and_then(|account| {
+            our_share_of(
+                fields.get(REMITTANCE_ACCOUNT_META_KEY)?.as_str()?,
+                account.id(),
+            )
+        });
+        let floor = if byo_guardians && fedi_share.is_some() {
+            self.min_fedi_fee_ppm
+        } else {
+            self.min_send_ppm.max(self.min_fedi_fee_ppm)
+        };
+        prevalidate_guardian_fee_rate(send_ppm, floor)?;
+
+        let Some((fedi_weight, total_weight)) = fedi_share else {
+            return Ok(());
+        };
+        if !needs_fedi_min_fee(send_ppm, fedi_weight, total_weight, self.min_fedi_fee_ppm) {
+            return Ok(());
+        }
+        let recorded = fields
+            .get(FEDI_MIN_FEE_META_FIELD_KEY)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| FediMinFee::parse_canonical(value).ok())
+            .filter(|recorded| {
+                self.fedi_account
+                    .as_ref()
+                    .is_some_and(|account| recorded.account_id == account.id())
+            });
+        if recorded.is_none_or(|recorded| recorded.min_ppm < self.min_fedi_fee_ppm) {
+            return Err(FeePolicyError::FediMinFeeMissing {
+                minimum: self.min_fedi_fee_ppm,
+            });
+        }
+        Ok(())
+    }
+
+    /// Admit a new value of Fedi's minimum fee.
+    ///
+    /// The amount must equal the published one: a lower value underpays Fedi,
+    /// and a higher one would let the FA take the other guardians' share away.
+    pub(crate) fn validate_fedi_min_fee(
+        &self,
+        value: &str,
+        fields: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), FeePolicyError> {
+        let minimum =
+            FediMinFee::parse_canonical(value).map_err(|_| FeePolicyError::FediMinFeeAccount)?;
+        if minimum.min_ppm != self.min_fedi_fee_ppm {
+            return Err(FeePolicyError::FediMinFeeNotPublished {
+                published: self.min_fedi_fee_ppm,
+            });
+        }
+        validate_fedi_min_fee_account(&minimum, fields, self.fedi_account.as_ref())
+    }
+}
+
+/// Check that a recorded minimum names Fedi's account and that the live
+/// recipient list pays it.
+pub(crate) fn validate_fedi_min_fee_account(
+    minimum: &FediMinFee,
+    fields: &BTreeMap<String, serde_json::Value>,
+    fedi_account: Option<&Account>,
+) -> Result<(), FeePolicyError> {
+    let paid = fields
+        .get(REMITTANCE_ACCOUNT_META_KEY)
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|recipients| our_share_of(recipients, minimum.account_id).is_some());
+    if !paid || fedi_account.is_none_or(|account| account.id() != minimum.account_id) {
+        return Err(FeePolicyError::FediMinFeeAccount);
+    }
+    Ok(())
 }
 
 /// Validate the guardian-fee values using the payer's acceptance rules.

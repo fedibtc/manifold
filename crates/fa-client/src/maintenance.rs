@@ -19,7 +19,7 @@ use crate::formation::{
 };
 use crate::{
     FaClient, FaError, FaIdentity, FaPayments, FaResult, FaStatus, FederationConsensusReader,
-    FormationFreshness, ManifoldGuardianConnector,
+    FederationConsensusSnapshot, FormationFreshness, ManifoldGuardianConnector,
 };
 
 const MAINTENANCE_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
@@ -657,6 +657,34 @@ where
             }
         }
         Ok(outcomes)
+    }
+
+    /// Read the formed federation's config and metadata, retrying a failed read
+    /// until the run deadline.
+    pub(crate) async fn read_maintenance_consensus(
+        &self,
+        fa_id: FaId,
+        run: DriverRun<'_>,
+    ) -> FaResult<FederationConsensusSnapshot> {
+        let authority = self.maintenance_authority(fa_id).await?;
+        let seats = authority.seats.iter().map(|seat| seat.index).collect();
+        let mut retry_delay = run.poll_interval();
+        loop {
+            let error = match self.read_formed_consensus(&authority, run).await {
+                Ok(Ok(snapshot)) => return Ok(snapshot),
+                Ok(Err(error)) => error.to_string(),
+                Err(FaError::Timeout(message)) => message,
+                Err(error) => return Err(error),
+            };
+            sleep_for_maintenance_retry(
+                run,
+                &mut retry_delay,
+                &seats,
+                &BTreeMap::new(),
+                Some(error),
+            )
+            .await?;
+        }
     }
 
     pub(crate) async fn maintenance_authority(

@@ -13,9 +13,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fedi_decentralized_domain::{
-    AdmittedFeaturePolicy, AdmittedSetupPaymentFederations, DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
-    HolderAuthorizationEnvelope, MgPeerAttestation, MgPeerAttestationStatement, MgTrustMaterial,
-    ProtocolV1, Pubkey, SchnorrSignatureProof, Url,
+    AdmittedFeaturePolicy, AdmittedSetupPaymentFederations, DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM,
+    DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM, HolderAuthorizationEnvelope, MgPeerAttestation,
+    MgPeerAttestationStatement, MgTrustMaterial, ProtocolV1, Pubkey, SchnorrSignatureProof, Url,
 };
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_service_manifold_guardian::{
@@ -157,6 +157,25 @@ impl ManifoldGuardianRpc {
             .as_ref()
             .map(AdmittedSetupPaymentFederations::min_fee_ppm)
             .unwrap_or(DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM)
+    }
+
+    /// What a changed guardian fee must satisfy right now.
+    fn fee_requirements(&self) -> crate::guardian_fee::FeeRequirements {
+        crate::guardian_fee::FeeRequirements {
+            min_send_ppm: self.min_guardian_fee_ppm(),
+            min_fedi_fee_ppm: self
+                .setup_payment_policy
+                .borrow()
+                .as_ref()
+                .map_or(DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM, |policy| {
+                    policy.min_fedi_fee_ppm()
+                }),
+            fedi_account: self
+                .fleet
+                .config()
+                .guardian_verification_fee_account
+                .clone(),
+        }
     }
 
     /// Supply the trust-material inputs once the endpoint and Nostr runtime
@@ -887,7 +906,7 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
                 request.expected_base,
                 request.key.clone(),
                 request.value.clone(),
-                self.min_guardian_fee_ppm(),
+                self.fee_requirements(),
             )
             .await
             .map_err(|err| map_seat_error("set_meta_field", err))?;

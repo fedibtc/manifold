@@ -227,3 +227,38 @@ fn dkg_status_has_only_peer_connections() {
         serde_json::json!({ "peer_connections": [] }),
     );
 }
+
+#[test]
+fn fedi_min_fee_accepts_only_its_canonical_encoding() {
+    let minimum = FediMinFee::new(raw_account(31).id(), 100);
+    let value = minimum.canonical_string().unwrap();
+    assert_eq!(
+        value,
+        format!(
+            r#"{{"account_id":"{}","min_ppm":100,"version":1}}"#,
+            raw_account(31).id()
+        )
+    );
+    assert_eq!(FediMinFee::parse_canonical(&value), Ok(minimum));
+
+    for refused in [
+        value.replace("\"version\":1", "\"version\":2"),
+        value.replace("100", "0"),
+        value.replace(',', ", "),
+        value.replace('}', ",\"extra\":1}"),
+        " ".repeat(MAX_FEDI_MIN_FEE_BYTES + 1),
+        String::new(),
+    ] {
+        assert_eq!(FediMinFee::parse_canonical(&refused), Err(FediMinFeeError));
+    }
+}
+
+/// Fedi's weighted share equals 100 ppm at 100 * (guardians + 5) ppm.
+#[test]
+fn fedi_min_fee_is_needed_only_below_the_crossover() {
+    for (guardians, crossover) in [(4, 900), (10, 1_500), (13, 1_800), (20, 2_500)] {
+        assert!(needs_fedi_min_fee(crossover - 1, 1, guardians + 5, 100));
+        assert!(!needs_fedi_min_fee(crossover, 1, guardians + 5, 100));
+    }
+    assert!(!needs_fedi_min_fee(u64::MAX, 1, u64::MAX, 1));
+}

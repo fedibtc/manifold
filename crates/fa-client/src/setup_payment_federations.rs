@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use fedi_decentralized_domain::DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM;
+use fedi_decentralized_domain::{
+    DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM, DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
+};
 use fedi_decentralized_nostr::feature_config::FeatureConfigEvent;
 use fedi_decentralized_nostr::setup_payment_federations::{
     AdmittedSetupPaymentFederationsEvent, admit_setup_payment_federations_event,
@@ -170,19 +172,31 @@ where
     /// [`DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM`], never zero. Only a publication
     /// Fedi actually signed can lower it below that default.
     pub(crate) async fn min_guardian_fee_ppm(&self) -> u64 {
-        let Some(publisher) = self.inner.setup_payment_publisher else {
-            return DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM;
-        };
-        self.inner
-            .store
-            .load_setup_payment_federations_event()
+        self.durable_setup_payment_event()
             .await
-            .and_then(|event| {
-                restore_durably_admitted_setup_payment_federations_event(&event, publisher).ok()
-            })
             .map_or(DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM, |admitted| {
                 admitted.set().min_fee_ppm()
             })
+    }
+
+    /// Fedi's minimum share of every guardian fee, in ppm. Resolved exactly
+    /// like [`Self::min_guardian_fee_ppm`].
+    pub(crate) async fn min_fedi_fee_ppm(&self) -> u64 {
+        self.durable_setup_payment_event()
+            .await
+            .map_or(DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM, |admitted| {
+                admitted.set().min_fedi_fee_ppm()
+            })
+    }
+
+    async fn durable_setup_payment_event(&self) -> Option<AdmittedSetupPaymentFederationsEvent> {
+        let publisher = self.inner.setup_payment_publisher?;
+        let event = self
+            .inner
+            .store
+            .load_setup_payment_federations_event()
+            .await?;
+        restore_durably_admitted_setup_payment_federations_event(&event, publisher).ok()
     }
 
     /// Validate one consumer-selected payer against authenticated policy and

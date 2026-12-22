@@ -450,3 +450,134 @@ fn the_published_minimum_gates_new_proposals_only() {
         ));
     }
 }
+
+fn fee_fields(
+    guardians: u8,
+    fedi: &Account,
+    minimum: Option<FediMinFee>,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let accounts = (1..=guardians).map(account).collect::<Vec<_>>();
+    let recipients = canonical_formation_proposal(5_000, &accounts, &account(0x30), fedi).unwrap();
+    let mut fields = std::collections::BTreeMap::from([(
+        REMITTANCE_ACCOUNT_META_KEY.to_owned(),
+        recipients.into(),
+    )]);
+    if let Some(minimum) = minimum {
+        fields.insert(
+            FEDI_MIN_FEE_META_FIELD_KEY.to_owned(),
+            minimum.canonical_string().unwrap().into(),
+        );
+    }
+    fields
+}
+
+fn requirements(fedi: &Account) -> FeeRequirements {
+    FeeRequirements {
+        min_send_ppm: 1_500,
+        min_fedi_fee_ppm: 100,
+        fedi_account: Some(fedi.clone()),
+    }
+}
+
+#[test]
+fn the_rate_floor_depends_on_who_brought_the_guardians() {
+    let fedi = account(0x31);
+    let fields = fee_fields(4, &fedi, Some(FediMinFee::new(fedi.id(), 100)));
+    let required = requirements(&fedi);
+
+    required.validate_rate(100, &fields, true).unwrap();
+    assert!(matches!(
+        required.validate_rate(99, &fields, true),
+        Err(FeePolicyError::SendPpmTooLow { minimum: 100 })
+    ));
+    required.validate_rate(1_500, &fields, false).unwrap();
+    assert!(matches!(
+        required.validate_rate(1_499, &fields, false),
+        Err(FeePolicyError::SendPpmTooLow { minimum: 1_500 })
+    ));
+
+    // Fedi's minimum binds every federation once it passes the ordinary floor.
+    let raised = FeeRequirements {
+        min_fedi_fee_ppm: 2_000,
+        ..required
+    };
+    assert!(matches!(
+        raised.validate_rate(1_999, &fields, false),
+        Err(FeePolicyError::SendPpmTooLow { minimum: 2_000 })
+    ));
+}
+
+#[test]
+fn a_rate_below_the_crossover_needs_the_recorded_minimum() {
+    let fedi = account(0x31);
+    let required = requirements(&fedi);
+
+    // Four guardians: Fedi's weighted share reaches 100 ppm at 900 ppm.
+    let unrecorded = fee_fields(4, &fedi, None);
+    required.validate_rate(900, &unrecorded, true).unwrap();
+    // Thirteen guardians: the crossover is above the ordinary floor.
+    let large = fee_fields(13, &fedi, None);
+    required.validate_rate(1_800, &large, false).unwrap();
+
+    for (rate, fields, byo) in [
+        (899, unrecorded, true),
+        (1_799, large, false),
+        (
+            899,
+            fee_fields(4, &fedi, Some(FediMinFee::new(fedi.id(), 99))),
+            true,
+        ),
+        (
+            899,
+            fee_fields(4, &fedi, Some(FediMinFee::new(account(1).id(), 100))),
+            true,
+        ),
+    ] {
+        assert!(matches!(
+            required.validate_rate(rate, &fields, byo),
+            Err(FeePolicyError::FediMinFeeMissing { minimum: 100 })
+        ));
+    }
+
+    // A minimum recorded before the published one was lowered still suffices.
+    let higher = fee_fields(4, &fedi, Some(FediMinFee::new(fedi.id(), 200)));
+    required.validate_rate(100, &higher, true).unwrap();
+}
+
+/// A higher minimum would move the other guardians' share to Fedi, so the FA
+/// may record only the published amount, for the account the list pays.
+#[test]
+fn only_the_published_minimum_for_fedis_account_is_admitted() {
+    let fedi = account(0x31);
+    let fields = fee_fields(4, &fedi, None);
+    let required = requirements(&fedi);
+    let value = |id, ppm| FediMinFee::new(id, ppm).canonical_string().unwrap();
+
+    required
+        .validate_fedi_min_fee(&value(fedi.id(), 100), &fields)
+        .unwrap();
+    for ppm in [99, 101, MAX_SEND_PPM] {
+        assert!(matches!(
+            required.validate_fedi_min_fee(&value(fedi.id(), ppm), &fields),
+            Err(FeePolicyError::FediMinFeeNotPublished { published: 100 })
+        ));
+    }
+    assert!(matches!(
+        required.validate_fedi_min_fee(&value(account(1).id(), 100), &fields),
+        Err(FeePolicyError::FediMinFeeAccount)
+    ));
+    // The list does not pay the configured account.
+    let other = requirements(&account(0x32));
+    assert!(matches!(
+        other.validate_fedi_min_fee(&value(account(0x32).id(), 100), &fields),
+        Err(FeePolicyError::FediMinFeeAccount)
+    ));
+    let unset = FeeRequirements {
+        fedi_account: None,
+        ..required
+    };
+    assert!(matches!(
+        unset.validate_fedi_min_fee(&value(fedi.id(), 100), &fields),
+        Err(FeePolicyError::FediMinFeeAccount)
+    ));
+}

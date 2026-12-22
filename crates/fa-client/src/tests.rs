@@ -2245,6 +2245,8 @@ struct TestConsensusReader {
     read_delay: Arc<Mutex<Duration>>,
     /// Every started consensus read.
     started_reads: Arc<AtomicUsize>,
+    /// Report the config of a federation formed from BYO guardians.
+    byo_guardians: Arc<AtomicBool>,
 }
 
 impl TestConsensusReader {
@@ -2264,6 +2266,7 @@ impl TestConsensusReader {
             stalled_reads: Arc::new(AtomicUsize::new(0)),
             read_delay: Arc::new(Mutex::new(Duration::ZERO)),
             started_reads: Arc::new(AtomicUsize::new(0)),
+            byo_guardians: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -2584,8 +2587,14 @@ impl FederationConsensusReader for TestConsensusReader {
                 .fetch_add(bump, Ordering::SeqCst);
         }
 
+        let mut config = self.config.clone();
+        if self.byo_guardians.load(Ordering::SeqCst) {
+            let mut social = config.modules[&0].clone();
+            social.kind = fedimint_core::core::ModuleKind::from_static_str("fedi-social");
+            config.modules.insert(1, social);
+        }
         Ok(FederationConsensusSnapshot {
-            config: self.config.clone(),
+            config,
             meta_value,
             meta_revision,
             network: fedi_decentralized_domain::BitcoinNetwork::Regtest,
@@ -8632,6 +8641,85 @@ async fn the_default_guardian_fee_minimum_applies_before_any_publication_is_admi
     assert_eq!(fields["fedi:guardian_fee_send_ppm"], "5000");
 }
 
+/// A BYO federation may go down to Fedi's minimum, which is recorded before the
+/// rate so that a guardian never sees the low rate without it.
+#[tokio::test]
+async fn a_byo_federation_records_fedis_minimum_before_a_low_rate() {
+    let (payments, _) = TestPayments::new();
+    let mg_state = Arc::new(MgState::default());
+    let reader = TestConsensusReader::new(mg_state.clone());
+    let client = open_client_with_reader(
+        MemDatabase::new().into_database(),
+        payments,
+        mg_state.clone(),
+        MgConfig::given_away(),
+        reader.clone(),
+    )
+    .await;
+    client
+        .create_at(intent(), locators(), options())
+        .await
+        .unwrap();
+    reader.byo_guardians.store(true, Ordering::SeqCst);
+    let seats = usize::from(MIN_FEDERATION_SIZE);
+    let requests = || {
+        let mut bases = mg_state.meta_request_bases.lock().expect("test lock");
+        std::mem::take(&mut *bases).len()
+    };
+    let fields = || -> BTreeMap<String, serde_json::Value> {
+        let raw = mg_state.meta_consensus_raw.lock().expect("test lock");
+        serde_json::from_slice(raw.as_deref().unwrap()).unwrap()
+    };
+    let propose = |ppm: u32| client.propose_guardian_fees(ppm.try_into().unwrap(), options());
+    requests();
+
+    assert!(matches!(
+        propose(99).await,
+        Err(FaError::InvalidIntent(message))
+            if message.contains("below the published minimum of 100")
+    ));
+    assert_eq!(requests(), 0);
+
+    // Guardians that predate the key: the rate is never asked for.
+    let refuse_key = (0..seats).map(|index| (index, ManifoldGuardianError::MetaKeyRefused));
+    mg_state
+        .meta_terminal_errors
+        .lock()
+        .expect("test lock")
+        .extend(refuse_key);
+    assert!(matches!(
+        propose(100).await,
+        Err(FaError::MaintenanceUnsupported { .. })
+    ));
+    assert_eq!(requests(), seats);
+    assert_eq!(fields()["fedi:guardian_fee_send_ppm"], "5000");
+    mg_state
+        .meta_terminal_errors
+        .lock()
+        .expect("test lock")
+        .clear();
+
+    // At seven guardians Fedi's weighted share reaches 100 ppm at 1,200 ppm,
+    // so that rate needs no recorded minimum.
+    propose(1_200).await.unwrap();
+    assert_eq!(requests(), seats);
+    assert!(!fields().contains_key("fedi:fedi_min_fee"));
+
+    propose(100).await.unwrap();
+    assert_eq!(requests(), seats * 2);
+    let lowered = fields();
+    assert_eq!(lowered["fedi:guardian_fee_send_ppm"], "100");
+    let minimum = FediMinFee::new(guardian_fee_account(31).id(), 100);
+    assert_eq!(
+        lowered["fedi:fedi_min_fee"],
+        minimum.canonical_string().unwrap()
+    );
+
+    // The recorded value already matches, so only the rate is voted on.
+    propose(200).await.unwrap();
+    assert_eq!(requests(), seats);
+}
+
 #[tokio::test]
 async fn guardian_fee_policy_rebases_after_a_stale_wave_and_preserves_other_fields() {
     let (payments, _) = TestPayments::new();
@@ -8668,7 +8756,8 @@ async fn guardian_fee_policy_rebases_after_a_stale_wave_and_preserves_other_fiel
     let initial = serde_json::to_vec(&initial_fields).unwrap();
     initial_fields.insert("existing".to_owned(), serde_json::json!("new"));
     let concurrent = serde_json::to_vec(&initial_fields).unwrap();
-    reader.change_base_after_next_read(initial.clone(), concurrent.clone());
+    // The first read decides the floor; the change lands under the write's own.
+    reader.change_base_after_reads(initial.clone(), concurrent.clone(), 2);
     let revision_before = mg_state.meta_consensus_revision.load(Ordering::SeqCst);
     client
         .propose_guardian_fees(2_500.try_into().unwrap(), options())

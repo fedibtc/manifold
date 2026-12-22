@@ -37,6 +37,12 @@ pub const DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM: u64 = 1_500;
 /// rather than quietly making every fee proposal impossible.
 pub const SETUP_PAYMENT_MAX_MIN_FEE_PPM: u64 = 210_000;
 
+/// Fedi's minimum share of every guardian fee when a publication does not
+/// say: 100 ppm (0.01%). It is also the lowest rate a code-based federation
+/// may set
+/// ([`SPEC-guardian-fee-policy`](../../mg/specs/SPEC-guardian-fee-policy.md)).
+pub const DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM: u64 = 100;
+
 /// Available memory, in MiB, an MG needs per seat when a publication does not
 /// say: 1 GiB. Releases before 0.1.20 default to 1,229 MiB (about 1.2 GiB).
 pub const DEFAULT_SEAT_MEMORY_BUDGET_MIB: u32 = 1_024;
@@ -259,6 +265,17 @@ fn default_min_fee_ppm() -> u64 {
     DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM
 }
 
+fn default_min_fedi_fee_ppm() -> u64 {
+    DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM
+}
+
+/// Leave the field out at its default so that a publication which does not
+/// change it serializes exactly as before.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_min_fedi_fee_ppm(value: &u64) -> bool {
+    *value == DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM
+}
+
 /// Uptime scores, in percent, an MG needs to accept new seats. Each score is
 /// an exponential moving average with the named time constant; 0 turns that
 /// window's check off.
@@ -379,6 +396,17 @@ pub struct SetupPaymentFederationsContent {
     /// stay admissible.
     #[serde(default = "default_min_fee_ppm")]
     pub min_fee_ppm: u64,
+
+    /// Fedi's minimum share of every guardian fee, in parts per million, and
+    /// so the smallest rate a code-based federation may propose. Optional on
+    /// the wire: absent means [`DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM`].
+    /// Consumers that predate it ignore it and keep `min_fee_ppm` as every
+    /// federation's floor.
+    #[serde(
+        default = "default_min_fedi_fee_ppm",
+        skip_serializing_if = "is_default_min_fedi_fee_ppm"
+    )]
+    pub min_fedi_fee_ppm: u64,
 }
 
 /// How an MG runs its seats' guardians.
@@ -659,6 +687,7 @@ pub struct AdmittedSetupPaymentFederations {
     telemetry_registration_url: Url,
     unbadged_telemetry_registration_url: Option<Url>,
     min_fee_ppm: u64,
+    min_fedi_fee_ppm: u64,
     features: AdmittedFeaturePolicy,
 }
 
@@ -720,6 +749,10 @@ impl AdmittedSetupPaymentFederations {
         if content.min_fee_ppm > SETUP_PAYMENT_MAX_MIN_FEE_PPM {
             return Err(SetupPaymentFederationsContentError::MinFeePpmTooHigh);
         }
+        if content.min_fedi_fee_ppm == 0 || content.min_fedi_fee_ppm > SETUP_PAYMENT_MAX_MIN_FEE_PPM
+        {
+            return Err(SetupPaymentFederationsContentError::MinFediFeePpmOutOfRange);
+        }
         for url in std::iter::once(&content.telemetry_registration_url)
             .chain(&content.unbadged_telemetry_registration_url)
         {
@@ -751,6 +784,7 @@ impl AdmittedSetupPaymentFederations {
             telemetry_registration_url: content.telemetry_registration_url,
             unbadged_telemetry_registration_url: content.unbadged_telemetry_registration_url,
             min_fee_ppm: content.min_fee_ppm,
+            min_fedi_fee_ppm: content.min_fedi_fee_ppm,
             features: content.legacy_features.admit()?,
         })
     }
@@ -803,6 +837,12 @@ impl AdmittedSetupPaymentFederations {
     #[must_use]
     pub fn min_fee_ppm(&self) -> u64 {
         self.min_fee_ppm
+    }
+
+    /// Return Fedi's minimum share of every guardian fee, in ppm: never zero.
+    #[must_use]
+    pub fn min_fedi_fee_ppm(&self) -> u64 {
+        self.min_fedi_fee_ppm
     }
 }
 
@@ -1198,6 +1238,10 @@ pub enum PolicyContentError {
     /// ceiling, so no rate would satisfy both bounds.
     MinFeePpmTooHigh,
 
+    /// Fedi's published minimum fee share is zero or exceeds the payer's
+    /// send-rate ceiling.
+    MinFediFeePpmOutOfRange,
+
     /// The published per-seat memory budget is outside the admitted range.
     SeatMemoryBudgetOutOfRange,
 
@@ -1260,6 +1304,9 @@ impl core::fmt::Display for PolicyContentError {
             }
             Self::MinFeePpmTooHigh => {
                 "setup-payment federation set sets a minimum guardian fee rate above the payer cap"
+            }
+            Self::MinFediFeePpmOutOfRange => {
+                "setup-payment federation set sets Fedi's minimum fee share to zero or above the payer cap"
             }
             Self::SeatMemoryBudgetOutOfRange => {
                 "setup-payment federation set sets a per-seat memory budget outside the admitted range"

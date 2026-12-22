@@ -593,10 +593,24 @@ fn fee_recipient(account: Account, weight: u64) -> GuardianFeeRecipient {
 
 /// A published minimum of zero: these cases are about everything except the
 /// floor, so they pass the one value that admits any rate.
-const NO_FEE_FLOOR: u64 = 0;
+const NO_FEE_FLOOR: crate::guardian_fee::FeeRequirements = crate::guardian_fee::FeeRequirements {
+    min_send_ppm: 0,
+    min_fedi_fee_ppm: 0,
+    fedi_account: None,
+};
 
 fn guardian_verification_fee_account() -> Account {
     fee_account(0x31)
+}
+
+/// The default published fee requirements of a deployment with a configured
+/// Guardian Verification Fee account.
+fn published_fees() -> crate::guardian_fee::FeeRequirements {
+    crate::guardian_fee::FeeRequirements {
+        min_send_ppm: fedi_decentralized_domain::DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
+        min_fedi_fee_ppm: fedi_decentralized_domain::DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM,
+        fedi_account: Some(guardian_verification_fee_account()),
+    }
 }
 
 fn guardian_fee_recipients(ours: &Account) -> Vec<GuardianFeeRecipient> {
@@ -4945,7 +4959,7 @@ async fn meta_write_submits_the_directory_and_keeps_the_other_fields() {
         formation_seat_bindings(&directory),
         fee_account(0x30),
         5_000,
-        NO_FEE_FLOOR,
+        0,
         guardian_verification_fee_account(),
     )
     .await
@@ -5849,7 +5863,7 @@ async fn formation_meta_distinguishes_an_already_published_directory() {
             vec![],
             fee_account(0x30),
             5_000,
-            NO_FEE_FLOOR,
+            0,
             guardian_verification_fee_account(),
         )
         .await,
@@ -5928,14 +5942,14 @@ async fn set_meta_fee_rate_refuses_invalid_values_without_child_access() {
     for value in [
         "not-a-number".to_owned(),
         (crate::guardian_fee::MAX_SEND_PPM + 1).to_string(),
-        "1499".to_owned(),
+        "99".to_owned(),
     ] {
         assert!(matches!(
             seat.submit_meta_field(
                 MetaConsensusBase::Absent,
                 MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
                 MetaFieldValue(value),
-                1_500,
+                published_fees(),
             )
             .await,
             Err(SeatVerbError::MetaValueInvalid)
@@ -6034,8 +6048,7 @@ async fn guardian_fee_rate_update_preserves_partial_live_metadata() {
 }
 
 /// The published floor is enforced by this MG: a CLI-driven FA proposing
-/// below it gets no vote, and the refusal happens before the seat touches its
-/// child.
+/// below it gets no vote.
 #[tokio::test]
 async fn guardian_fee_proposal_below_the_published_minimum_casts_no_vote() {
     let temp = TempDir::new().unwrap();
@@ -6078,7 +6091,7 @@ async fn guardian_fee_proposal_below_the_published_minimum_casts_no_vote() {
                 MetaConsensusBase::from_consensus(Some((0, &existing))),
                 MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
                 MetaFieldValue((send_ppm).to_string()),
-                floor
+                published_fees()
             )
             .await,
             Err(SeatVerbError::MetaValueInvalid)
@@ -6089,17 +6102,13 @@ async fn guardian_fee_proposal_below_the_published_minimum_casts_no_vote() {
         refused.meta_submissions.is_empty(),
         "a sub-minimum proposal must never cast a guardian vote"
     );
-    assert_eq!(
-        refused.client_config_calls, 0,
-        "the floor is checked before the seat reaches its child"
-    );
 
     // Exactly at the floor is acceptable: the bound is inclusive.
     seat.submit_meta_field(
         MetaConsensusBase::from_consensus(Some((0, &existing))),
         MetaFieldKey(crate::guardian_fee::SEND_PPM_META_KEY.to_owned()),
         MetaFieldValue((floor).to_string()),
-        floor,
+        published_fees(),
     )
     .await
     .expect("a proposal at the published minimum is admitted");
@@ -6974,5 +6983,97 @@ async fn a_seat_in_dkg_refuses_a_seat_runtime_switch() {
         })
     ));
     assert_eq!(fleet.placed.lock().await.runtime, SeatRuntime::PerProcess);
+    fleet.shutdown().await;
+}
+
+/// A BYO federation goes to Fedi's minimum in two votes: the minimum, then the
+/// rate. Neither the rate alone nor a different minimum gets a vote.
+#[tokio::test]
+async fn byo_federation_reaches_fedis_minimum_only_after_recording_it() {
+    use fedi_decentralized_service_manifold_guardian::{FEDI_MIN_FEE_META_FIELD_KEY, FediMinFee};
+
+    let temp = TempDir::new().unwrap();
+    let config = config(&temp, 1, reserved_port_base(1)).await;
+    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+    let (_, seat_id) = create_free_seat(&fleet, 72).await;
+    let seat = fleet.seat_by_id(&seat_id).unwrap();
+    let ours = fleet.guardian_fee_account_descriptor(&seat_id);
+
+    let mut client_config = fixture_client_config();
+    let mut social = client_config.modules.values().next().unwrap().clone();
+    social.kind = fedimint_core::core::ModuleKind::clone_from_str("fedi-social");
+    client_config.modules.insert(99, social);
+    let recipients = crate::guardian_fee::canonical_proposal(
+        5_000,
+        &guardian_fee_recipients(&ours),
+        &fixture_guardians(&ours),
+        &guardian_verification_fee_account(),
+    )
+    .unwrap();
+    let formed = serde_json_canonicalizer::to_vec(&serde_json::json!({
+        "fedi:fman_seat_bindings": guardian_fee_directory(&client_config, &ours),
+        "fedi:guardian_fee_send_ppm": "5000",
+        "fedi:guardian_fee_remittance_account": recipients,
+    }))
+    .unwrap();
+    let fake = fleet
+        .form_fake_child(
+            &seat_id,
+            FakeApiState {
+                consensus_running: true,
+                invite_code: Some(fixture_invite_code(&client_config, 0)),
+                client_config: Some(serde_json::to_value(&client_config).unwrap()),
+                meta_consensus: Some(formed.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+    let base = MetaConsensusBase::from_consensus(Some((0, &formed)));
+    let submit = |base, key: &str, value: String| {
+        seat.submit_meta_field(
+            base,
+            MetaFieldKey(key.to_owned()),
+            MetaFieldValue(value),
+            published_fees(),
+        )
+    };
+    let rate_key = crate::guardian_fee::SEND_PPM_META_KEY;
+    let minimum = |ppm| {
+        FediMinFee::new(guardian_verification_fee_account().id(), ppm)
+            .canonical_string()
+            .unwrap()
+    };
+
+    for (key, value) in [
+        (rate_key, "100".to_owned()),
+        (rate_key, "899".to_owned()),
+        (FEDI_MIN_FEE_META_FIELD_KEY, minimum(99)),
+        (FEDI_MIN_FEE_META_FIELD_KEY, minimum(5_000)),
+    ] {
+        assert!(matches!(
+            submit(base, key, value).await,
+            Err(SeatVerbError::MetaValueInvalid)
+        ));
+    }
+    assert!(fake.state().meta_submissions.is_empty());
+
+    submit(base, FEDI_MIN_FEE_META_FIELD_KEY, minimum(100))
+        .await
+        .expect("the published minimum is admitted");
+    let recorded = fake.state().meta_submissions[0].clone();
+    let revision = fake.set_meta_consensus(Some(recorded.clone()));
+    let base = MetaConsensusBase::from_consensus(Some((revision, &recorded)));
+    submit(base, rate_key, "100".to_owned())
+        .await
+        .expect("the recorded minimum admits the lowest rate");
+
+    let lowered = fake.state().meta_submissions[1].clone();
+    let fields: serde_json::Value = serde_json::from_slice(&lowered).unwrap();
+    assert_eq!(fields[rate_key], "100");
+    assert_eq!(fields[FEDI_MIN_FEE_META_FIELD_KEY], minimum(100));
+    assert_eq!(
+        fields["fedi:guardian_fee_remittance_account"], recipients,
+        "the formation-owned recipient list is untouched"
+    );
     fleet.shutdown().await;
 }

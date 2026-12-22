@@ -32,12 +32,13 @@ use anyhow::anyhow;
 use fedi_decentralized_domain::{
     FederationSeat, FederationSeats, MG_SEAT_BINDINGS_META_FIELD_KEY, MgPeerAttestationStatement,
     MgSeatBindings, PeerId, Pubkey, SeatEndpointProof, VerifiedSeatBinding, federation_seats,
-    parse_protocol_peer_id, protocol_peer_id,
+    has_byo_guardians, parse_protocol_peer_id, protocol_peer_id,
 };
 use fedi_decentralized_service_manifold_guardian::{
-    FEDERATION_METADATA_OBJECT_MAX_BYTES, FaId, FederationName, FedimintStats,
-    FormationSeatBinding, GuardianCode, GuardianTelemetrySeatState, InviteCode, MetaConsensusBase,
-    MetaFieldKey, MetaFieldValue, Plan, SeatHealth, SeatId, ServiceStatus,
+    FEDERATION_METADATA_OBJECT_MAX_BYTES, FEDI_MIN_FEE_META_FIELD_KEY, FaId, FederationName,
+    FediMinFee, FedimintStats, FormationSeatBinding, GuardianCode, GuardianTelemetrySeatState,
+    InviteCode, MetaConsensusBase, MetaFieldKey, MetaFieldValue, Plan, SeatHealth, SeatId,
+    ServiceStatus,
 };
 use fedi_social_server::common::common::{RecoveryId, VerificationDocument};
 use fedimint_core::base32::{self, FEDIMINT_PREFIX};
@@ -553,7 +554,7 @@ enum SeatCommand {
         expected_base: MetaConsensusBase,
         key: MetaFieldKey,
         value: MetaFieldValue,
-        min_send_ppm: u64,
+        fee_requirements: crate::guardian_fee::FeeRequirements,
         reply: oneshot::Sender<Result<(), SeatVerbError>>,
     },
     RegisterGateway {
@@ -1009,13 +1010,13 @@ impl Seat {
         expected_base: MetaConsensusBase,
         key: MetaFieldKey,
         value: MetaFieldValue,
-        min_send_ppm: u64,
+        fee_requirements: crate::guardian_fee::FeeRequirements,
     ) -> Result<(), SeatVerbError> {
         self.verb_request(|reply| SeatCommand::SubmitMetaField {
             expected_base,
             key,
             value,
-            min_send_ppm,
+            fee_requirements,
             reply,
         })
         .await
@@ -1506,11 +1507,11 @@ impl SeatLoop {
                     expected_base,
                     key,
                     value,
-                    min_send_ppm,
+                    fee_requirements,
                     reply,
                 } => {
                     let result = self
-                        .submit_meta_field(expected_base, &key, &value, min_send_ppm)
+                        .submit_meta_field(expected_base, &key, &value, &fee_requirements)
                         .await;
                     let _ = reply.send(result);
                 }
@@ -2453,18 +2454,24 @@ impl SeatLoop {
         expected_base: MetaConsensusBase,
         key: &MetaFieldKey,
         value: &MetaFieldValue,
-        min_send_ppm: u64,
+        fee_requirements: &crate::guardian_fee::FeeRequirements,
     ) -> Result<(), SeatVerbError> {
         validate_meta_field(key, value).map_err(|err| self.meta_field_error(key.0.len(), err))?;
-        if key.0 == crate::guardian_fee::SEND_PPM_META_KEY {
-            let send_ppm = value
-                .0
-                .parse::<u64>()
-                .map_err(|_| SeatVerbError::MetaValueInvalid)?;
-            crate::guardian_fee::prevalidate_guardian_fee_rate(send_ppm, min_send_ppm)
-                .map_err(|_| SeatVerbError::MetaValueInvalid)?;
+        let send_ppm = (key.0 == crate::guardian_fee::SEND_PPM_META_KEY)
+            .then(|| value.0.parse::<u64>())
+            .transpose()
+            .map_err(|_| SeatVerbError::MetaValueInvalid)?;
+        if let Some(send_ppm) = send_ppm {
+            // No federation may go below Fedi's minimum, so refuse that much
+            // before child access.
+            crate::guardian_fee::prevalidate_guardian_fee_rate(
+                send_ppm,
+                fee_requirements.min_fedi_fee_ppm,
+            )
+            .map_err(|err| self.fee_policy_refused(&err))?;
         }
         let (client, config) = self.running_client_config().await?;
+        let byo_guardians = has_byo_guardians(&config);
         // A JSON string field inside the meta object, matching Fedimint's own
         // `ClientConfig::meta` convention and what FLIP's reader expects.
         self.submit_meta_patch(
@@ -2472,9 +2479,27 @@ impl SeatLoop {
             &config,
             expected_base,
             BTreeMap::from([(key.0.clone(), serde_json::Value::String(value.0.clone()))]),
+            |fields| {
+                if let Some(send_ppm) = send_ppm {
+                    fee_requirements.validate_rate(send_ppm, fields, byo_guardians)
+                } else if key.0 == FEDI_MIN_FEE_META_FIELD_KEY {
+                    fee_requirements.validate_fedi_min_fee(&value.0, fields)
+                } else {
+                    Ok(())
+                }
+            },
             "set_meta_field",
         )
         .await
+    }
+
+    fn fee_policy_refused(&self, err: &crate::guardian_fee::FeePolicyError) -> SeatVerbError {
+        tracing::warn!(
+            seat_id = %self.facts.seat_id,
+            reason = %err,
+            "refusing a guardian-fee change",
+        );
+        SeatVerbError::MetaValueInvalid
     }
 
     async fn register_gateway(&mut self, gateway_api: SafeUrl) -> Result<bool, SeatVerbError> {
@@ -2516,6 +2541,9 @@ impl SeatLoop {
         config: &ClientConfig,
         expected_base: MetaConsensusBase,
         updates: BTreeMap<String, serde_json::Value>,
+        validate: impl FnOnce(
+            &BTreeMap<String, serde_json::Value>,
+        ) -> Result<(), crate::guardian_fee::FeePolicyError>,
         operation: &'static str,
     ) -> Result<(), SeatVerbError> {
         let meta_id = meta_module_id(config).ok_or_else(|| {
@@ -2551,6 +2579,8 @@ impl SeatLoop {
             }
             None => BTreeMap::new(),
         };
+        // Judge the change against the same consensus read the vote is built on.
+        validate(&fields).map_err(|err| self.fee_policy_refused(&err))?;
         fields.extend(updates);
         // Canonicalize rather than merely serialize: guardians reach threshold
         // only on byte-identical submissions, so encoding cannot depend on the
@@ -2603,6 +2633,22 @@ impl SeatLoop {
         else {
             return Ok(false);
         };
+        if let Some(minimum) = fields.get(FEDI_MIN_FEE_META_FIELD_KEY) {
+            let valid = minimum
+                .as_str()
+                .and_then(|value| FediMinFee::parse_canonical(value).ok())
+                .is_some_and(|minimum| {
+                    crate::guardian_fee::validate_fedi_min_fee_account(
+                        &minimum,
+                        fields,
+                        Some(guardian_verification_fee_account),
+                    )
+                    .is_ok()
+                });
+            if !valid {
+                return Ok(false);
+            }
+        }
         let guardians = guardian_fee_bindings(&bindings);
         Ok(crate::guardian_fee::validate_live_fee_policy_split(
             send_ppm,

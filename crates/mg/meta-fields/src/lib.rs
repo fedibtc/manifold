@@ -12,14 +12,16 @@
 //! The Fedi app settings are the [`FederationAppSetting`] keys. The directory,
 //! privacy-policy keys, formation-owned guardian-fee remittance value, and
 //! Fedi-operated keys such as `vetted_gateways` are deliberately absent. The
-//! guardian-fee rate is the only fee field served here after formation.
+//! guardian-fee rate and Fedi's minimum fee are the only fee fields served here
+//! after formation.
 
 use fedi_decentralized_service_manifold_guardian::{
     FEDERATION_ICON_URL_META_FIELD_KEY, FEDERATION_METADATA_RAW_MAX_BYTES,
-    FEDERATION_NAME_META_FIELD_KEY, FederationAppSetting, FederationMetadataIconUrl,
-    FederationMetadataName, FederationMetadataTermsUrl, FederationMetadataWelcomeMessage,
-    GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY, MetaFieldKey, MetaFieldValue,
-    TERMS_OF_SERVICE_URL_META_FIELD_KEY, WELCOME_MESSAGE_META_FIELD_KEY,
+    FEDERATION_NAME_META_FIELD_KEY, FEDI_MIN_FEE_META_FIELD_KEY, FederationAppSetting,
+    FederationMetadataIconUrl, FederationMetadataName, FederationMetadataTermsUrl,
+    FederationMetadataWelcomeMessage, FediMinFee, GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY,
+    MAX_FEDI_MIN_FEE_BYTES, MetaFieldKey, MetaFieldValue, TERMS_OF_SERVICE_URL_META_FIELD_KEY,
+    WELCOME_MESSAGE_META_FIELD_KEY,
 };
 
 /// Bound attacker-controlled keys before either child access or logging.
@@ -50,6 +52,7 @@ pub trait MetaFieldValidator {
 /// to serve its key.
 const VALIDATORS: &[&dyn MetaFieldValidator] = &[
     &GuardianFeeSendPpmValidator,
+    &FediMinFeeValidator,
     &FederationNameValidator,
     &FederationIconUrlValidator,
     &WelcomeMessageValidator,
@@ -222,6 +225,26 @@ impl MetaFieldValidator for GuardianFeeSendPpmValidator {
             .filter(|value| *value <= 210_000)
             .map(|_| ())
             .ok_or_else(|| MetaFieldError::InvalidValue("invalid guardian-fee rate".to_owned()))
+    }
+}
+
+/// Validate the shape of Fedi's minimum fee. The caller checks the amount and
+/// the account against its published minimum and the live recipient list.
+struct FediMinFeeValidator;
+
+impl MetaFieldValidator for FediMinFeeValidator {
+    fn key(&self) -> &'static str {
+        FEDI_MIN_FEE_META_FIELD_KEY
+    }
+
+    fn raw_value_max_bytes(&self) -> usize {
+        MAX_FEDI_MIN_FEE_BYTES
+    }
+
+    fn validate(&self, value: &str) -> Result<(), MetaFieldError> {
+        FediMinFee::parse_canonical(value)
+            .map(|_| ())
+            .map_err(|error| MetaFieldError::InvalidValue(error.to_string()))
     }
 }
 
