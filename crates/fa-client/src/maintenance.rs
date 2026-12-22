@@ -12,10 +12,10 @@ use fedimint_core::runtime::Instant;
 use futures::stream::{FuturesUnordered, StreamExt as _};
 
 use crate::formation::{
-    DriverRun, FormationRunOptions, FormationRunOptionsConfig, FormationTimingField,
+    DriverRun, FeeMinimum, FormationRunOptions, FormationRunOptionsConfig, FormationTimingField,
     InvalidFormationRunOptions, MetaFieldSubmission, MetaFieldSubmissionError, SeatSession,
-    finish_driver_run, meta_field_matches, sleep_for_retry, snapshot_meta_consensus,
-    start_driver_run, validate_consensus_metadata_size,
+    fedi_min_fee_matches, finish_driver_run, meta_field_matches, sleep_for_retry,
+    snapshot_meta_consensus, start_driver_run, validate_consensus_metadata_size,
 };
 use crate::{
     FaClient, FaError, FaIdentity, FaPayments, FaResult, FaStatus, FederationConsensusReader,
@@ -375,10 +375,11 @@ where
     /// a different admitted target: that seat receives no further same-base
     /// submissions (retrying is refused work until the conflicting write
     /// converges or the guardian restarts) and its distinguishable diagnosis
-    /// is retained in the convergence result. Typed policy/lifecycle refusals
-    /// return [`FaError::MaintenanceRejected`]. A `MetaKeyRefused` response
-    /// stops retries to that seat, but returns [`FaError::MaintenanceUnsupported`]
-    /// only when too few other seats remain to reach the threshold. A formation
+    /// is retained in the convergence result. A typed policy or lifecycle
+    /// refusal, or a `MetaKeyRefused` response, stops retries to that seat. The
+    /// run fails only when too few other seats remain to reach the threshold:
+    /// with [`FaError::MaintenanceRejected`] if any seat refused the value, else
+    /// with [`FaError::MaintenanceUnsupported`]. A formation
     /// that is not formed returns [`FaError::MaintenanceWrongState`], and a
     /// formed federation that this run has not reconciled returns
     /// [`FaError::MaintenanceUnsynced`], both before connector work.
@@ -394,14 +395,20 @@ where
         let (deadline, lease) = start_driver_run(&self.inner.store, options).await?;
         let run = DriverRun::new(options, deadline, &lease);
         let (key, value) = update.into_field();
-        let result = self.update_meta_field_pinned(key, value, fa_id, run).await;
+        let result = self
+            .update_meta_field_pinned(key, value, None, fa_id, run)
+            .await;
         finish_driver_run(result, self.inner.store.release_driver_lease(lease).await)
     }
 
+    /// `fee_minimum` accompanies a guardian-fee rate while Fedi publishes a
+    /// minimum: the guardians then record it in the same vote, and success
+    /// also requires the readback to carry it.
     pub(crate) async fn update_meta_field_pinned(
         &self,
         key: MetaFieldKey,
         value: MetaFieldValue,
+        fee_minimum: Option<FeeMinimum>,
         fa_id: FaId,
         run: DriverRun<'_>,
     ) -> FaResult<()> {
@@ -411,12 +418,22 @@ where
             .iter()
             .map(|seat| seat.index)
             .collect::<BTreeSet<_>>();
+        let updated = |meta_value: Option<&[u8]>| -> FaResult<bool> {
+            Ok(meta_field_matches(meta_value, &key, &value)?
+                && match &fee_minimum {
+                    Some(minimum) => fedi_min_fee_matches(meta_value, minimum)?,
+                    None => true,
+                })
+        };
         let mut active_base = None;
         let mut unresolved = all_indices.clone();
         let mut guardian_errors = BTreeMap::new();
         // Key support does not depend on the metadata base. Retry these seats
         // only on a later invocation, after their operators may have upgraded.
         let mut unsupported = BTreeSet::new();
+        // Seats whose policy refused the value. Enough others may still agree,
+        // so these too are retried only on a later invocation.
+        let mut rejected = BTreeMap::new();
         // Seats that answered `MetaTargetConflict` for the active base: their
         // live target pin names a different value, so same-base retries
         // are refused work. They stay unresolved (the diagnosis survives into
@@ -468,7 +485,7 @@ where
                     max_bytes: error.max_bytes,
                 }
             })?;
-            if meta_field_matches(snapshot.meta_value.as_deref(), &key, &value)? {
+            if updated(snapshot.meta_value.as_deref())? {
                 return Ok(());
             }
 
@@ -489,14 +506,15 @@ where
             if active_base != Some(expected_base) {
                 active_base = Some(expected_base);
                 unresolved.clone_from(&all_indices);
-                guardian_errors.retain(|index, _| unsupported.contains(index));
+                guardian_errors
+                    .retain(|index, _| unsupported.contains(index) || rejected.contains_key(index));
                 pinned_conflicts.clear();
                 retry_delay = run.poll_interval();
             }
 
             let submit_rows = unresolved
                 .difference(&pinned_conflicts)
-                .filter(|index| !unsupported.contains(*index))
+                .filter(|index| !unsupported.contains(*index) && !rejected.contains_key(*index))
                 .copied()
                 .collect::<BTreeSet<_>>();
             let mut sessions = Vec::with_capacity(submit_rows.len());
@@ -512,9 +530,16 @@ where
                 }
             }
 
-            let mut terminal_rejections = BTreeMap::new();
             for (index, result) in self
-                .submit_meta_field_wave(&sessions, fa_id, expected_base, &key, &value, run)
+                .submit_meta_field_wave(
+                    &sessions,
+                    fa_id,
+                    expected_base,
+                    &key,
+                    &value,
+                    fee_minimum.map(|minimum| minimum.min_fedi_fee_ppm),
+                    run,
+                )
                 .await
             {
                 match result {
@@ -560,7 +585,8 @@ where
                         guardian_errors.insert(index, MAINTENANCE_TARGET_CONFLICT.to_owned());
                     }
                     Err(MetaFieldSubmissionError::ManifoldGuardian(error)) => {
-                        terminal_rejections.insert(index, error);
+                        guardian_errors.insert(index, error.to_string());
+                        rejected.insert(index, error);
                     }
                 }
             }
@@ -577,7 +603,7 @@ where
                             max_bytes: error.max_bytes,
                         },
                     )?;
-                    if meta_field_matches(snapshot.meta_value.as_deref(), &key, &value)? {
+                    if updated(snapshot.meta_value.as_deref())? {
                         return Ok(());
                     }
                     let observed_base = MetaConsensusBase::from_consensus(
@@ -594,10 +620,10 @@ where
                 Err(error) => return Err(error),
             }
 
-            if let Some((index, reason)) = terminal_rejections.into_iter().next() {
-                return Err(FaError::MaintenanceRejected { index, reason });
-            }
-            if all_indices.len() - unsupported.len() < threshold {
+            if all_indices.len() - unsupported.len() - rejected.len() < threshold {
+                if let Some((index, reason)) = rejected.pop_first() {
+                    return Err(FaError::MaintenanceRejected { index, reason });
+                }
                 return Err(FaError::MaintenanceUnsupported {
                     unsupported: unsupported.into_iter().collect(),
                     required: threshold,

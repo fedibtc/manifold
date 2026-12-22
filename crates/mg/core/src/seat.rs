@@ -546,7 +546,7 @@ enum SeatCommand {
         seat_bindings: Vec<FormationSeatBinding>,
         fa_fee_account: Account,
         send_ppm: u64,
-        min_send_ppm: u64,
+        fee_requirements: crate::guardian_fee::FeeRequirements,
         guardian_verification_fee_account: Account,
         reply: oneshot::Sender<Result<(), SeatVerbError>>,
     },
@@ -989,7 +989,7 @@ impl Seat {
         seat_bindings: Vec<FormationSeatBinding>,
         fa_fee_account: Account,
         send_ppm: u64,
-        min_send_ppm: u64,
+        fee_requirements: crate::guardian_fee::FeeRequirements,
         guardian_verification_fee_account: Account,
     ) -> Result<(), SeatVerbError> {
         self.verb_request(|reply| SeatCommand::ProposeFormationMeta {
@@ -997,7 +997,7 @@ impl Seat {
             seat_bindings,
             fa_fee_account,
             send_ppm,
-            min_send_ppm,
+            fee_requirements,
             guardian_verification_fee_account,
             reply,
         })
@@ -1487,7 +1487,7 @@ impl SeatLoop {
                     seat_bindings,
                     fa_fee_account,
                     send_ppm,
-                    min_send_ppm,
+                    fee_requirements,
                     guardian_verification_fee_account,
                     reply,
                 } => {
@@ -1497,7 +1497,7 @@ impl SeatLoop {
                             &seat_bindings,
                             &fa_fee_account,
                             send_ppm,
-                            min_send_ppm,
+                            &fee_requirements,
                             &guardian_verification_fee_account,
                         )
                         .await;
@@ -2303,11 +2303,12 @@ impl SeatLoop {
         seat_bindings: &[FormationSeatBinding],
         fa_fee_account: &Account,
         send_ppm: u64,
-        min_send_ppm: u64,
+        fee_requirements: &crate::guardian_fee::FeeRequirements,
         guardian_verification_fee_account: &Account,
     ) -> Result<(), SeatVerbError> {
-        crate::guardian_fee::prevalidate_guardian_fee_rate(send_ppm, min_send_ppm)
-            .map_err(|_| SeatVerbError::MetaValueInvalid)?;
+        fee_requirements
+            .prevalidate_rate(send_ppm)
+            .map_err(|err| self.fee_policy_refused(&err))?;
 
         let (client, config) = self.running_client_config().await?;
         let meta_id = meta_module_id(&config).ok_or_else(|| {
@@ -2377,13 +2378,12 @@ impl SeatLoop {
             serde_json::Value::String(canonical_bindings),
         );
         fields.insert(
-            crate::guardian_fee::SEND_PPM_META_KEY.to_owned(),
-            serde_json::Value::String(send_ppm.to_string()),
-        );
-        fields.insert(
             crate::guardian_fee::REMITTANCE_ACCOUNT_META_KEY.to_owned(),
             serde_json::Value::String(recipients),
         );
+        fee_requirements
+            .apply_rate(send_ppm, &mut fields, self.is_byo_guardian(&config))
+            .map_err(|err| self.fee_policy_refused(&err))?;
         let encoded = serde_json_canonicalizer::to_vec(&fields).map_err(|err| {
             SeatVerbError::internal(anyhow!("could not canonicalize consensus metadata: {err}"))
         })?;
@@ -2462,35 +2462,37 @@ impl SeatLoop {
             .transpose()
             .map_err(|_| SeatVerbError::MetaValueInvalid)?;
         if let Some(send_ppm) = send_ppm {
-            // No federation may go below Fedi's minimum, so refuse that much
-            // before child access.
-            crate::guardian_fee::prevalidate_guardian_fee_rate(
-                send_ppm,
-                fee_requirements.min_fedi_fee_ppm,
-            )
-            .map_err(|err| self.fee_policy_refused(&err))?;
+            fee_requirements
+                .prevalidate_rate(send_ppm)
+                .map_err(|err| self.fee_policy_refused(&err))?;
         }
         let (client, config) = self.running_client_config().await?;
-        let byo_guardians = has_byo_guardians(&config);
+        let byo_guardians = self.is_byo_guardian(&config);
         // A JSON string field inside the meta object, matching Fedimint's own
         // `ClientConfig::meta` convention and what FLIP's reader expects.
         self.submit_meta_patch(
             &client,
             &config,
             expected_base,
-            BTreeMap::from([(key.0.clone(), serde_json::Value::String(value.0.clone()))]),
             |fields| {
                 if let Some(send_ppm) = send_ppm {
-                    fee_requirements.validate_rate(send_ppm, fields, byo_guardians)
-                } else if key.0 == FEDI_MIN_FEE_META_FIELD_KEY {
-                    fee_requirements.validate_fedi_min_fee(&value.0, fields)
+                    fee_requirements.apply_rate(send_ppm, fields, byo_guardians)
                 } else {
+                    fields.insert(key.0.clone(), serde_json::Value::String(value.0.clone()));
                     Ok(())
                 }
             },
             "set_meta_field",
         )
         .await
+    }
+
+    /// Whether the ambassador brought this federation's guardians. The marker
+    /// module comes from whichever seat led DKG, so this seat also asks whether
+    /// its own operator gave it away: a guardian from the public pool keeps the
+    /// ordinary floor.
+    fn is_byo_guardian(&self, config: &ClientConfig) -> bool {
+        self.facts.seat_grant.is_some() && has_byo_guardians(config)
     }
 
     fn fee_policy_refused(&self, err: &crate::guardian_fee::FeePolicyError) -> SeatVerbError {
@@ -2540,9 +2542,8 @@ impl SeatLoop {
         client: &FedimintApi,
         config: &ClientConfig,
         expected_base: MetaConsensusBase,
-        updates: BTreeMap<String, serde_json::Value>,
-        validate: impl FnOnce(
-            &BTreeMap<String, serde_json::Value>,
+        update: impl FnOnce(
+            &mut BTreeMap<String, serde_json::Value>,
         ) -> Result<(), crate::guardian_fee::FeePolicyError>,
         operation: &'static str,
     ) -> Result<(), SeatVerbError> {
@@ -2580,8 +2581,7 @@ impl SeatLoop {
             None => BTreeMap::new(),
         };
         // Judge the change against the same consensus read the vote is built on.
-        validate(&fields).map_err(|err| self.fee_policy_refused(&err))?;
-        fields.extend(updates);
+        update(&mut fields).map_err(|err| self.fee_policy_refused(&err))?;
         // Canonicalize rather than merely serialize: guardians reach threshold
         // only on byte-identical submissions, so encoding cannot depend on the
         // input object's field order.

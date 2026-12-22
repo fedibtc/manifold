@@ -13,9 +13,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fedi_decentralized_domain::{
-    AdmittedFeaturePolicy, AdmittedSetupPaymentFederations, DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM,
-    DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM, HolderAuthorizationEnvelope, MgPeerAttestation,
-    MgPeerAttestationStatement, MgTrustMaterial, ProtocolV1, Pubkey, SchnorrSignatureProof, Url,
+    AdmittedFeaturePolicy, AdmittedSetupPaymentFederations, DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
+    HolderAuthorizationEnvelope, MgPeerAttestation, MgPeerAttestationStatement, MgTrustMaterial,
+    ProtocolV1, Pubkey, SchnorrSignatureProof, Url,
 };
 use fedi_decentralized_manifold_environment::ManifoldEnvironment;
 use fedi_decentralized_service_manifold_guardian::{
@@ -167,9 +167,7 @@ impl ManifoldGuardianRpc {
                 .setup_payment_policy
                 .borrow()
                 .as_ref()
-                .map_or(DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM, |policy| {
-                    policy.min_fedi_fee_ppm()
-                }),
+                .and_then(AdmittedSetupPaymentFederations::min_fedi_fee_ppm),
             fedi_account: self
                 .fleet
                 .config()
@@ -902,11 +900,18 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
                 .map_err(|err| map_seat_error("set_meta_field", err))?;
             seat.reject_decommissioned()
                 .map_err(|err| map_seat_error("set_meta_field", err))?;
+            let fee_requirements = self.fee_requirements();
+            if request.expected_min_fedi_fee_ppm.is_some()
+                && (request.key.0 != crate::guardian_fee::SEND_PPM_META_KEY
+                    || request.expected_min_fedi_fee_ppm != fee_requirements.min_fedi_fee_ppm)
+            {
+                return Err(ManifoldGuardianError::MetaValueInvalid);
+            }
             seat.submit_meta_field(
                 request.expected_base,
                 request.key.clone(),
                 request.value.clone(),
-                self.fee_requirements(),
+                fee_requirements,
             )
             .await
             .map_err(|err| map_seat_error("set_meta_field", err))?;
@@ -940,12 +945,18 @@ impl ManifoldGuardianService for ManifoldGuardianRpc {
             if request.guardian_verification_fee_account != guardian_verification_fee_account {
                 return Err(ManifoldGuardianError::GuardianVerificationFeeAccountMismatch);
             }
+            let fee_requirements = self.fee_requirements();
+            if request.expected_min_fedi_fee_ppm.is_some()
+                && request.expected_min_fedi_fee_ppm != fee_requirements.min_fedi_fee_ppm
+            {
+                return Err(ManifoldGuardianError::MetaValueInvalid);
+            }
             seat.propose_formation_meta(
                 request.expected_base,
                 request.seat_bindings.clone(),
                 request.fa_fee_account.clone().into_account(),
                 request.send_ppm,
-                self.min_guardian_fee_ppm(),
+                fee_requirements,
                 guardian_verification_fee_account.as_account().clone(),
             )
             .await

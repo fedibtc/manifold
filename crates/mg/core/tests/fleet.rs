@@ -595,7 +595,7 @@ fn fee_recipient(account: Account, weight: u64) -> GuardianFeeRecipient {
 /// floor, so they pass the one value that admits any rate.
 const NO_FEE_FLOOR: crate::guardian_fee::FeeRequirements = crate::guardian_fee::FeeRequirements {
     min_send_ppm: 0,
-    min_fedi_fee_ppm: 0,
+    min_fedi_fee_ppm: None,
     fedi_account: None,
 };
 
@@ -603,13 +603,21 @@ fn guardian_verification_fee_account() -> Account {
     fee_account(0x31)
 }
 
-/// The default published fee requirements of a deployment with a configured
-/// Guardian Verification Fee account.
+/// The fee requirements of a deployment that publishes a Fedi minimum of 100
+/// ppm and has a Guardian Verification Fee account.
 fn published_fees() -> crate::guardian_fee::FeeRequirements {
     crate::guardian_fee::FeeRequirements {
         min_send_ppm: fedi_decentralized_domain::DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
-        min_fedi_fee_ppm: fedi_decentralized_domain::DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM,
+        min_fedi_fee_ppm: Some(100),
         fedi_account: Some(guardian_verification_fee_account()),
+    }
+}
+
+/// The same deployment before Fedi publishes its minimum.
+fn ordinary_fees() -> crate::guardian_fee::FeeRequirements {
+    crate::guardian_fee::FeeRequirements {
+        min_fedi_fee_ppm: None,
+        ..published_fees()
     }
 }
 
@@ -797,13 +805,26 @@ async fn scripted_dkg_codes(fleet: &Fleet, fa_id: &FaId, seat_id: &SeatId) -> Ve
 }
 
 async fn create_free_seat(fleet: &Fleet, quote: u8) -> (FaId, SeatId) {
-    let fa_id = current_input(fleet, quote, far_future(), 0, 0).await.fa_id;
+    let input = current_input(fleet, quote, far_future(), 0, 0).await;
+    create_seat_from_input(fleet, quote, input).await
+}
+
+/// A seat its operator gave away with a guardian code.
+async fn create_grant_seat(fleet: &Fleet, quote: u8) -> SeatId {
+    let issued = fleet.create_seat_grant(None).await.unwrap();
+    let mut input = current_input(fleet, quote, far_future(), 0, 0).await;
+    input.seat_grant = Some(issued.grant);
+    create_seat_from_input(fleet, quote, input).await.1
+}
+
+async fn create_seat_from_input(
+    fleet: &Fleet,
+    quote: u8,
+    input: VerifiedCreateSeat,
+) -> (FaId, SeatId) {
+    let fa_id = input.fa_id;
     let commitment = fleet
-        .create_seat(
-            current_input(fleet, quote, far_future(), 0, 0).await,
-            commitment(quote),
-            refusal_commitment(quote),
-        )
+        .create_seat(input, commitment(quote), refusal_commitment(quote))
         .await
         .unwrap();
     (fa_id, committed_seat_id(&commitment))
@@ -4959,7 +4980,7 @@ async fn meta_write_submits_the_directory_and_keeps_the_other_fields() {
         formation_seat_bindings(&directory),
         fee_account(0x30),
         5_000,
-        0,
+        NO_FEE_FLOOR,
         guardian_verification_fee_account(),
     )
     .await
@@ -5748,7 +5769,7 @@ async fn formation_meta_requires_paired_endpoint_proof_identity_and_key() {
             wrong_peer,
             fee_account(0x30),
             1_500,
-            1_500,
+            ordinary_fees(),
             guardian_verification_fee_account(),
         )
         .await,
@@ -5773,7 +5794,7 @@ async fn formation_meta_requires_paired_endpoint_proof_identity_and_key() {
             wrong_key,
             fee_account(0x30),
             1_500,
-            1_500,
+            ordinary_fees(),
             guardian_verification_fee_account(),
         )
         .await,
@@ -5786,7 +5807,7 @@ async fn formation_meta_requires_paired_endpoint_proof_identity_and_key() {
         bindings,
         fee_account(0x30),
         1_500,
-        1_500,
+        ordinary_fees(),
         guardian_verification_fee_account(),
     )
     .await
@@ -5825,7 +5846,7 @@ async fn formation_meta_rejects_rate_below_floor_before_child_access() {
             vec![],
             fee_account(0x30),
             1_499,
-            1_500,
+            ordinary_fees(),
             guardian_verification_fee_account(),
         )
         .await,
@@ -5863,7 +5884,7 @@ async fn formation_meta_distinguishes_an_already_published_directory() {
             vec![],
             fee_account(0x30),
             5_000,
-            0,
+            NO_FEE_FLOOR,
             guardian_verification_fee_account(),
         )
         .await,
@@ -6986,94 +7007,137 @@ async fn a_seat_in_dkg_refuses_a_seat_runtime_switch() {
     fleet.shutdown().await;
 }
 
-/// A BYO federation goes to Fedi's minimum in two votes: the minimum, then the
-/// rate. Neither the rate alone nor a different minimum gets a vote.
+/// Only a seat its operator gave away, in a federation with the BYO marker,
+/// may vote for a rate below the ordinary floor, and it votes for Fedi's
+/// minimum in the same object.
 #[tokio::test]
-async fn byo_federation_reaches_fedis_minimum_only_after_recording_it() {
+async fn a_byo_seat_votes_for_a_low_rate_and_fedis_minimum_together() {
     use fedi_decentralized_service_manifold_guardian::{FEDI_MIN_FEE_META_FIELD_KEY, FediMinFee};
 
-    let temp = TempDir::new().unwrap();
-    let config = config(&temp, 1, reserved_port_base(1)).await;
-    let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
-    let (_, seat_id) = create_free_seat(&fleet, 72).await;
-    let seat = fleet.seat_by_id(&seat_id).unwrap();
-    let ours = fleet.guardian_fee_account_descriptor(&seat_id);
-
-    let mut client_config = fixture_client_config();
-    let mut social = client_config.modules.values().next().unwrap().clone();
-    social.kind = fedimint_core::core::ModuleKind::clone_from_str("fedi-social");
-    client_config.modules.insert(99, social);
-    let recipients = crate::guardian_fee::canonical_proposal(
-        5_000,
-        &guardian_fee_recipients(&ours),
-        &fixture_guardians(&ours),
-        &guardian_verification_fee_account(),
-    )
-    .unwrap();
-    let formed = serde_json_canonicalizer::to_vec(&serde_json::json!({
-        "fedi:fman_seat_bindings": guardian_fee_directory(&client_config, &ours),
-        "fedi:guardian_fee_send_ppm": "5000",
-        "fedi:guardian_fee_remittance_account": recipients,
-    }))
-    .unwrap();
-    let fake = fleet
-        .form_fake_child(
-            &seat_id,
-            FakeApiState {
-                consensus_running: true,
-                invite_code: Some(fixture_invite_code(&client_config, 0)),
-                client_config: Some(serde_json::to_value(&client_config).unwrap()),
-                meta_consensus: Some(formed.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-    let base = MetaConsensusBase::from_consensus(Some((0, &formed)));
-    let submit = |base, key: &str, value: String| {
-        seat.submit_meta_field(
-            base,
-            MetaFieldKey(key.to_owned()),
-            MetaFieldValue(value),
-            published_fees(),
-        )
-    };
     let rate_key = crate::guardian_fee::SEND_PPM_META_KEY;
-    let minimum = |ppm| {
-        FediMinFee::new(guardian_verification_fee_account().id(), ppm)
-            .canonical_string()
-            .unwrap()
-    };
+    let minimum = FediMinFee::new(guardian_verification_fee_account().id(), 100)
+        .canonical_string()
+        .unwrap();
+    for (given_away, marked) in [(true, true), (true, false), (false, true)] {
+        let temp = TempDir::new().unwrap();
+        let config = config(&temp, 1, reserved_port_base(1)).await;
+        let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+        let seat_id = if given_away {
+            create_grant_seat(&fleet, 72).await
+        } else {
+            create_free_seat(&fleet, 72).await.1
+        };
+        let seat = fleet.seat_by_id(&seat_id).unwrap();
+        let ours = fleet.guardian_fee_account_descriptor(&seat_id);
+        let client_config = if marked {
+            fixture_client_config_with_fedi_social()
+        } else {
+            fixture_client_config()
+        };
+        let recipients = crate::guardian_fee::canonical_proposal(
+            5_000,
+            &guardian_fee_recipients(&ours),
+            &fixture_guardians(&ours),
+            &guardian_verification_fee_account(),
+        )
+        .unwrap();
+        let formed = serde_json_canonicalizer::to_vec(&serde_json::json!({
+            "fedi:fman_seat_bindings": guardian_fee_directory(&client_config, &ours),
+            "fedi:guardian_fee_send_ppm": "5000",
+            "fedi:guardian_fee_remittance_account": recipients,
+        }))
+        .unwrap();
+        let fake = fleet
+            .form_fake_child(
+                &seat_id,
+                FakeApiState {
+                    consensus_running: true,
+                    invite_code: Some(fixture_invite_code(&client_config, 0)),
+                    client_config: Some(serde_json::to_value(&client_config).unwrap()),
+                    meta_consensus: Some(formed.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        let submit = |key: &str, value: String| {
+            seat.submit_meta_field(
+                MetaConsensusBase::from_consensus(Some((0, &formed))),
+                MetaFieldKey(key.to_owned()),
+                MetaFieldValue(value),
+                published_fees(),
+            )
+        };
 
-    for (key, value) in [
-        (rate_key, "100".to_owned()),
-        (rate_key, "899".to_owned()),
-        (FEDI_MIN_FEE_META_FIELD_KEY, minimum(99)),
-        (FEDI_MIN_FEE_META_FIELD_KEY, minimum(5_000)),
-    ] {
+        // The minimum is never the FA's to write.
         assert!(matches!(
-            submit(base, key, value).await,
-            Err(SeatVerbError::MetaValueInvalid)
+            submit(FEDI_MIN_FEE_META_FIELD_KEY, minimum.clone()).await,
+            Err(SeatVerbError::MetaKeyRefused)
         ));
+        let lowered = submit(rate_key, "100".to_owned()).await;
+        let votes = fake.state().meta_submissions;
+        if given_away && marked {
+            lowered.expect("a BYO seat admits Fedi's minimum rate");
+            assert_eq!(votes.len(), 1);
+            let fields: serde_json::Value = serde_json::from_slice(&votes[0]).unwrap();
+            assert_eq!(fields[rate_key], "100");
+            assert_eq!(fields[FEDI_MIN_FEE_META_FIELD_KEY], minimum);
+            assert_eq!(
+                fields["fedi:guardian_fee_remittance_account"], recipients,
+                "the formation-owned recipient list is untouched"
+            );
+        } else {
+            assert!(matches!(lowered, Err(SeatVerbError::MetaValueInvalid)));
+            assert!(votes.is_empty());
+        }
+        fleet.shutdown().await;
     }
-    assert!(fake.state().meta_submissions.is_empty());
+}
 
-    submit(base, FEDI_MIN_FEE_META_FIELD_KEY, minimum(100))
-        .await
-        .expect("the published minimum is admitted");
-    let recorded = fake.state().meta_submissions[0].clone();
-    let revision = fake.set_meta_consensus(Some(recorded.clone()));
-    let base = MetaConsensusBase::from_consensus(Some((revision, &recorded)));
-    submit(base, rate_key, "100".to_owned())
-        .await
-        .expect("the recorded minimum admits the lowest rate");
+/// Formation records Fedi's minimum too, in any federation whose first rate
+/// leaves Fedi's weighted share below it.
+#[tokio::test]
+async fn formation_meta_carries_fedis_minimum_when_the_rate_needs_it() {
+    use fedi_decentralized_service_manifold_guardian::{FEDI_MIN_FEE_META_FIELD_KEY, FediMinFee};
 
-    let lowered = fake.state().meta_submissions[1].clone();
-    let fields: serde_json::Value = serde_json::from_slice(&lowered).unwrap();
-    assert_eq!(fields[rate_key], "100");
-    assert_eq!(fields[FEDI_MIN_FEE_META_FIELD_KEY], minimum(100));
-    assert_eq!(
-        fields["fedi:guardian_fee_remittance_account"], recipients,
-        "the formation-owned recipient list is untouched"
-    );
-    fleet.shutdown().await;
+    // Four guardians at 1,500 ppm: Fedi's weighted share is 166 ppm.
+    for (min_fedi_fee_ppm, recorded) in [(100, false), (300, true)] {
+        let temp = TempDir::new().unwrap();
+        let config = config(&temp, 1, reserved_port_base(1)).await;
+        let fleet = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
+        let (_, seat_id) = create_free_seat(&fleet, 74).await;
+        let seat = fleet.seat_by_id(&seat_id).unwrap();
+        let fake = fleet
+            .form_fake_child(&seat_id, running_federation(0, None))
+            .await;
+        let directory = fixture_directory_bound_to(
+            &fixture_client_config(),
+            0,
+            &fleet.identity().derive_service_nostr_keys(),
+        );
+        seat.propose_formation_meta(
+            MetaConsensusBase::Absent,
+            formation_seat_bindings(&directory),
+            fee_account(0x30),
+            1_500,
+            crate::guardian_fee::FeeRequirements {
+                min_fedi_fee_ppm: Some(min_fedi_fee_ppm),
+                ..published_fees()
+            },
+            guardian_verification_fee_account(),
+        )
+        .await
+        .unwrap();
+        let votes = fake.state().meta_submissions;
+        let fields: std::collections::BTreeMap<String, serde_json::Value> =
+            serde_json::from_slice(&votes[0]).unwrap();
+        assert_eq!(fields["fedi:guardian_fee_send_ppm"], "1500");
+        let expected = recorded.then(|| {
+            FediMinFee::new(guardian_verification_fee_account().id(), min_fedi_fee_ppm)
+                .canonical_string()
+                .unwrap()
+                .into()
+        });
+        assert_eq!(fields.get(FEDI_MIN_FEE_META_FIELD_KEY), expected.as_ref());
+        fleet.shutdown().await;
+    }
 }

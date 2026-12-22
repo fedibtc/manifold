@@ -742,6 +742,40 @@ async fn grant_state(
         .status
 }
 
+/// An FA that names a minimum Fedi fee this MG does not know is refused before
+/// the seat's child is asked anything; naming none leaves it to the MG.
+#[tokio::test]
+async fn a_rate_naming_another_fedi_minimum_is_refused_before_child_access() {
+    let temp = TempDir::new().unwrap();
+    let (rpc, owner_key, owner_id, seat_id) = rpc_with_owned_seat(&temp, None).await;
+    let set = async |key: &str, expected_min_fedi_fee_ppm| {
+        let request = SetMetaFieldRequest {
+            ts: now(),
+            fa_id: owner_id,
+            seat_id: seat_id.clone(),
+            expected_base: MetaConsensusBase::Absent,
+            key: MetaFieldKey(key.to_owned()),
+            value: MetaFieldValue("5000".to_owned()),
+            expected_min_fedi_fee_ppm,
+        };
+        rpc.set_meta_field(SignedRequest::create(&request, &owner_key).unwrap())
+            .await
+            .unwrap_err()
+    };
+
+    for key in [crate::guardian_fee::SEND_PPM_META_KEY, "federation_name"] {
+        assert_eq!(
+            set(key, Some(100)).await,
+            ManifoldGuardianError::MetaValueInvalid
+        );
+        assert_ne!(
+            set(key, None).await,
+            ManifoldGuardianError::MetaValueInvalid
+        );
+    }
+    rpc.fleet.shutdown().await;
+}
+
 /// SPEC-seat-grant: a grant quotes the free plan for 4..=20 guardians even
 /// when this MG sells publicly at a price, outside its advertised sizes, with
 /// no accepted payment federation and while its readiness gate is shut; the
@@ -1416,6 +1450,7 @@ async fn wrong_owner_precedes_policy_and_unsupported_results() {
         expected_base: MetaConsensusBase::Absent,
         key: MetaFieldKey("fedi:test".to_owned()),
         value: MetaFieldValue("value".to_owned()),
+        expected_min_fedi_fee_ppm: None,
     };
     assert_eq!(
         rpc.set_meta_field(SignedRequest::create(&set_meta, &attacker_key).unwrap())
@@ -1439,6 +1474,7 @@ async fn wrong_owner_precedes_policy_and_unsupported_results() {
         )
         .unwrap(),
         send_ppm: 5_000,
+        expected_min_fedi_fee_ppm: None,
     };
     assert_eq!(
         rpc.propose_formation_meta(SignedRequest::create(&formation_meta, &attacker_key).unwrap())
@@ -1470,6 +1506,7 @@ async fn wrong_owner_precedes_policy_and_unsupported_results() {
         fa_fee_account: GuardianFeeAccount::try_from(owner_account.clone()).unwrap(),
         guardian_verification_fee_account: GuardianFeeAccount::try_from(owner_account).unwrap(),
         send_ppm: 5_000,
+        expected_min_fedi_fee_ppm: None,
     };
     assert_eq!(
         rpc.propose_formation_meta(
@@ -1504,6 +1541,7 @@ async fn wrong_owner_precedes_policy_and_unsupported_results() {
         guardian_verification_fee_account: GuardianFeeAccount::try_from(configured_owner_account)
             .unwrap(),
         send_ppm: 5_000,
+        expected_min_fedi_fee_ppm: None,
     };
     assert_eq!(
         configured_rpc

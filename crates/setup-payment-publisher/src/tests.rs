@@ -136,6 +136,24 @@ fn manifest_keeps_the_guardian_transfer_v2_flag() {
 }
 
 #[test]
+fn manifest_keeps_fedis_minimum_fee() {
+    let temp = TempDir::new().unwrap();
+    let mut content: serde_json::Value = serde_json::from_str(POLICY_FIXTURE).unwrap();
+    content["min_fedi_fee_ppm"] = serde_json::json!(100);
+    let path = write_policy(&temp, &serde_json::to_string(&content).unwrap());
+    let read = read_content(&path).unwrap();
+    assert_eq!(read.min_fedi_fee_ppm, Some(100));
+    validate_content_for_publication(&read, true).unwrap();
+
+    // Above the lowest rate itself it could never be met.
+    let refused = SetupPaymentFederationsContent {
+        min_fedi_fee_ppm: Some(1_501),
+        ..read
+    };
+    assert!(validate_content_for_publication(&refused, true).is_err());
+}
+
+#[test]
 fn manifest_keeps_the_guardian_link_flag() {
     let temp = TempDir::new().unwrap();
     for enabled in [true, false] {

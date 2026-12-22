@@ -183,13 +183,14 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   adopted stays valid to carry forward and still reports as configured
   ([REQ-guardian-fee-remittance](./REQ-guardian-fee-remittance.md));
 - `min_fedi_fee_ppm`, Fedi's minimum fee as a share of payment volume, in ppm.
-  It is also the smallest rate an FA of a code-based federation may propose,
-  and a Fedi-verified federation's floor is the greater of it and
-  `min_fee_ppm`. Optional: absent means 100 (0.01%), and a publication at 100
-  leaves it out. It ranges from 1 to 210,000. A changed value applies to a
-  federation when its FA next sets the rate
+  Optional: absent means Fedi has no minimum, and `min_fee_ppm` is every
+  federation's floor. Publishing it turns the minimum on, and also makes it the
+  smallest rate an FA of a code-based federation may propose. It ranges from 1
+  to `min_fee_ppm`. A published or changed value applies to a federation when it
+  forms or its FA next sets the rate
   ([SPEC-guardian-fee-policy](../crates/mg/specs/SPEC-guardian-fee-policy.md)).
-  Consumers that predate it ignore it;
+  Consumers that predate it ignore it, so publish it only once the guardians in
+  use have updated;
 - `min_uptime_percent`, an object of uptime scores, each in percent from 0
   to 100, below which an MG stops accepting new seats: `1d`, `7d` and `30d`
   for the 1-, 7- and 30-day scores

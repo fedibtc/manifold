@@ -18,7 +18,7 @@ use fedimint_core::invite_code::InviteCode as FedimintInviteCode;
 use fedimint_core::runtime::{Instant, sleep, timeout};
 use futures::stream::{FuturesUnordered, StreamExt as _};
 use sha2::{Digest as _, Sha256};
-use stability_pool_common::Account;
+use stability_pool_common::{Account, AccountId};
 use tokio::sync::OnceCell;
 
 use crate::db::{
@@ -1211,11 +1211,8 @@ where
     /// read containing the requested rate.
     ///
     /// When Fedi's weighted share of the new rate is below its published
-    /// minimum, the minimum is recorded in metadata first, as a separate
-    /// write, so consensus never holds such a rate without it. A recorded
+    /// minimum, the guardians record that minimum in the same vote. A recorded
     /// minimum that differs from the published one is brought up to date too.
-    /// Guardians too old to record it fail with
-    /// [`FaError::MaintenanceUnsupported`], leaving the rate unchanged.
     ///
     /// The rate must be within the pinned payer's inclusive
     /// `0..=210_000`-ppm ceiling and at or above the published minimum for
@@ -1254,63 +1251,38 @@ where
         fa_id: FaId,
         run: DriverRun<'_>,
     ) -> FaResult<()> {
-        let min_fedi_fee_ppm = self.min_fedi_fee_ppm().await;
-        let snapshot = self.read_maintenance_consensus(fa_id, run).await?;
-        let floor = if fedi_decentralized_domain::has_byo_guardians(&snapshot.config) {
-            min_fedi_fee_ppm
-        } else {
-            self.min_guardian_fee_ppm().await.max(min_fedi_fee_ppm)
-        };
+        self.refresh_published_fees(run).await;
         let rate = u64::from(send_ppm.value());
+        let min_send_ppm = self.min_guardian_fee_ppm().await;
+        let min_fedi_fee_ppm = self.min_fedi_fee_ppm().await;
+        // Fedi's minimum never exceeds the ordinary one. Only a rate between
+        // the two depends on who brought the guardians.
+        let floor = match min_fedi_fee_ppm {
+            Some(min_fedi_fee_ppm)
+                if rate < min_send_ppm
+                    && fedi_decentralized_domain::has_byo_guardians(
+                        &self.read_maintenance_consensus(fa_id, run).await?.config,
+                    ) =>
+            {
+                min_fedi_fee_ppm
+            }
+            _ => min_send_ppm,
+        };
         if rate < floor {
             return Err(FaError::InvalidIntent(format!(
                 "guardian fee ppm is below the published minimum of {floor}"
             )));
         }
-
-        // Formation fixes the split, so the weights follow from the seat count.
-        let total_weight = snapshot.config.global.api_endpoints.len() as u64
-            * GUARDIAN_GUARDIAN_FEE_WEIGHT
-            + FA_GUARDIAN_FEE_WEIGHT
-            + GUARDIAN_VERIFICATION_FEE_WEIGHT;
-        validate_consensus_metadata_size(snapshot.meta_value.as_deref()).map_err(|error| {
-            FaError::MaintenanceConsensusTooLarge {
-                actual_bytes: error.actual_bytes,
-                max_bytes: error.max_bytes,
-            }
-        })?;
-        let recorded =
-            consensus_string_field(snapshot.meta_value.as_deref(), FEDI_MIN_FEE_META_FIELD_KEY)?;
-        if recorded.is_some()
-            || needs_fedi_min_fee(
-                rate,
-                GUARDIAN_VERIFICATION_FEE_WEIGHT,
-                total_weight,
-                min_fedi_fee_ppm,
-            )
-        {
-            let account = self
-                .inner
-                .guardian_verification_fee_account
-                .as_ref()
-                .ok_or(FaError::CapabilityUnavailable(
-                    crate::Capability::FeeArrangement,
-                ))?;
-            let minimum = FediMinFee::new(account.id(), min_fedi_fee_ppm)
-                .canonical_string()
-                .map_err(|error| FaError::InvalidIntent(error.to_string()))?;
-            // Returns without a vote when consensus already holds this value.
-            self.update_meta_field_pinned(
-                MetaFieldKey(FEDI_MIN_FEE_META_FIELD_KEY.to_owned()),
-                MetaFieldValue(minimum),
-                fa_id,
-                run,
-            )
-            .await?;
-        }
         self.update_meta_field_pinned(
             MetaFieldKey(GUARDIAN_FEE_SEND_PPM_META_FIELD_KEY.to_owned()),
             MetaFieldValue(rate.to_string()),
+            min_fedi_fee_ppm
+                .zip(self.inner.guardian_verification_fee_account.as_ref())
+                .map(|(min_fedi_fee_ppm, account)| FeeMinimum {
+                    fedi_account_id: account.id(),
+                    send_ppm: rate,
+                    min_fedi_fee_ppm,
+                }),
             fa_id,
             run,
         )
@@ -4434,6 +4406,8 @@ where
         target: &FormationMetaTarget,
         run: DriverRun<'_>,
     ) -> FaResult<()> {
+        // Guardians refuse a proposal that names a stale minimum.
+        self.refresh_published_fees(run).await;
         let mut pending_error = None;
         let mut retrying_error = None;
         let mut acknowledged_base = None;
@@ -4702,6 +4676,7 @@ where
         target: &FormationMetaTarget,
         run: DriverRun<'_>,
     ) -> Vec<(usize, FaResult<ProposeFormationMetaResponse>)> {
+        let expected_min_fedi_fee_ppm = self.min_fedi_fee_ppm().await;
         let mut pending = FuturesUnordered::new();
         for (position, seat) in recovery.seats.iter().enumerate() {
             if acknowledged.contains(&position) {
@@ -4729,6 +4704,7 @@ where
                             .guardian_verification_fee_account
                             .clone(),
                         send_ppm: target.send_ppm,
+                        expected_min_fedi_fee_ppm,
                     };
                     let request = run
                         .construct("signing ProposeFormationMeta request", || {
@@ -4765,6 +4741,7 @@ where
         expected_base: MetaConsensusBase,
         key: &MetaFieldKey,
         value: &MetaFieldValue,
+        expected_min_fedi_fee_ppm: Option<u64>,
         run: DriverRun<'_>,
     ) -> Vec<(u16, Result<MetaFieldSubmission, MetaFieldSubmissionError>)> {
         let mut pending = FuturesUnordered::new();
@@ -4778,6 +4755,7 @@ where
                         expected_base,
                         key: key.clone(),
                         value: value.clone(),
+                        expected_min_fedi_fee_ppm,
                     };
                     let request = run
                         .construct("signing SetMetaField request", || self.sign(&request))
@@ -5242,6 +5220,39 @@ pub(crate) fn meta_field_matches(
     expected: &MetaFieldValue,
 ) -> FaResult<bool> {
     Ok(consensus_string_field(meta_value, &key.0)?.as_ref() == Some(&expected.0))
+}
+
+/// Fedi's published minimum fee, as it applies to a new rate.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FeeMinimum {
+    pub(crate) fedi_account_id: AccountId,
+    pub(crate) send_ppm: u64,
+    pub(crate) min_fedi_fee_ppm: u64,
+}
+
+/// Whether consensus carries Fedi's published minimum fee wherever the rate
+/// needs it.
+pub(crate) fn fedi_min_fee_matches(
+    meta_value: Option<&[u8]>,
+    minimum: &FeeMinimum,
+) -> FaResult<bool> {
+    let fields = parse_metadata_object(meta_value)
+        .map_err(|error| FaError::MaintenanceConsensusInvalid {
+            reason: format!("metadata is not a JSON object: {error}"),
+        })?
+        .unwrap_or_default();
+    let Some(needed) = fedi_min_fee_for_rate(
+        &fields,
+        minimum.fedi_account_id,
+        minimum.send_ppm,
+        minimum.min_fedi_fee_ppm,
+    ) else {
+        return Ok(true);
+    };
+    Ok(fields
+        .get(FEDI_MIN_FEE_META_FIELD_KEY)
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|recorded| FediMinFee::parse_canonical(recorded) == Ok(needed)))
 }
 
 fn consensus_string_field(meta_value: Option<&[u8]>, key: &str) -> FaResult<Option<String>> {

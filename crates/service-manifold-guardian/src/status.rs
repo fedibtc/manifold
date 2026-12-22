@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use fedi_decentralized_services::domain::{
@@ -274,6 +275,13 @@ pub struct SetMetaFieldRequest {
 
     /// Metadata field value.
     pub value: MetaFieldValue,
+
+    /// With the guardian-fee rate, the published minimum Fedi fee the FA knows,
+    /// in ppm. An MG that knows another one refuses before it votes, so that
+    /// guardians never vote for different values on one base. An FA that
+    /// predates the field, or knows no minimum, omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_min_fedi_fee_ppm: Option<u64>,
 }
 
 /// Response to a metadata update request. Success acknowledges one guardian
@@ -454,17 +462,43 @@ impl FediMinFee {
     }
 }
 
-/// Whether Fedi's weighted share of `send_ppm` is below `min_fedi_fee_ppm`, so
-/// the split needs a recorded [`FediMinFee`].
+/// The [`FediMinFee`] that metadata `fields` must carry together with the rate
+/// `send_ppm`, given the published `min_fedi_fee_ppm` and Fedi's `account_id`.
+///
+/// `None` leaves the metadata as it is: Fedi's weighted share reaches the
+/// minimum and none was recorded, or the recipient list does not pay
+/// `account_id`. A minimum recorded earlier is always brought up to date.
 #[must_use]
-pub fn needs_fedi_min_fee(
+pub fn fedi_min_fee_for_rate(
+    fields: &BTreeMap<String, serde_json::Value>,
+    account_id: AccountId,
     send_ppm: u64,
-    fedi_weight: u64,
-    total_weight: u64,
     min_fedi_fee_ppm: u64,
-) -> bool {
-    u128::from(send_ppm) * u128::from(fedi_weight)
-        < u128::from(min_fedi_fee_ppm) * u128::from(total_weight)
+) -> Option<FediMinFee> {
+    let list = fields
+        .get(GUARDIAN_FEE_RECIPIENTS_META_FIELD_KEY)?
+        .as_str()?;
+    let list: ParsedGuardianFeeRecipientList = serde_json::from_str(list).ok()?;
+    let weights = |only: Option<AccountId>| -> u128 {
+        list.recipients
+            .iter()
+            .filter(|recipient| only.is_none_or(|id| recipient.account.as_account().id() == id))
+            .map(|recipient| u128::from(recipient.weight))
+            .sum()
+    };
+    let fedi_weight = weights(Some(account_id));
+    if fedi_weight == 0 {
+        return None;
+    }
+    let underpaid =
+        u128::from(send_ppm) * fedi_weight < u128::from(min_fedi_fee_ppm) * weights(None);
+    (underpaid || fields.contains_key(FEDI_MIN_FEE_META_FIELD_KEY))
+        .then(|| FediMinFee::new(account_id, min_fedi_fee_ppm))
+}
+
+#[derive(serde::Deserialize)]
+struct ParsedGuardianFeeRecipientList {
+    recipients: Vec<GuardianFeeRecipient>,
 }
 
 mod account_id_string {
@@ -576,6 +610,11 @@ pub struct ProposeFormationMetaRequest {
 
     /// Guardian-fee send rate in parts per million.
     pub send_ppm: u64,
+
+    /// The published minimum Fedi fee the FA knows, as in
+    /// [`SetMetaFieldRequest::expected_min_fedi_fee_ppm`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_min_fedi_fee_ppm: Option<u64>,
 }
 
 /// One prospective federation peer's signed identity binding and endpoint-key

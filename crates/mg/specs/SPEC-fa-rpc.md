@@ -217,10 +217,16 @@ to the final config. No DKG transcript is carried by `SetMetaField`.
 typed validator set; an unregistered key is refused as `MetaKeyRefused`
 without reaching `fedimintd`, and a registered key whose raw value exceeds its
 per-key cap is likewise refused before any child probe. A bounded value that
-fails its semantic validator is `MetaValueInvalid`. The set contains the guardian-fee rate, Fedi's minimum fee, the validated
+fails its semantic validator is `MetaValueInvalid`. The set contains the guardian-fee rate, the validated
 FA maintenance keys, and the Fedi app settings documented in
 [SPEC-fa-metadata-maintenance](./SPEC-fa-metadata-maintenance.md). The formation-owned trust-directory and fee-recipient keys are refused by this
 generic verb.
+
+`SetMetaField` for the rate and `ProposeFormationMeta` may carry
+`expected_min_fedi_fee_ppm`, the published Fedi minimum the FA knows. An MG whose
+own value differs, or that is asked for another key with it, answers
+`MetaValueInvalid` before it touches the child or pins the base. An FA that
+omits it accepts the MG's value. MGs that predate the field ignore it.
 
 The request commits to the exact consensus merge occurrence (`Absent`, or a
 domain-separated SHA-256 over the meta module's monotone consensus revision

@@ -7,8 +7,7 @@ The contract spans formation transcripts, FA maintenance RPCs, guardian metadata
 The two guardian-fee metadata keys jointly decide how much the federation
 charges and who gets paid. The recipient policy is fixed in Manifold code; the
 FA controls only the rate within the payer's supported range and published
-minimum. A third key records Fedi's minimum fee, which the FA can bring up to
-date but not choose.
+minimum. A third key records Fedi's minimum fee, which the MGs derive.
 
 ## Formation owns the recipient mapping
 
@@ -66,10 +65,10 @@ seat endpoint keys, avoiding a second identity/account transcript in
 ## Ordinary later maintenance changes only the rate
 
 After formation, `propose_guardian_fees` is a rate-change operation. It submits
-only `fedi:guardian_fee_send_ppm` through `SetMetaField`, preceded when needed
-by [Fedi's minimum fee](#fedis-minimum-fee). The generic validator
-enforces the raw/value bounds before child access, and refuses a rate below
-Fedi's published minimum there too, since no federation may go lower. The
+only `fedi:guardian_fee_send_ppm` through `SetMetaField`; the MG adds
+[Fedi's minimum fee](#fedis-minimum-fee) to its vote when the rate needs it. The
+generic validator enforces the raw/value bounds, and the lowest floor any
+federation may have, before child access. The
 formation-owned directory and recipient-list keys are absent from the generic
 registry and are rejected if requested directly.
 
@@ -108,54 +107,55 @@ metadata maintenance and remain outside this specification's current behavior.
 
 ## Fedi's minimum fee
 
-Fedi, through the Guardian Verification Fee account, receives at least the
-published `min_fedi_fee_ppm` of payment volume, written `F` here
-([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)).
+While Fedi publishes `min_fedi_fee_ppm`, written `F` here
+([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)),
+the Guardian Verification Fee account receives at least `F` of payment volume.
 The recipient list and its weights never change for this. Metadata records the
 minimum in `fedi:fedi_min_fee`, whose value is the canonical JSON string
-`{"account_id":…,"min_ppm":F,"version":1}`.
+`{"account_id":…,"min_ppm":F,"version":1}`. While `F` is unpublished, nothing in
+this section applies and `min_fee_ppm` is every federation's floor.
 
 For a rate `r`, a Fedi weight `w` and a total weight `W`, a payer that knows
 the key charges `r` and gives Fedi:
 
 - its weighted share, when `r·w ≥ F·W`;
 - otherwise `F`, and splits `r − F` between the other recipients by weight;
-- the whole fee, when `r ≤ F`. A recorded minimum above the rate is valid.
+- the whole fee, when `r ≤ F`.
 
-With the fixed split the first case starts at `F·(guardian_count + 5)` ppm:
-0.09% for four guardians, 0.15% for ten and 0.18% for thirteen at the default
-0.01%.
+With the fixed split the first case starts at `F·(guardian_count + 5)` ppm: at
+an `F` of 100, that is 0.09% for four guardians, 0.15% for ten and 0.18% for
+thirteen. A payer that predates the key charges the same `r` and splits all of
+it by weight.
 
-An MG decides a change against the consensus read its vote is built on, after
-that read matched the request's base:
+The MG derives the minimum; an FA cannot write it. Whenever an MG votes for a
+rate, in `ProposeFormationMeta` or in `SetMetaField`, it puts
+`fedi:fedi_min_fee` into the same metadata object if `r·w < F·W`, or if one is
+already recorded, so that a recorded minimum always follows `F`. Rate and
+minimum are therefore adopted together or not at all.
 
-- it votes for `fedi:fedi_min_fee` only when `min_ppm` equals its current `F`
-  and `account_id` is both its configured Guardian Verification Fee account and
-  a live recipient. A higher amount is refused because it would let the FA take
-  the guardians' income away;
-- it votes for a rate only at or above the floor: `F` for a federation with BYO
-  guardians, and the greater of `min_fee_ppm` and `F` otherwise. The
-  `fedi-social` module, which DKG fixes, tells the two apart
-  ([SPEC-seat-grant](./SPEC-seat-grant.md#modules)); and
-- when `r·w < F·W`, it also requires a recorded minimum of at least `F` for
-  that account.
+The MG votes only for a rate at or above its floor. The floor is `F` when all of
+these hold, and `min_fee_ppm` otherwise:
 
-A federation whose recipient list does not pay the configured account cannot
-record a minimum. It keeps the higher floor whatever its guardians.
+- the federation's config has the `fedi-social` module, which DKG fixes
+  ([SPEC-seat-grant](./SPEC-seat-grant.md#modules));
+- this seat was redeemed from a SeatGrant. The module comes from whichever seat
+  led DKG, so a guardian from the public pool does not rely on it alone; and
+- the recipient list pays the configured Guardian Verification Fee account.
+  Without that, no minimum can be recorded either.
 
-`fa-client` therefore makes two ordinary writes, the minimum and then the rate,
-and confirms each in consensus. It skips the first when the rate does not need
-it and none is recorded, or when the recorded value is current. An interruption
-between the two leaves a valid policy, and a retry finishes it. MGs that predate
-the key refuse the first write with `MetaKeyRefused`, so the rate stays as it
-was until enough guardians update. An FA client that predates the key can still
-set any rate that needs no recorded minimum.
+Every guardian must derive the same object, or votes for one base diverge and
+each MG refuses another target until consensus advances or it restarts. So
+`fa-client` names the `F` it knows in `expected_min_fedi_fee_ppm`, and an MG that
+knows another refuses before it votes
+([SPEC-fa-rpc](./SPEC-fa-rpc.md)). Two limits remain:
 
-Formation records no minimum. Its initial rate of at least 5,000 ppm gives Fedi
-its weighted share for every allowed size while `F` is at most 200 ppm. Raising
-`F` further needs `fa-client` to record it after formation as well.
+- an MG that predates the key votes for the rate alone. `F` must be published
+  only once the guardians in use have updated; and
+- a change of `F` while a write is in flight can leave a minority pinned to the
+  earlier target, which surfaces as `MetaTargetConflict`.
 
-A published change reaches a federation only when its FA next sets the rate.
+A changed `F` reaches a federation only when its FA next sets the rate; setting
+the same rate again is enough.
 
 ## Whole-object safety and recovery
 

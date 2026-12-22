@@ -117,7 +117,7 @@ pub use status::{
     MAX_GUARDIAN_FEE_RECIPIENTS, PeerConnectionInfo, ProposeFormationMetaRequest,
     ProposeFormationMetaResponse, RegisterGatewayRequest, RegisterGatewayResponse, ServiceStatus,
     SetMetaFieldRequest, SetMetaFieldResponse, StatusDetail, SuspendedStatusInfo,
-    canonical_guardian_fee_recipient_list, needs_fedi_min_fee,
+    canonical_guardian_fee_recipient_list, fedi_min_fee_for_rate,
 };
 pub use telemetry::{
     FetchSafeEventJournalRequest, FetchSafeEventJournalResponse, GUARDIAN_TELEMETRY_ALPN,

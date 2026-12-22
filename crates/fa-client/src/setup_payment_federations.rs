@@ -2,9 +2,7 @@
 
 use std::collections::HashSet;
 
-use fedi_decentralized_domain::{
-    DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM, DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM,
-};
+use fedi_decentralized_domain::DEFAULT_SETUP_PAYMENT_MIN_FEE_PPM;
 use fedi_decentralized_nostr::feature_config::FeatureConfigEvent;
 use fedi_decentralized_nostr::setup_payment_federations::{
     AdmittedSetupPaymentFederationsEvent, admit_setup_payment_federations_event,
@@ -179,14 +177,24 @@ where
             })
     }
 
-    /// Fedi's minimum share of every guardian fee, in ppm. Resolved exactly
-    /// like [`Self::min_guardian_fee_ppm`].
-    pub(crate) async fn min_fedi_fee_ppm(&self) -> u64 {
+    /// Fedi's minimum share of payment volume, in ppm, if one is published.
+    /// Read like [`Self::min_guardian_fee_ppm`].
+    pub(crate) async fn min_fedi_fee_ppm(&self) -> Option<u64> {
         self.durable_setup_payment_event()
-            .await
-            .map_or(DEFAULT_SETUP_PAYMENT_MIN_FEDI_FEE_PPM, |admitted| {
-                admitted.set().min_fedi_fee_ppm()
-            })
+            .await?
+            .set()
+            .min_fedi_fee_ppm()
+    }
+
+    /// Bring the published fee minimums up to date if the relays answer. A
+    /// federation formed without a setup payment may never have fetched them.
+    /// On failure the retained publication stands.
+    pub(crate) async fn refresh_published_fees(&self, run: DriverRun<'_>) {
+        if let Some(publisher) = self.inner.setup_payment_publisher
+            && let Err(error) = self.refresh_setup_payment_policy(publisher, run).await
+        {
+            tracing::warn!(%error, "could not refresh the published guardian-fee minimums");
+        }
     }
 
     async fn durable_setup_payment_event(&self) -> Option<AdmittedSetupPaymentFederationsEvent> {
