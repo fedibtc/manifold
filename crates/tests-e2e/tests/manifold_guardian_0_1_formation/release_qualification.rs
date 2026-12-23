@@ -16,7 +16,8 @@
 //! lag are reported, not failed), and each
 //! federation must take payments: an on-chain deposit, e-cash sent to and
 //! redeemed by a second client, and an on-chain withdrawal by the second client. Lightning is not
-//! covered. Each check prints one `release-qa-row` JSON line.
+//! covered. The FA then changes the guardian fee, and every MG must report
+//! the new rate. Each check prints one `release-qa-row` JSON line.
 
 use super::shared_seat_store::session_counts;
 use super::*;
@@ -29,6 +30,8 @@ const DEPOSIT_BTC: &str = "0.01";
 const SEND_MSAT: u64 = 500_000_000;
 const WITHDRAW_AMOUNT: &str = "100000sat";
 const WITHDRAW_SAT: u64 = 100_000;
+/// Differs from the rate a federation is formed with.
+const CHANGED_FEE_PPM: u32 = 2_000;
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -164,7 +167,7 @@ async fn run_scenario(
 
     let port_base = reserve_mg_port_grid(n)?;
     let overrides = local_iroh_overrides_for_grid(port_base, 1, n);
-    let (daemons, locators) = start_daemons_from(
+    let (daemons, mut locators) = start_daemons_from(
         &first_bins,
         &temp,
         bitcoind,
@@ -229,8 +232,9 @@ async fn run_scenario(
                 Some(nostr),
                 None,
             )?;
-            read_locator(&mut daemon, index).await?;
-            anyhow::Ok(daemon)
+            // A restarted MG listens on new addresses.
+            let locator = read_locator(&mut daemon, index).await?;
+            anyhow::Ok((daemon, locator))
         }
     };
 
@@ -254,7 +258,9 @@ async fn run_scenario(
         )
         .await?;
         for (index, daemon) in daemons.iter_mut().enumerate().take(count) {
-            *daemon = Some(respawn(index, candidate_bin.clone()).await?);
+            let (respawned, locator) = respawn(index, candidate_bin.clone()).await?;
+            *daemon = Some(respawned);
+            locators[index] = locator;
         }
         candidate_mgs.lock().expect("lock").extend(0..count);
         progress(&format!("{count} of {n} MGs upgraded"));
@@ -270,12 +276,24 @@ async fn run_scenario(
     for (key, value) in pay.as_object().expect("object") {
         detail[key] = value.clone();
     }
+    configure_guardian_fees(
+        &fa_cli_bin,
+        &temp.join("fa-state"),
+        &mg_endpoint_addrs(&locators),
+        &overrides,
+        CHANGED_FEE_PPM,
+    )
+    .await?;
+    assert_guardian_fee_policy(&candidate_bin, &temp, n, CHANGED_FEE_PPM).await?;
+    progress("every MG reports the changed guardian fee");
+    detail["changed_fee_ppm"] = CHANGED_FEE_PPM.into();
     rows.push((name.to_owned(), detail));
 
     if matches!(plan, Plan::Upgrade(count) if count == n) {
         let index = n - 1;
         shutdown_daemons(vec![daemons[index].take().expect("running")]).await?;
-        daemons[index] = Some(respawn(index, candidate_bin.clone()).await?);
+        let (respawned, _) = respawn(index, candidate_bin.clone()).await?;
+        daemons[index] = Some(respawned);
         let (after_restart_s, _) = sessions_advance(&observer, n, &candidate_peers()).await?;
         progress("every guardian finished a session after one MG restarted");
         rows.push((

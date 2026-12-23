@@ -2056,7 +2056,7 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
         "post-formation-e2e",
     )
     .await?;
-    assert_guardian_fee_policy(manifold_guardian_bin, &temp, 5_000).await?;
+    assert_guardian_fee_policy(manifold_guardian_bin, &temp, GUARDIAN_COUNT, 5_000).await?;
     exercise_guardian_fee_wallet(manifold_guardian_bin, &temp).await?;
     if upgrade_to.is_none() {
         // The release an upgrade starts from predates `federation_name`.
@@ -2749,7 +2749,7 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
             .await
             .context("upgraded guardian did not recover consensus")??;
         }
-        assert_guardian_fee_policy(manifold_guardian_bin, temp, 5_000).await?;
+        assert_guardian_fee_policy(manifold_guardian_bin, temp, GUARDIAN_COUNT, 5_000).await?;
         let status = manifold_guardian_admin(
             manifold_guardian_bin,
             &mg0_dir,
@@ -3474,9 +3474,10 @@ async fn configure_guardian_fees(
 async fn assert_guardian_fee_policy(
     manifold_guardian_bin: &Path,
     temp: &Path,
+    guardians: usize,
     send_ppm: u32,
 ) -> anyhow::Result<()> {
-    let checks = (0..GUARDIAN_COUNT).map(|index| async move {
+    let checks = (0..guardians).map(|index| async move {
         let data_dir = temp.join(format!("mg-{index}"));
         let seats =
             manifold_guardian_admin(manifold_guardian_bin, &data_dir, &["seats", "list"]).await?;
@@ -3496,7 +3497,7 @@ async fn assert_guardian_fee_policy(
                 if fee["send_ppm"].as_u64() == Some(u64::from(send_ppm))
                     && fee["share_matches_policy"] == true
                     && fee["our_weight"].as_u64() == Some(1)
-                    && fee["total_weight"].as_u64() == Some(GUARDIAN_COUNT as u64 + 5)
+                    && fee["total_weight"].as_u64() == Some(guardians as u64 + 5)
                 {
                     return Ok::<_, anyhow::Error>(());
                 }
