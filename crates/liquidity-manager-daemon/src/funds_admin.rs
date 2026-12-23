@@ -119,14 +119,27 @@ async fn sync_chain_evidence(
 ) -> ServiceResult<usize> {
     let operations = active_wallet_operations(database).await?;
     let mut applied = 0;
+    let mut unanswered = None;
     for operation in operations {
         if operation.status == WalletOperationStatus::ManualReviewRequired {
             continue;
         }
         let required_confirmations = setup.funding_policy.confirmations;
-        let evidence = evidence_for_operation(observer, &operation)
-            .await
-            .map_err(unavailable)?;
+        // Operations are independent: one the observer cannot answer for must
+        // not keep the ones after it from settling. It is not escalated below
+        // either, because no answer is not the same as no evidence.
+        let evidence = match evidence_for_operation(observer, &operation).await {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                tracing::debug!(
+                    operation_id = %operation.operation_id.0,
+                    %error,
+                    "the chain observer could not answer for a wallet operation"
+                );
+                unanswered.get_or_insert(error);
+                continue;
+            }
+        };
         let resolved = match evidence {
             Some(outputs) => {
                 match claim_chain_evidence(
@@ -201,7 +214,10 @@ async fn sync_chain_evidence(
             }
         }
     }
-    Ok(applied)
+    match unanswered {
+        Some(error) => Err(unavailable(error)),
+        None => Ok(applied),
+    }
 }
 
 async fn evidence_for_operation(

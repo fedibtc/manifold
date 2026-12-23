@@ -246,6 +246,10 @@ struct EsploraTxOutput {
 /// for an unknown txid.
 const BITCOIND_RPC_INVALID_ADDRESS_OR_KEY: i64 = -5;
 
+/// How that error's message starts when bitcoind searched both its mempool and
+/// a complete transaction index.
+const BITCOIND_TX_NOT_FOUND: &str = "No such mempool or blockchain transaction";
+
 pub(crate) struct BitcoindChainObserver {
     url: String,
     username: Option<String>,
@@ -297,12 +301,20 @@ impl BitcoindChainObserver {
                 self.password.clone(),
             );
         }
-        let envelope = request
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<BitcoindRpcEnvelope<T>>()
-            .await?;
+        let response = request.send().await?;
+        // bitcoind answers an RPC error with an HTTP error status and says in
+        // the body which error it was, so the body comes first.
+        let status_error = response.error_for_status_ref().err();
+        let body = response.bytes().await?;
+        let envelope = match (
+            serde_json::from_slice::<BitcoindRpcEnvelope<T>>(&body),
+            status_error,
+        ) {
+            (Ok(envelope), None) => envelope,
+            (Ok(envelope), Some(_)) if envelope.error.is_some() => envelope,
+            (_, Some(status_error)) => return Err(status_error.into()),
+            (Err(error), None) => return Err(error.into()),
+        };
         if let Some(error) = envelope.error {
             return Ok(Err(error));
         }
@@ -334,8 +346,15 @@ impl ChainObserver for BitcoindChainObserver {
             Ok(result) => result,
             // Unknown txid is the one expected miss; every other RPC error
             // (auth, loading, connectivity) must surface instead of looking
-            // like "no evidence yet" to the sync task.
-            Err(error) if error.code == BITCOIND_RPC_INVALID_ADDRESS_OR_KEY => return Ok(None),
+            // like "no evidence yet" to the sync task. A node without a
+            // complete txindex uses the same code when it only searched the
+            // mempool, so the message has to say it searched the chain too.
+            Err(error)
+                if error.code == BITCOIND_RPC_INVALID_ADDRESS_OR_KEY
+                    && error.message.starts_with(BITCOIND_TX_NOT_FOUND) =>
+            {
+                return Ok(None);
+            }
             Err(error) => anyhow::bail!(
                 "bitcoind RPC getrawtransaction failed with code {}: {}",
                 error.code,

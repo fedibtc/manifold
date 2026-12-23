@@ -147,6 +147,24 @@ async fn bitcoind_observer_reads_rpc_evidence_and_errors() -> anyhow::Result<()>
         .await
         .expect_err("non-missing-tx RPC error should propagate");
     assert!(error.to_string().contains("code -28"), "{error}");
+
+    // The same code without a full search says nothing about the transaction.
+    for txid in ["no-txindex", "txindex-building"] {
+        let error = observer
+            .tx_evidence(txid)
+            .await
+            .expect_err("a mempool-only search is not missing evidence");
+        assert!(error.to_string().contains("code -5"), "{error}");
+    }
+
+    // An answer that is not JSON-RPC, such as a refused password, is reported
+    // by its HTTP status.
+    let refused = BitcoindChainObserver::new(format!("{base_url}/unauthorized"), None, None);
+    let error = refused
+        .tx_evidence("known-tx")
+        .await
+        .expect_err("a refused password is not missing evidence");
+    assert!(format!("{error:#}").contains("401"), "{error:#}");
     Ok(())
 }
 
@@ -217,6 +235,7 @@ async fn start_bitcoind_mock() -> anyhow::Result<String> {
     let app = Router::new()
         .route("/", post(bitcoind_rpc))
         .route("/error", post(bitcoind_rpc_error))
+        .route("/unauthorized", post(|| async { StatusCode::UNAUTHORIZED }))
         .with_state(());
     serve_mock(app).await
 }
@@ -231,7 +250,7 @@ async fn bitcoind_rpc(State(()): State<()>, Json(request): Json<Value>) -> impl 
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    Json(match method {
+    let answer = match method {
         "getblockchaininfo" => json!({
             "result": {
                 "chain": "regtest",
@@ -241,11 +260,23 @@ async fn bitcoind_rpc(State(()): State<()>, Json(request): Json<Value>) -> impl 
             "error": null
         }),
         "getrawtransaction" => {
-            if params.first().and_then(Value::as_str) == Some("missing-tx") {
-                json!({
-                    "result": null,
-                    "error": { "code": -5, "message": "No such mempool or blockchain transaction" }
-                })
+            let not_found = match params.first().and_then(Value::as_str) {
+                Some("missing-tx") => Some(
+                    "No such mempool or blockchain transaction. Use gettransaction for wallet \
+                     transactions.",
+                ),
+                Some("no-txindex") => Some(
+                    "No such mempool transaction. Use -txindex or provide a block hash to enable \
+                     blockchain transaction queries. Use gettransaction for wallet transactions.",
+                ),
+                Some("txindex-building") => Some(
+                    "No such mempool transaction. Blockchain transactions are still in the \
+                     process of being indexed. Use gettransaction for wallet transactions.",
+                ),
+                _ => None,
+            };
+            if let Some(message) = not_found {
+                json!({ "result": null, "error": { "code": -5, "message": message } })
             } else {
                 json!({
                     "result": {
@@ -284,14 +315,27 @@ async fn bitcoind_rpc(State(()): State<()>, Json(request): Json<Value>) -> impl 
             "result": null,
             "error": { "code": -32601, "message": "method not found" }
         }),
-    })
+    };
+    (bitcoind_status(&answer), Json(answer))
+}
+
+/// The HTTP status bitcoind gives a JSON-RPC 1.0 answer: an RPC error is not
+/// a 200, although its body says what went wrong.
+fn bitcoind_status(answer: &Value) -> StatusCode {
+    match answer["error"]["code"].as_i64() {
+        None => StatusCode::OK,
+        Some(-32600) => StatusCode::BAD_REQUEST,
+        Some(-32601) => StatusCode::NOT_FOUND,
+        Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 async fn bitcoind_rpc_error(Json(_request): Json<Value>) -> impl IntoResponse {
-    Json(json!({
+    let answer = json!({
         "result": null,
         "error": { "code": -28, "message": "Loading block index" }
-    }))
+    });
+    (bitcoind_status(&answer), Json(answer))
 }
 
 async fn serve_mock(app: Router) -> anyhow::Result<String> {

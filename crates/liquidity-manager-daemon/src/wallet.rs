@@ -1007,11 +1007,21 @@ pub(crate) async fn claim_chain_evidence(
             continue;
         }
 
+        // An operation without a txid finds outputs by address alone. One that
+        // another operation's known transaction pays belongs to that operation,
+        // even while it has not claimed the exact output yet.
         let owner: Option<String> = sqlx::query_scalar(
-            "SELECT operation_id FROM wallet_operations WHERE txid = ? AND tx_vout = ?",
+            "SELECT operation_id FROM wallet_operations \
+             WHERE txid = ? AND (tx_vout = ? OR (? AND tx_vout IS NULL \
+               AND operation_id != ? AND address = ? AND amount_sats IN (0, ?))) \
+             LIMIT 1",
         )
         .bind(&output.txid)
         .bind(i64::from(output.vout))
+        .bind(operation.txid.is_none())
+        .bind(&operation_id.0)
+        .bind(expected_address)
+        .bind(i64::try_from(output.amount_sats).map_err(internal_error)?)
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal_error)?;

@@ -58,7 +58,9 @@ advancing status. Address discovery advances only when exactly one matching,
 previously unclaimed output exists; no match waits, and multiple matches are
 ambiguous and stay nonterminal. The output claim and status update run in one
 SQLite write transaction, and a partial unique constraint on
-`(txid, tx_vout)` prevents one output from settling two operations. A top-up
+`(txid, tx_vout)` prevents one output from settling two operations. An output of another
+operation's known transaction is not available to address discovery either,
+even before that operation has claimed it. A top-up
 begins at amount zero and claims one positive output. `in_doubt` recovery
 uses destination-address monitoring plus target-side evidence (gateway
 liquidity, peg-in state, stability-pool progress); exact output matching

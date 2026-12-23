@@ -809,6 +809,138 @@ async fn sync_chain_evidence_completes_pending_deposit() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One operation the observer cannot answer for must not keep the others from
+/// settling, and the pass still reports the failure.
+#[tokio::test]
+async fn an_unanswered_operation_does_not_hold_up_the_others() -> anyhow::Result<()> {
+    let database = Database::connect(test_sqlite_path("evidence-error-isolated")).await?;
+    let mut setup = test_setup_config();
+    setup.funding_policy.in_doubt_review_after_secs = 3_600;
+    let address = regtest_address();
+    for id in ["a-unanswered", "b-answered"] {
+        insert_test_operation(
+            &database,
+            id,
+            WalletOperationType::Withdrawal,
+            WalletOperationStatus::InDoubt,
+            Sats(25_000),
+            &address,
+        )
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE wallet_operations SET txid = 'unanswered' WHERE operation_id = 'a-unanswered'",
+    )
+    .execute(database.pool())
+    .await?;
+    sqlx::query("UPDATE wallet_operations SET txid = 'answered' WHERE operation_id = 'b-answered'")
+        .execute(database.pool())
+        .await?;
+    backdate_submission(&database, "a-unanswered", 7_200).await?;
+
+    let observer = FailingFor {
+        txid: "unanswered",
+        inner: StaticChainObserver {
+            outputs: vec![test_output("answered", 0, &address, 25_000, 1)],
+        },
+    };
+    sync_chain_evidence(&database, &setup, &observer)
+        .await
+        .expect_err("the unanswered operation is reported");
+
+    let status = |id: &'static str| {
+        let database = &database;
+        async move {
+            get_wallet_operation(database, &WalletOperationId(id.to_owned()))
+                .await
+                .map(|operation| operation.status)
+        }
+    };
+    assert_eq!(
+        status("b-answered").await?,
+        WalletOperationStatus::Completed
+    );
+    // No answer is not the same as no evidence, so it is not escalated either.
+    assert_eq!(
+        status("a-unanswered").await?,
+        WalletOperationStatus::InDoubt
+    );
+    Ok(())
+}
+
+/// A send without a txid looks for its output by address. The output of
+/// another send to the same address, whose txid is known but which the
+/// observer cannot answer for right now, is not evidence for it.
+#[tokio::test]
+async fn an_unanswered_send_keeps_its_output_from_an_identical_one() -> anyhow::Result<()> {
+    let database = Database::connect(test_sqlite_path("evidence-output-owner")).await?;
+    let setup = test_setup_config();
+    let address = regtest_address();
+    let other_address = "other-address";
+    for (id, address) in [
+        ("a-sent", address.as_str()),
+        ("b-in-doubt", address.as_str()),
+        ("c-unrelated", other_address),
+    ] {
+        insert_test_operation(
+            &database,
+            id,
+            WalletOperationType::Withdrawal,
+            WalletOperationStatus::InDoubt,
+            Sats(25_000),
+            address,
+        )
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE wallet_operations SET txid = 'sent', status = 'broadcast' \
+         WHERE operation_id = 'a-sent'",
+    )
+    .execute(database.pool())
+    .await?;
+    let outputs = || {
+        vec![
+            test_output("sent", 0, &address, 25_000, 1),
+            test_output("unrelated", 0, other_address, 25_000, 1),
+        ]
+    };
+    let get = |id: &'static str| {
+        let database = &database;
+        async move { get_wallet_operation(database, &WalletOperationId(id.to_owned())).await }
+    };
+
+    let failing = FailingFor {
+        txid: "sent",
+        inner: StaticChainObserver { outputs: outputs() },
+    };
+    sync_chain_evidence(&database, &setup, &failing)
+        .await
+        .expect_err("the unanswered operation is reported");
+    assert_eq!(
+        get("a-sent").await?.status,
+        WalletOperationStatus::Broadcast
+    );
+    let in_doubt = get("b-in-doubt").await?;
+    assert_eq!(in_doubt.status, WalletOperationStatus::InDoubt);
+    assert_eq!(in_doubt.txid, None);
+    assert_eq!(
+        get("c-unrelated").await?.status,
+        WalletOperationStatus::Completed
+    );
+
+    let recovered = StaticChainObserver { outputs: outputs() };
+    sync_chain_evidence(&database, &setup, &recovered).await?;
+    assert_eq!(
+        get("a-sent").await?.status,
+        WalletOperationStatus::Completed
+    );
+    assert_eq!(
+        get("b-in-doubt").await?.status,
+        WalletOperationStatus::InDoubt
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn chain_evidence_requires_the_exact_expected_amount() -> anyhow::Result<()> {
     let database = Database::connect(test_sqlite_path("wrong-chain-amount")).await?;
@@ -1406,6 +1538,28 @@ async fn insert_test_operation(
     )
     .await?;
     tx.commit().await.map_err(internal_error)
+}
+
+/// Answers like `inner`, except that asking for `txid` fails.
+struct FailingFor {
+    txid: &'static str,
+    inner: StaticChainObserver,
+}
+
+#[async_trait::async_trait]
+impl ChainObserver for FailingFor {
+    async fn health(&self) -> anyhow::Result<ChainObserverHealth> {
+        self.inner.health().await
+    }
+
+    async fn tx_evidence(&self, txid: &str) -> anyhow::Result<Option<TxEvidence>> {
+        anyhow::ensure!(txid != self.txid, "observer cannot answer for {txid}");
+        self.inner.tx_evidence(txid).await
+    }
+
+    async fn address_evidence(&self, address: &str) -> anyhow::Result<AddressEvidence> {
+        self.inner.address_evidence(address).await
+    }
 }
 
 struct StaticChainObserver {
