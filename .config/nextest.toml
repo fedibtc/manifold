@@ -34,6 +34,11 @@ threads-required = "num-cpus"
 filter = 'test(=manifold_guardian_0_1_paid_formation_through_a_v1_payment_federation_under_defe)'
 retries = 2
 
+# Unreliable: once, joining the federation with fedimint-cli timed out.
+[[profile.default.overrides]]
+filter = 'test(=shared_seat_store::manifold_guardian_0_1_starts_a_seat_whose_move_back_fails_under_defe)'
+retries = 2
+
 # The paid formation owns an explicit ten-minute protocol deadline.
 [[profile.default.overrides]]
 filter = 'binary(manifold_guardian_0_1_formation)'

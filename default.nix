@@ -194,40 +194,44 @@ let
       ./patches/stability-pool-fedimint-0.13.patch
     ];
   };
-  linkExternalDeps = pkgs.writeShellScriptBin "link-external-deps" ''
-    set -eu
+  # `fedi` is what .nix-deps/fedi links to.
+  mkLinkExternalDeps =
+    { fedi }:
+    pkgs.writeShellScriptBin "link-external-deps" ''
+      set -eu
 
-    root=$1
-    parent="$root/.nix-deps"
-    mkdir -p "$parent"
+      root=$1
+      parent="$root/.nix-deps"
+      mkdir -p "$parent"
 
-    link_dependency() {
-      name=$1
-      target=$2
-      link="$parent/$name"
+      link_dependency() {
+        name=$1
+        target=$2
+        link="$parent/$name"
 
-      if [ -e "$link" ] && [ ! -L "$link" ]; then
-        echo "refusing to replace non-symlink: $link" >&2
-        exit 1
-      fi
+        if [ -e "$link" ] && [ ! -L "$link" ]; then
+          echo "refusing to replace non-symlink: $link" >&2
+          exit 1
+        fi
 
-      tmp_dir="$(${pkgs.coreutils}/bin/mktemp -d "$parent/.link-external-deps.XXXXXX")"
-      trap '${pkgs.coreutils}/bin/rm -rf "$tmp_dir"' EXIT HUP INT TERM
-      ln -s "$target" "$tmp_dir/$name"
+        tmp_dir="$(${pkgs.coreutils}/bin/mktemp -d "$parent/.link-external-deps.XXXXXX")"
+        trap '${pkgs.coreutils}/bin/rm -rf "$tmp_dir"' EXIT HUP INT TERM
+        ln -s "$target" "$tmp_dir/$name"
 
-      # Rename is atomic, so concurrent dev-shell entries converge on the
-      # same link instead of racing through an unlink/create window.
-      ${pkgs.coreutils}/bin/mv -Tf "$tmp_dir/$name" "$link"
-      ${pkgs.coreutils}/bin/rmdir "$tmp_dir"
-      trap - EXIT HUP INT TERM
-    }
+        # Rename is atomic, so concurrent dev-shell entries converge on the
+        # same link instead of racing through an unlink/create window.
+        ${pkgs.coreutils}/bin/mv -Tf "$tmp_dir/$name" "$link"
+        ${pkgs.coreutils}/bin/rmdir "$tmp_dir"
+        trap - EXIT HUP INT TERM
+      }
 
-    link_dependency peerbadge-sdk ${peerbadge-sdk-src}
-    link_dependency fedimint ${fedimintPatched}
-    link_dependency stability-pool ${stabilityPoolPatched}
-    link_dependency fedi ${fediSrc}
-    link_dependency librocksdb-sys ${librocksdbSysPatched}
-  '';
+      link_dependency peerbadge-sdk ${peerbadge-sdk-src}
+      link_dependency fedimint ${fedimintPatched}
+      link_dependency stability-pool ${stabilityPoolPatched}
+      link_dependency fedi ${fedi}
+      link_dependency librocksdb-sys ${librocksdbSysPatched}
+    '';
+  linkExternalDeps = mkLinkExternalDeps { fedi = fediSrc; };
 
   flakeboxLib = flakebox.lib.mkLib pkgs {
     config = {
@@ -933,7 +937,7 @@ let
   fedimintdDkgVersion = "0.12.0+fedi";
   fedimintdMetricVersion = "0.13.1";
   fedimintSourceRev = "e4606fcf7e2cbc8a4d685b2e7447981a899fae7f";
-  stabilityPoolSourceRev = "860d7a3cf2b6298494d2aac4279783572225a7a8";
+  stabilityPoolSourceRev = "ccc52912513f8731a342009a56a06d57ab707245";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
   ciRuntimeBins = multiBuild.ci.runtimeBins;
@@ -1641,6 +1645,7 @@ in
     sources
     stabilityPoolPatched
     linkExternalDeps
+    mkLinkExternalDeps
     linkProjectSkills
     ;
 
