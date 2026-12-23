@@ -31,6 +31,18 @@ Fedi caller-ID API with the same immutable tuple. Any error preserves the fence,
 so a crash, lost response, or ambiguous error returns through the same exact
 lookup. History bounds and wall-clock ordering do not participate in recovery.
 
+A gatewayd that can prove it broadcast nothing for a request answers with a
+refusal instead of an error. That answer alone is a clean failure; an error, a
+lost response, or an unknown answer leaves the send `in_doubt`. A gatewayd that
+cannot tell the two apart answers every failure with an error. A refused
+operator withdrawal is `failed` and holds no balance. A refused funding send is
+`failed` too and its item becomes `action_required` at once, with its
+reservation kept, for the operator to retry or cancel; it is never resubmitted
+automatically. If chain evidence settled the operation while the call was in
+flight, the evidence stands and the item is not stopped. The refusal text stays
+on the wallet operation: the item's reason reaches the requesting federation
+and says nothing about the provider's balance.
+
 Operator withdrawals are idempotent by `withdrawal_intent_id`
 (installation-global, since the bearer token identifies the installation): an
 exact replay returns the existing operation; the same id with different

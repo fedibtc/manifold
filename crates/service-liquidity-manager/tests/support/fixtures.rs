@@ -94,6 +94,7 @@ pub fn funds_fixture() -> GetFundsResponse {
     GetFundsResponse {
         balance: WalletBalanceSummary {
             spendable: Sats(4_200_000),
+            holds_unspendable: true,
             pending_incoming: Sats(150_000),
             pending_outgoing: Sats(50_000),
             in_flight_allocations: Sats(800_000),

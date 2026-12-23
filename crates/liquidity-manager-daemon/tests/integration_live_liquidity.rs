@@ -809,6 +809,176 @@ async fn live_top_up_admits_the_request_capacity_first_refused() -> anyhow::Resu
     Ok(())
 }
 
+/// A deposit counts as available only once gatewayd can send it.
+///
+/// gatewayd sees a deposit in the mempool long before its LDK node will spend
+/// it. Until then the money must show as not yet spendable, a withdrawal must
+/// be refused without leaving an operation behind, and a federation's request
+/// must be rejected on capacity. After confirmation both go through, and the
+/// wallet's own unconfirmed change stays spendable.
+#[tokio::test(flavor = "multi_thread")]
+async fn live_deposit_is_available_only_once_gatewayd_can_send_it() -> anyhow::Result<()> {
+    init_logging();
+
+    let mut stack = LiveLiquidityStack::start("live-unconfirmed-deposit").await?;
+    let (_endpoint_addr, advertisement, rpc) = stack.wallet.configure_publish_and_connect().await?;
+    let http = stack.wallet.http.clone();
+    let admin_url = stack.wallet.admin_url.clone();
+    let (address, _) = stack
+        .wallet
+        .create_deposit_address("unconfirmed-deposit")
+        .await?;
+    stack
+        .wallet
+        .bitcoin
+        .send_to_address(&address, TOP_UP_BTC)
+        .await?;
+    let deposit_sats = stack
+        .wallet
+        .gateway
+        .wait_for_onchain_total(|total| total > 0)
+        .await?;
+
+    let waiting = admin_post(&http, &admin_url, "get_funds", &json!({})).await?;
+    assert_eq!(waiting["balance"]["spendable"], 0, "{waiting}");
+    assert_eq!(waiting["balance"]["available_balance"], 0, "{waiting}");
+    assert_eq!(waiting["balance"]["holds_unspendable"], true, "{waiting}");
+
+    let withdrawal = |intent: &str, address: String| {
+        json!({
+            "withdrawal_intent_id": intent,
+            "address": address,
+            "amount": 10_000_000,
+            "fee_rate_sat_per_vbyte": 2
+        })
+    };
+    let refused = http
+        .post(format!("{admin_url}/admin/v1/request_withdrawal"))
+        .bearer_auth(common::live_liquidity::daemon::ADMIN_TOKEN)
+        .json(&withdrawal(
+            "before-confirmation",
+            stack.wallet.bitcoin.new_address()?,
+        ))
+        .send()
+        .await?;
+    assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+    let after_refusal = admin_post(&http, &admin_url, "get_funds", &json!({})).await?;
+    assert_eq!(
+        after_refusal["balance"]["pending_outgoing"], 0,
+        "a refused withdrawal must reserve nothing: {after_refusal}"
+    );
+
+    let signed_request = sign_public_rpc(
+        PublicRpcPayloadDomain::RequestLiquidityRequest,
+        live_liquidity_request(
+            &advertisement.payload.provider_pubkey,
+            &stack.target_fedimint.invite_code,
+            &stack.endorsement,
+            &stack.trust_material,
+        )?,
+    )?;
+    let response = rpc
+        .client
+        .request_liquidity(signed_request.clone())
+        .await
+        .context("request_liquidity before the deposit confirms")?;
+    match &response.payload.outcome {
+        RequestLiquidityOutcome::Rejected(rejection) => assert_eq!(
+            rejection.code,
+            PublicRejectionCode::InsufficientCapacity,
+            "{rejection:?}"
+        ),
+        RequestLiquidityOutcome::Accepted(_) => {
+            anyhow::bail!("accepted an allocation against money gatewayd cannot send")
+        }
+    }
+
+    mine_and_sync(&stack.wallet.bitcoin, 1).await?;
+    stack
+        .wallet
+        .gateway
+        .wait_for_chain_height(stack.wallet.bitcoin.get_block_height().await?)
+        .await?;
+    let confirmed = admin_post(&http, &admin_url, "get_funds", &json!({})).await?;
+    assert_eq!(
+        confirmed["balance"]["spendable"], deposit_sats,
+        "{confirmed}"
+    );
+    assert_eq!(
+        confirmed["balance"]["holds_unspendable"], false,
+        "{confirmed}"
+    );
+
+    // The amount fits what gatewayd can send, but the fee on top does not, so
+    // its node refuses. That is certain, and the money is free again at once.
+    let all = &confirmed["balance"]["available_balance"];
+    let too_costly = admin_post(
+        &http,
+        &admin_url,
+        "request_withdrawal",
+        &json!({
+            "withdrawal_intent_id": "fee-does-not-fit",
+            "address": stack.wallet.bitcoin.new_address()?,
+            "amount": all,
+            "fee_rate_sat_per_vbyte": 100_000
+        }),
+    )
+    .await?;
+    assert_eq!(too_costly["operation"]["status"], "failed", "{too_costly}");
+    let after_refusal = admin_post(&http, &admin_url, "get_funds", &json!({})).await?;
+    assert_eq!(
+        after_refusal["balance"]["pending_outgoing"], 0,
+        "{after_refusal}"
+    );
+    assert_eq!(
+        &after_refusal["balance"]["available_balance"], all,
+        "{after_refusal}"
+    );
+
+    // No block is mined between these two, so the second spends the first
+    // one's unconfirmed change. gatewayd's node takes in its own transaction
+    // with its next sync, so wait for that before anything else is sent.
+    let mut total = deposit_sats;
+    for intent in ["after-confirmation", "from-own-change"] {
+        let sent = admin_post(
+            &http,
+            &admin_url,
+            "request_withdrawal",
+            &withdrawal(intent, stack.wallet.bitcoin.new_address()?),
+        )
+        .await?;
+        assert_eq!(sent["operation"]["status"], "broadcast", "{sent}");
+        total = stack
+            .wallet
+            .gateway
+            .wait_for_onchain_total(|now| now < total)
+            .await?;
+    }
+
+    let accepted = rpc
+        .client
+        .request_liquidity(signed_request.clone())
+        .await
+        .context("request_liquidity after the deposit confirms")?;
+    ensure!(
+        matches!(
+            accepted.payload.outcome,
+            RequestLiquidityOutcome::Accepted(_)
+        ),
+        "the confirmed deposit must admit the repeated request: {accepted:?}"
+    );
+    wait_for_public_completion(
+        &rpc,
+        &signed_request.payload,
+        &stack.wallet.bitcoin,
+        Duration::from_secs(900),
+    )
+    .await?;
+
+    stack.wallet.stop_daemon()?;
+    Ok(())
+}
+
 /// Two federations, one wallet, and the operator in between.
 ///
 /// The first request is admitted and funded. The second arrives against a

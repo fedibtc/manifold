@@ -486,11 +486,7 @@ fn funds_response(
     balance: WalletBackendBalance,
     accounting: WalletAccountingSums,
 ) -> GetFundsResponse {
-    let summary = balance_summary(
-        setup.funding_policy.fee_reserve,
-        balance.spendable,
-        accounting,
-    );
+    let summary = balance_summary(setup.funding_policy.fee_reserve, &balance, accounting);
     let gateway_supported = setup
         .capacity
         .supported_sources
@@ -558,11 +554,13 @@ fn funds_response(
 
 fn balance_summary(
     fee_reserve: Sats,
-    spendable: Sats,
+    balance: &WalletBackendBalance,
     accounting: WalletAccountingSums,
 ) -> WalletBalanceSummary {
+    let spendable = balance.spendable;
     WalletBalanceSummary {
         spendable,
+        holds_unspendable: balance.holds_unspendable,
         pending_incoming: accounting.pending_incoming,
         pending_outgoing: accounting.pending_outgoing,
         in_flight_allocations: accounting.in_flight_allocations,

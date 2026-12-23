@@ -5,6 +5,7 @@ import styles from './BalanceBreakdown.module.css';
 
 interface BalanceBreakdownProps {
   rows: BalanceRow[];
+  note?: string | null;
 }
 
 const renderRow = (row: BalanceRow) => (
@@ -17,9 +18,11 @@ const renderRow = (row: BalanceRow) => (
   </div>
 );
 
-export const BalanceBreakdown = ({ rows }: BalanceBreakdownProps) => (
+export const BalanceBreakdown = ({ rows, note }: BalanceBreakdownProps) => (
   <SectionCard title="Balance breakdown">
     <dl className={styles.kv}>{rows.map(renderRow)}</dl>
+
+    {note && <p className={styles.note}>{note}</p>}
 
     <p className={styles.note}>Top-ups are manual — FLIP never moves funds in on its own.</p>
   </SectionCard>

@@ -185,8 +185,9 @@ and key id under the `fedi-flip-secret-store/v1` prefix, and version and
 algorithm checked on decrypt — encrypted under a local 32-byte hex key file
 that is generated with mode 0600 when missing. The MVP backup is an
 unencrypted tar.gz of that directory and is therefore itself secret material.
-Wallet accounting derives `available_balance` from the spendable gatewayd
-balance minus pending outgoing operations, in-flight allocation amounts, and
+Wallet accounting derives `available_balance` from the on-chain balance
+gatewayd can send now (its wallet total, for gateways that do not report the
+difference) minus pending outgoing operations, in-flight allocation amounts, and
 the configured fee reserve; reservation is strict — committed amounts plus fee
 reserve stay reserved until terminal item state has been reconciled with
 wallet settlement.

@@ -269,8 +269,22 @@ pub(crate) async fn submit_funding_withdrawal(
                 %detail,
                 "funding withdrawal was refused before submission"
             );
-            mark_operation_failed(database, operation_id, &detail).await?;
-            fail_funding_item(database, step, detail).await?;
+            let operation = mark_operation_failed(database, operation_id, &detail).await?;
+            // Chain evidence can settle the operation while the call is in
+            // flight, for a payment to the same address that this attempt did
+            // not make. The evidence wins, and the item carries on from it.
+            if operation.status != WalletOperationStatus::Failed {
+                return Ok(());
+            }
+            // The federation that asked for the liquidity reads this reason.
+            // What the gateway said about the wallet stays on the operation.
+            fail_funding_item(
+                database,
+                step,
+                "the provider's gateway refused the funding withdrawal; nothing was sent"
+                    .to_owned(),
+            )
+            .await?;
         }
     }
     Ok(())

@@ -10,7 +10,7 @@ use fedimint_build::envs::{FEDIMINT_BUILD_CODE_VERSION_ENV, FORCE_GIT_HASH_ENV};
 /// must stamp the pinned source too — not this checkout's own commit, which is what
 /// `fedimint_build::set_code_version` would read. `manifoldGuardianReleaseSync` in
 /// `flake.nix` keeps it equal to the flake input.
-const FEDIMINT_SOURCE_REV: &str = "e4606fcf7e2cbc8a4d685b2e7447981a899fae7f";
+const FEDIMINT_SOURCE_REV: &str = "36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3";
 
 fn main() {
     // A packager can still override the stamp, as the Nix builds do.

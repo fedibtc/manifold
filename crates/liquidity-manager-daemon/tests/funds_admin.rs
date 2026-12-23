@@ -13,7 +13,7 @@ use crate::chain_observer::{
     AddressEvidence, ChainObserverHealth, ChainOutputEvidence, TxEvidence,
 };
 use crate::test_support::test_sqlite_path;
-use crate::wallet::TestFundsWallet;
+use crate::wallet::{SubmittedWithdrawal, TestFundsWallet};
 
 /// Concurrent balance reads get distinct, strictly increasing read points.
 ///
@@ -189,6 +189,7 @@ async fn settled_withdrawal_holds_capacity_until_a_later_observation() -> anyhow
     let observation = |spendable| crate::wallet::WalletBackendBalance {
         network: setup.network,
         spendable,
+        holds_unspendable: false,
         observed_at: crate::now_timestamp(),
     };
 
@@ -268,6 +269,7 @@ async fn a_settled_funding_send_holds_capacity_until_a_later_observation() -> an
     let observation = |spendable| crate::wallet::WalletBackendBalance {
         network: setup.network,
         spendable,
+        holds_unspendable: false,
         observed_at: crate::now_timestamp(),
     };
     let available = |balance| {
@@ -415,6 +417,7 @@ async fn a_pending_deposit_does_not_reduce_capacity() -> anyhow::Result<()> {
         &crate::wallet::WalletBackendBalance {
             network: setup.network,
             spendable: Sats(100_000),
+            holds_unspendable: false,
             observed_at: crate::now_timestamp(),
         },
     )
@@ -700,6 +703,70 @@ async fn clean_submit_failure_marks_operation_failed() -> anyhow::Result<()> {
     assert_eq!(response.operation.status, WalletOperationStatus::Failed);
     let failure = response.operation.failure.expect("failure detail recorded");
     assert_eq!(failure.message, "invalid destination");
+    Ok(())
+}
+
+/// Only a refusal the gateway states outright is a failure. Its errors, and
+/// answers this build does not know, leave the outcome unknown.
+#[tokio::test]
+async fn only_a_stated_refusal_is_a_failed_submission() -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+
+    let txid = "ab".repeat(32);
+    for (status, answer, expected) in [
+        (
+            StatusCode::OK,
+            serde_json::json!(txid),
+            Ok(SubmittedWithdrawal { txid: txid.clone() }),
+        ),
+        (
+            StatusCode::OK,
+            serde_json::json!({ "refused": "insufficient funds" }),
+            Err("failed"),
+        ),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({ "refused": "insufficient funds" }),
+            Err("in_doubt"),
+        ),
+        (
+            StatusCode::OK,
+            serde_json::json!({ "something": "else" }),
+            Err("in_doubt"),
+        ),
+    ] {
+        let served = answer.clone();
+        let app = axum::Router::new().fallback(
+            move |axum::Json(request): axum::Json<serde_json::Value>| async move {
+                assert_eq!(request["report_refusal"], serde_json::json!(true));
+                (status, axum::Json(served))
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut setup = test_setup_config();
+        setup.gateway.admin_url = format!("http://{}/", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let wallet = GatewaydFundsWallet::new(setup, "password".to_owned()).await?;
+        let prepared = wallet
+            .prepare_withdrawal(
+                &WalletOperationId("withdrawal-1".to_owned()),
+                &regtest_address(),
+                Sats(25_000),
+                1,
+            )
+            .await?;
+        let result =
+            wallet
+                .submit_prepared_withdrawal(prepared)
+                .await
+                .map_err(|error| match error {
+                    SubmitWithdrawalError::Failed(_) => "failed",
+                    SubmitWithdrawalError::InDoubt(_) => "in_doubt",
+                });
+        assert_eq!(result, expected, "{status} {answer}");
+        server.abort();
+    }
     Ok(())
 }
 
@@ -1400,4 +1467,37 @@ fn test_output(
         amount_sats,
         confirmations,
     }
+}
+
+/// Admission trusts this number, so a gateway that doesn't report the
+/// spendable part must read as the total, and a reported zero as zero.
+#[test]
+fn onchain_balance_reads_the_spendable_part() {
+    let split = |spendable: Option<u64>| {
+        crate::wallet::split_onchain_balance(&fedimint_gateway_common::GatewayBalances {
+            onchain_balance_sats: 1_000,
+            spendable_onchain_balance_sats: spendable,
+            lightning_balance_msats: 0,
+            ecash_balances: Vec::new(),
+            inbound_lightning_liquidity_msats: 0,
+        })
+    };
+    assert_eq!(split(None), (Sats(1_000), false));
+    assert_eq!(split(Some(0)), (Sats(0), true));
+    assert_eq!(split(Some(600)), (Sats(600), true));
+    // Never more than the wallet holds.
+    assert_eq!(split(Some(5_000)), (Sats(1_000), false));
+}
+
+/// The balance of a gateway that predates the field still decodes.
+#[test]
+fn gateway_balances_without_the_spendable_part_decode() {
+    let old: fedimint_gateway_common::GatewayBalances = serde_json::from_value(serde_json::json!({
+        "onchain_balance_sats": 1_000,
+        "lightning_balance_msats": 0,
+        "ecash_balances": [],
+        "inbound_lightning_liquidity_msats": 0
+    }))
+    .expect("older gatewayd balances decode");
+    assert_eq!(old.spendable_onchain_balance_sats, None);
 }

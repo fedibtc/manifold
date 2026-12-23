@@ -81,7 +81,7 @@ export const FundsPage = () => {
         />
       </div>
 
-      <BalanceBreakdown rows={model.balanceRows} />
+      <BalanceBreakdown rows={model.balanceRows} note={model.note} />
 
       <div className={styles.actions}>
         <FundsActions />

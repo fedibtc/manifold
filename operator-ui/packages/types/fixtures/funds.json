@@ -1,6 +1,7 @@
 {
   "balance": {
     "spendable": 4200000,
+    "holds_unspendable": true,
     "pending_incoming": 150000,
     "pending_outgoing": 50000,
     "in_flight_allocations": 800000,

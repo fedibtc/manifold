@@ -21,7 +21,8 @@ use fedimint_connectors::ConnectorRegistry;
 use fedimint_core::BitcoinAmountOrAll;
 use fedimint_core::util::SafeUrl;
 use fedimint_gateway_common::{
-    GatewayBalances, GatewayInfo, LightningInfo, SendOnchainRequest, V1_API_ENDPOINT,
+    GatewayBalances, GatewayInfo, LightningInfo, SendOnchainOutcome, SendOnchainRequest,
+    V1_API_ENDPOINT,
 };
 use fedimint_ln_common::client::GatewayApi;
 use serde::{Deserialize, Serialize};
@@ -38,7 +39,13 @@ use crate::{internal_error, invalid_argument, not_found, now_timestamp, to_i64_s
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WalletBackendBalance {
     pub network: BitcoinNetwork,
+    /// What the backend can send on-chain now. Admission and withdrawals read
+    /// this number and no other.
     pub spendable: Sats,
+    /// Whether the backend's wallet total is above `spendable`. Display only:
+    /// how the two relate differs between Lightning nodes, so the difference
+    /// is not an amount of money to report.
+    pub holds_unspendable: bool,
     pub observed_at: Timestamp,
 }
 
@@ -60,10 +67,9 @@ pub(crate) struct SubmittedWithdrawal {
 /// must be reconciled before retrying.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SubmitWithdrawalError {
-    // The gatewayd backend maps every submit error to `InDoubt`; only the
-    // test wallet constructs `Failed` today, pinning the consumer paths for
-    // backends that can prove a send never happened.
-    #[allow(dead_code)]
+    // Only for a refusal gatewayd states outright. Its errors, a lost
+    // response, and any answer from a gatewayd that cannot tell a refusal
+    // apart are all `InDoubt`.
     Failed(String),
     InDoubt(String),
 }
@@ -158,9 +164,11 @@ impl FundsWallet for GatewaydFundsWallet {
         let network = self.network().await?;
         let balances: GatewayBalances =
             fedimint_gateway_client::get_balances(&self.api, &self.base_url).await?;
+        let (spendable, holds_unspendable) = split_onchain_balance(&balances);
         Ok(WalletBackendBalance {
             network,
-            spendable: Sats(balances.onchain_balance_sats),
+            spendable,
+            holds_unspendable,
             observed_at: now_timestamp(),
         })
     }
@@ -202,20 +210,24 @@ impl FundsWallet for GatewaydFundsWallet {
         &self,
         prepared: PreparedWithdrawal,
     ) -> Result<SubmittedWithdrawal, SubmitWithdrawalError> {
-        let txid = fedimint_gateway_client::send_onchain(
+        let outcome = fedimint_gateway_client::try_send_onchain(
             &self.api,
             &self.base_url,
             SendOnchainRequest {
                 address: prepared.address.as_unchecked().clone(),
                 amount: BitcoinAmountOrAll::Amount(bitcoin::Amount::from_sat(prepared.amount.0)),
                 fee_rate_sats_per_vbyte: prepared.fee_rate_sat_per_vbyte,
+                report_refusal: true,
             },
         )
         .await
         .map_err(|error| SubmitWithdrawalError::InDoubt(error.to_string()))?;
-        Ok(SubmittedWithdrawal {
-            txid: txid.to_string(),
-        })
+        match outcome {
+            SendOnchainOutcome::Sent(txid) => Ok(SubmittedWithdrawal {
+                txid: txid.to_string(),
+            }),
+            SendOnchainOutcome::Refused { refused } => Err(SubmitWithdrawalError::Failed(refused)),
+        }
     }
 
     async fn sync_operations(&self) -> anyhow::Result<Vec<WalletOperationSync>> {
@@ -320,6 +332,7 @@ impl FundsWallet for TestFundsWallet {
         Ok(WalletBackendBalance {
             network: state.network,
             spendable: state.spendable,
+            holds_unspendable: false,
             observed_at: now_timestamp(),
         })
     }
@@ -381,6 +394,30 @@ impl FundsWallet for TestFundsWallet {
     async fn sync_operations(&self) -> anyhow::Result<Vec<WalletOperationSync>> {
         Ok(Vec::new())
     }
+}
+
+/// What gatewayd can send on-chain now, and whether its wallet total is above it.
+///
+/// Gateways that predate `spendable_onchain_balance_sats` leave it out, and
+/// then the total is the only number there is. A reported zero is a real zero
+/// and is kept.
+pub(crate) fn split_onchain_balance(balances: &GatewayBalances) -> (Sats, bool) {
+    static OLD_GATEWAY: std::sync::Once = std::sync::Once::new();
+
+    let total = balances.onchain_balance_sats;
+    if balances.spendable_onchain_balance_sats.is_none() {
+        OLD_GATEWAY.call_once(|| {
+            tracing::warn!(
+                "gatewayd does not report its spendable on-chain balance; using the wallet total. \
+                 Update gatewayd"
+            );
+        });
+    }
+    let spendable = balances
+        .spendable_onchain_balance_sats
+        .unwrap_or(total)
+        .min(total);
+    (Sats(spendable), spendable < total)
 }
 
 pub(crate) fn domain_network_to_bitcoin(network: BitcoinNetwork) -> Network {
@@ -1332,6 +1369,19 @@ pub(crate) async fn begin_balance_read(database: &Database) -> ServiceResult<Bal
     .await
     .map_err(internal_error)?;
     Ok(BalanceReadPoint(tick))
+}
+
+/// Zeroes the persisted spendable balance until this process has read its own.
+///
+/// Admission reads the persisted number, and one written before a restart may
+/// come from another version of this daemon or of gatewayd. The row and its
+/// `read_tick` stay: settled withdrawals are still compared against them.
+pub(crate) async fn distrust_persisted_balance(database: &Database) -> ServiceResult<()> {
+    sqlx::query("UPDATE wallet_balance_observations SET spendable_sats = 0")
+        .execute(database.pool())
+        .await
+        .map_err(internal_error)?;
+    Ok(())
 }
 
 pub(crate) async fn upsert_wallet_balance_observation(

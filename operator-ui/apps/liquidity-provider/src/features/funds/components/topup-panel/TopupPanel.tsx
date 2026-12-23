@@ -146,8 +146,8 @@ export const TopupPanel = () => {
       </div>
 
       <Banner variant="info" title="Watching for your deposit">
-        It will appear under Wallet operations as pending, then count toward your balance after 3
-        confirmations.
+        It will appear under Wallet operations as pending, then count toward your balance, usually
+        after its first confirmation.
       </Banner>
 
       {operationId && (

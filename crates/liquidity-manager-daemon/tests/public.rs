@@ -1511,6 +1511,7 @@ async fn setup_ready_provider(
         &crate::wallet::WalletBackendBalance {
             network: BitcoinNetwork::Regtest,
             spendable: Sats(1_000_000),
+            holds_unspendable: false,
             observed_at: now_timestamp(),
         },
     )

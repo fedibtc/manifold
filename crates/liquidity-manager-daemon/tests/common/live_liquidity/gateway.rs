@@ -111,6 +111,32 @@ impl GatewayFixture {
         })?
     }
 
+    /// Waits until gatewayd's on-chain total, confirmed or not, satisfies
+    /// `reached`, and returns that total.
+    pub async fn wait_for_onchain_total(
+        &self,
+        reached: impl Fn(u64) -> bool,
+    ) -> anyhow::Result<u64> {
+        let connectors = ConnectorRegistry::build_from_client_defaults().bind().await;
+        let api = GatewayApi::new(Some(self.password.clone()), connectors);
+        let base_url = SafeUrl::parse(&self.api_url)?.join(V1_API_ENDPOINT)?;
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let balances = fedimint_gateway_client::get_balances(&api, &base_url)
+                .await
+                .context("query gatewayd balances")?;
+            if reached(balances.onchain_balance_sats) {
+                return Ok(balances.onchain_balance_sats);
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "gatewayd's on-chain total stayed at {} for 90 seconds",
+                balances.onchain_balance_sats
+            );
+            sleep(POLL_INTERVAL).await;
+        }
+    }
+
     pub async fn start(
         test_id: &str,
         bitcoin: &BitcoinFixture,

@@ -133,6 +133,7 @@ const healthMirror = {
 const fundsMirror = {
   balance: {
     spendable: 4_200_000,
+    holds_unspendable: true,
     pending_incoming: 150_000,
     pending_outgoing: 50_000,
     in_flight_allocations: 800_000,

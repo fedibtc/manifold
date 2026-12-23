@@ -9,10 +9,11 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`e4606fcf7e2cbc8a4d685b2e7447981a899fae7f` (tag `v0.13.1-fedi3.5`:
-`v0.13.1-fedi3.3` plus commits that add no metric family; one moves each
+[`36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3`](https://github.com/fedibtc/fedimint/tree/36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3)
+(branch `fedi-release/v0.13.1`, which we label `0.13.1-fedi3.6`; the fork has no tag of that
+name: `v0.13.1-fedi3.3` plus commits that add no metric family; one moves each
 guardian's families into a registry of its own). The machine-checked
-[`fedimint-metrics-v0.13.1-fedi3.5.tsv`](./fedimint-metrics-v0.13.1-fedi3.5.tsv)
+[`fedimint-metrics-v0.13.1-fedi3.6.tsv`](./fedimint-metrics-v0.13.1-fedi3.6.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or
 that source registration set drifts. Compared with fedi13, the fedi15 source
@@ -55,7 +56,9 @@ Iroh timeouts kill switch to new API and client connections at runtime; it
 registers no metrics. 0.13.1-fedi3.3 reads Iroh API requests up to the
 websocket API's 10 MiB; it registers no metrics. 0.13.1-fedi3.4 homes the Iroh 1.x endpoints on
 Fedimint-run relays instead of n0's; it registers no metrics. 0.13.1-fedi3.5 lists
-each of those relays under one name; it registers no metrics. The existing
+each of those relays under one name; it registers no metrics. 0.13.1-fedi3.6 adds the
+gateway's spendable on-chain balance and lets the gateway report refused on-chain sends;
+it registers no metrics. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
@@ -71,7 +74,7 @@ register no Prometheus metric families of their own. "Including SPv2" and
 Cargo-selected `fedibtc/stability-pool` and `fedixyz/fedi` server sources, not
 that they can be omitted from future review.
 
-The bundled Fedimint release label is `0.13.1-fedi3.5`, while `fedimintd` emits its
+The bundled Fedimint release label is `0.13.1-fedi3.6`, while `fedimintd` emits its
 Cargo package version `0.13.1` in `app_start_ts{version=...}`. That
 reviewed baseline selects the current safe shapes; it is not a collector
 target-version requirement. The collector accepts bounded release metadata from

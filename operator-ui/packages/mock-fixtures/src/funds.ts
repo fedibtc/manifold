@@ -9,13 +9,20 @@ import type { GetFundsResponse, WalletOperationSummary } from '@operator-ui/type
 import fundsFixture from '@operator-ui/types/fixtures/funds.json';
 import pagingFixture from '@operator-ui/types/fixtures/paging.json';
 
+const contractFunds = fundsFixture as GetFundsResponse;
+
 // A healthy funds snapshot: balance above the warning threshold, gateway online.
-export const healthyFunds: GetFundsResponse = fundsFixture as GetFundsResponse;
+// The contract fixture has money that can't be spent yet; a healthy wallet doesn't.
+export const healthyFunds: GetFundsResponse = {
+  ...contractFunds,
+  balance: { ...contractFunds.balance, holds_unspendable: false }
+};
 
 // A critical funds snapshot: balance below the critical threshold, gateway down.
 export const criticalFunds: GetFundsResponse = {
   balance: {
     spendable: 80_000,
+    holds_unspendable: false,
     pending_incoming: 0,
     pending_outgoing: 20_000,
     in_flight_allocations: 40_000,

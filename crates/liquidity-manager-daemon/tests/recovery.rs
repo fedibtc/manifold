@@ -1,4 +1,4 @@
-use fedi_decentralized_service_liquidity_manager::FederationId;
+use fedi_decentralized_service_liquidity_manager::{BitcoinNetwork, FederationId, Sats};
 use serde_json::json;
 
 use super::*;
@@ -209,5 +209,41 @@ async fn seed_active_dummy_work(database: &Database) -> anyhow::Result<()> {
     .execute(database.pool())
     .await?;
 
+    Ok(())
+}
+
+/// A balance written before the restart must not admit new work, and the read
+/// point that settled withdrawals compare against must survive.
+#[tokio::test]
+async fn startup_recovery_distrusts_the_persisted_balance() -> anyhow::Result<()> {
+    let database = Database::connect(test_sqlite_path("distrust-balance")).await?;
+    let balance = |spendable| crate::wallet::WalletBackendBalance {
+        network: BitcoinNetwork::Regtest,
+        spendable: Sats(spendable),
+        holds_unspendable: false,
+        observed_at: Timestamp(1),
+    };
+    crate::wallet::observe_balance_serially(&database, &balance(100_000)).await?;
+    let read_tick = "SELECT read_tick FROM wallet_balance_observations WHERE id = 1";
+    let before: i64 = sqlx::query_scalar(read_tick)
+        .fetch_one(database.pool())
+        .await?;
+
+    run_startup_recovery(&database).await?;
+
+    let stored = crate::wallet::latest_wallet_balance_observation(&database)
+        .await?
+        .expect("the observation row stays");
+    assert_eq!(stored.spendable, Sats(0));
+    let after: i64 = sqlx::query_scalar(read_tick)
+        .fetch_one(database.pool())
+        .await?;
+    assert_eq!(after, before);
+
+    crate::wallet::observe_balance_serially(&database, &balance(70_000)).await?;
+    let fresh = crate::wallet::latest_wallet_balance_observation(&database)
+        .await?
+        .expect("a fresh observation");
+    assert_eq!(fresh.spendable, Sats(70_000));
     Ok(())
 }

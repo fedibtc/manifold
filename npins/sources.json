@@ -33,11 +33,11 @@
         "owner": "fedibtc",
         "repo": "fedimint"
       },
-      "branch": "v0.13.1-fedi3.5",
+      "branch": "fedi-release/v0.13.1",
       "submodules": false,
-      "revision": "e4606fcf7e2cbc8a4d685b2e7447981a899fae7f",
-      "url": "https://github.com/fedibtc/fedimint/archive/e4606fcf7e2cbc8a4d685b2e7447981a899fae7f.tar.gz",
-      "hash": "sha256-VmyRD3PhvuDBiwgcnkKoXJTwMYCcGbCCROMd3BsucPE="
+      "revision": "36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3",
+      "url": "https://github.com/fedibtc/fedimint/archive/36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3.tar.gz",
+      "hash": "sha256-iwHfyqXc2T9vi8wIAHGGHjJ5C7gu1kEGqgf0mEVvNwY="
     },
     "flake-compat": {
       "type": "Git",

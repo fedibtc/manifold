@@ -172,9 +172,11 @@ const deriveAttention = (input: OverviewInput): AttentionItem[] => {
       key: 'funds',
       severity: critical ? 'critical' : 'warning',
       title: critical ? 'Available balance critically low' : 'Available balance running low',
-      detail: critical
-        ? 'Top up funds to keep serving allocations.'
-        : 'Consider topping up soon to stay above the warning threshold.',
+      detail: funds.balance.holds_unspendable
+        ? "Some money in the wallet can't be spent yet. Check Funds before you top up."
+        : critical
+          ? 'Top up funds to keep serving allocations.'
+          : 'Consider topping up soon to stay above the warning threshold.',
       action: { label: 'Review funds', path: '/funds' }
     });
   }

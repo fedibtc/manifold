@@ -1402,8 +1402,13 @@ pub struct GetFundsResponse {
 /// Wallet balance summary.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WalletBalanceSummary {
-    /// Spendable gatewayd on-chain wallet balance.
+    /// What gatewayd can send on-chain now.
     pub spendable: Sats,
+
+    /// Whether gatewayd's wallet holds more than it can send now, such as an
+    /// unconfirmed deposit or what it keeps back for its channels. False when
+    /// the gateway is too old to report it.
+    pub holds_unspendable: bool,
 
     /// Pending incoming funds not yet spendable.
     pub pending_incoming: Sats,

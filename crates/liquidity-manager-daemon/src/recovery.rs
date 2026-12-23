@@ -109,6 +109,9 @@ pub(crate) struct RecoveredWalletOperation {
 /// Runs startup recovery inventory before fresh work can be accepted.
 pub(crate) async fn run_startup_recovery(database: &Database) -> anyhow::Result<RecoverySnapshot> {
     let started_at = now_timestamp();
+    crate::wallet::distrust_persisted_balance(database)
+        .await
+        .map_err(|error| anyhow::anyhow!("distrust persisted wallet balance: {error}"))?;
     let active_allocation_items = load_active_allocation_items(database).await?;
     let active_wallet_operations = load_active_wallet_operations(database).await?;
     let completed_at = now_timestamp();

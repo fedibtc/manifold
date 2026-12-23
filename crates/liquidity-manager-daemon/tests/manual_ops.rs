@@ -1022,6 +1022,7 @@ async fn a_completed_review_stays_charged_until_an_observation_covers_it() -> an
         &crate::wallet::WalletBackendBalance {
             network: fedi_decentralized_service_liquidity_manager::BitcoinNetwork::Regtest,
             spendable: Sats(1_000_000),
+            holds_unspendable: false,
             observed_at: crate::now_timestamp(),
         },
     )
@@ -1254,6 +1255,7 @@ async fn a_balance_read_before_a_settlement_does_not_release_it() -> anyhow::Res
         &crate::wallet::WalletBackendBalance {
             network: fedi_decentralized_service_liquidity_manager::BitcoinNetwork::Regtest,
             spendable: Sats(1_000_000),
+            holds_unspendable: false,
             observed_at: crate::now_timestamp(),
         },
         stale_read,
@@ -1283,6 +1285,7 @@ async fn observe_balance(database: &Database) -> anyhow::Result<()> {
         &crate::wallet::WalletBackendBalance {
             network: fedi_decentralized_service_liquidity_manager::BitcoinNetwork::Regtest,
             spendable: Sats(1_000_000),
+            holds_unspendable: false,
             observed_at: crate::now_timestamp(),
         },
     )

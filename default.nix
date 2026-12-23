@@ -1,6 +1,6 @@
 # Nix entrypoint for Manifold (Decentralized Federations) (npins-only, zero flakes).
 #
-# Uses Fedimint 0.13 (`fedimint-manifold`, v0.13.1-fedi3.5)
+# Uses Fedimint 0.13 (`fedimint-manifold`, fedi-release/v0.13.1)
 # independently from `../fedi` (Fedimint 0.12), and patches the local sibling
 # `../stability-pool` via plain Nix `pkgs.applyPatches` to adapt it to Fedimint 0.13.
 {
@@ -281,7 +281,7 @@ let
     "Cargo.toml"
     "Cargo.lock"
     "crates"
-    "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.5.tsv"
+    "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.6.tsv"
     "docs/telemetry/fedimint-metrics-v0.11.1-fedi15-seat-scrape.txt"
     "operator-ui/packages/types/fixtures"
     "operator-ui/packages/types/src/generated"
@@ -932,11 +932,12 @@ let
 
   fleetManagerFedimintd = fedimint.packages.${system}.fedimintd;
 
-  fedimintdRelease = "0.13.1-fedi3.5";
-  fedimintSourceRef = "v0.13.1-fedi3.5";
+  # A label for the commit in `fedimintSourceRev`. The fork has no tag of this name.
+  fedimintdRelease = "0.13.1-fedi3.6";
+  fedimintSourceRef = "fedi-release/v0.13.1";
   fedimintdDkgVersion = "0.12.0+fedi";
   fedimintdMetricVersion = "0.13.1";
-  fedimintSourceRev = "e4606fcf7e2cbc8a4d685b2e7447981a899fae7f";
+  fedimintSourceRev = "36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3";
   stabilityPoolSourceRev = "ccc52912513f8731a342009a56a06d57ab707245";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
@@ -1084,7 +1085,6 @@ let
   # and the OCI label.
   fleetManagerReleaseSync = pkgs.runCommand "fleet-manager-release-sync" { } ''
     release="${fedimintdRelease}"
-    tag="v''${release}"
 
     check() {
       grep -q -- "$2" "$1" \
@@ -1095,7 +1095,8 @@ let
     check ${npinsSourcesFile} '"revision": "${fedimintSourceRev}"'
     check ${./crates/service-manifold-guardian/src/lib.rs} "FEDIMINTD_VERSION_0_1: &str = \"${fedimintdDkgVersion}\""
     check ${./crates/mg/bin/build.rs} "FEDIMINT_SOURCE_REV: &str = \"${fedimintSourceRev}\""
-    check ${./packages/fleet-manager/README.md} "$tag"
+    check ${./packages/fleet-manager/README.md} "$release"
+    check ${./packages/fleet-manager/README.md} "${fedimintSourceRev}"
 
     touch "$out"
   '';
@@ -1114,7 +1115,7 @@ let
       ''
         set -euo pipefail
 
-        manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.5.tsv}
+        manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.6.tsv}
         privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
         source=${fedimintSrc.outPath}
         stability_pool_source=${stabilityPoolPatched}

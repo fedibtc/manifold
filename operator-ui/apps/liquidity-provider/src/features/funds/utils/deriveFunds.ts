@@ -46,20 +46,36 @@ const REPLENISHMENT_CHIPS: Record<ReplenishmentStatus, { label: string; tone: Ch
   critical: { label: 'Critical', tone: 'bad' }
 };
 
+export const UNSPENDABLE_NOTE =
+  "Some money in your gateway's wallet can't be spent yet. It can be a deposit that isn't confirmed, or what the gateway keeps back for its channels.";
+
 export interface FundsModel {
   availableBalance: Sats;
   banner: FundsBanner | null;
+  note: string | null;
   balanceChip: { label: string; tone: ChipTone };
   balanceRows: BalanceRow[];
   sourceRows: SourceRow[];
 }
+
+// A top-up counts only once the gateway can spend it. Until then a low balance
+// must not read as a request for a second one.
+const bannerFor = (replenishment: ReplenishmentStatus, holdsUnspendable: boolean) => {
+  if (replenishment === 'ok') return null;
+
+  const banner = REPLENISHMENT_BANNERS[replenishment];
+  return holdsUnspendable
+    ? { ...banner, message: `Available balance is low. ${UNSPENDABLE_NOTE}` }
+    : banner;
+};
 
 export const deriveFunds = (data: GetFundsResponse): FundsModel => {
   const { balance, replenishment, gateway, stability_pool } = data;
 
   return {
     availableBalance: balance.available_balance,
-    banner: replenishment === 'ok' ? null : REPLENISHMENT_BANNERS[replenishment],
+    banner: bannerFor(replenishment, balance.holds_unspendable),
+    note: balance.holds_unspendable ? UNSPENDABLE_NOTE : null,
     balanceChip: REPLENISHMENT_CHIPS[replenishment],
     balanceRows: [
       { key: 'spendable', label: 'Spendable', value: balance.spendable },

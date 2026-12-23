@@ -47,6 +47,7 @@ export interface AdminFailure {
 // --- funds / inventory ---
 export interface WalletBalanceSummary {
   spendable: Sats;
+  holds_unspendable: boolean;
   pending_incoming: Sats;
   pending_outgoing: Sats;
   in_flight_allocations: Sats;

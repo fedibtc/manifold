@@ -11,8 +11,8 @@ use fedi_decentralized_service_liquidity_manager::{
     FundingPolicyConfig, GatewayApiUrl, GatewayConfigView, GatewayId, GatewayName,
     ItemAllocationStatus, ItemId, LiquidityFailureCode, ManualOperationStatus,
     ManualReviewResolution, ProviderPolicy, ReplenishmentConfig, ResolveManualReviewRequest,
-    RpcEndpointAddress, RpcEndpointConfig, RpcEndpointId, RpcProtocolName, RpcTransport,
-    SourceType, Timestamp, Url, WalletOperationType,
+    RetryFundingStepRequest, RpcEndpointAddress, RpcEndpointConfig, RpcEndpointId, RpcProtocolName,
+    RpcTransport, SourceType, Timestamp, Url, WalletOperationType,
 };
 use tokio::sync::Mutex;
 
@@ -27,11 +27,12 @@ use crate::gateway::{
 use crate::manual_ops::{
     abandon_gateway_item_awaiting, abandon_gateway_item_with_database,
     cancel_allocation_with_database, resolve_manual_review_with_database_for_test,
+    retry_funding_step_with_database,
 };
 use crate::test_support::{AllocationSeed, ItemSeed, test_sqlite_path};
-use crate::wallet::{SyncedWalletStatus, TestFundsWallet, WalletOperationSync};
 use crate::wallet::{
-    apply_sync_update, mark_operation_failed, mark_operation_in_doubt, mark_withdrawal_broadcast,
+    SyncedWalletStatus, TestFundsWallet, WalletOperationSync, apply_sync_update,
+    mark_operation_failed, mark_operation_in_doubt, mark_withdrawal_broadcast,
     wallet_operation_for_item,
 };
 
@@ -70,6 +71,147 @@ async fn gateway_allocation_in_doubt_is_not_resubmitted() -> anyhow::Result<()> 
     )
     .await?;
     assert_eq!(wallet.submitted_count().await, 1);
+    let status = load_allocation_status_by_federation(&database, &federation_id)
+        .await?
+        .expect("allocation status exists");
+    assert_eq!(
+        status.item_statuses[0].status,
+        ItemAllocationStatus::Running
+    );
+    Ok(())
+}
+
+async fn reserved_amount(database: &Database) -> anyhow::Result<Sats> {
+    let mut tx = database.begin_write().await?;
+    Ok(crate::wallet::active_reserved_amount_tx(&mut tx).await?)
+}
+
+/// A refusal is certain, so the operator can act on the item right away. It
+/// is still a decision for them: nothing is sent again until they ask.
+#[tokio::test]
+async fn a_refused_funding_send_waits_for_the_operator_with_its_amount_reserved()
+-> anyhow::Result<()> {
+    let database = Database::connect(test_sqlite_path("gateway-send-refused")).await?;
+    let setup = test_setup_config();
+    let (federation_id, item_id) = seed_gateway_allocation(&database, &setup, Sats(25_000)).await?;
+    let wallet = TestFundsWallet::new(setup.network, Sats(100_000), regtest_address());
+    wallet
+        .set_submit_failed("available: 7 sat, needed: 25000 sat")
+        .await;
+    let gateway = FakeGateway::new(setup.network, regtest_address());
+    let process = || {
+        process_gateway_allocations_with(
+            &database,
+            &setup,
+            &wallet,
+            &gateway,
+            crate::endpoint_policy::EndpointPolicy::AllowPrivate,
+        )
+    };
+    let reserved_before = reserved_amount(&database).await?;
+    assert!(reserved_before.0 >= 25_000);
+
+    process().await?;
+    process().await?;
+    assert_eq!(wallet.submitted_count().await, 1);
+
+    let operation =
+        wallet_operation_for_item(&database, WalletOperationType::GatewayFunding, &item_id)
+            .await?
+            .expect("wallet operation exists");
+    assert_eq!(operation.status, WalletOperationStatus::Failed);
+    assert_eq!(
+        operation.failure.expect("refusal recorded").message,
+        "available: 7 sat, needed: 25000 sat"
+    );
+    let status = load_allocation_status_by_federation(&database, &federation_id)
+        .await?
+        .expect("allocation status exists");
+    assert_eq!(
+        status.item_statuses[0].status,
+        ItemAllocationStatus::ActionRequired
+    );
+    let failure = status.item_statuses[0]
+        .failure
+        .as_ref()
+        .expect("failure recorded");
+    assert_eq!(failure.code, LiquidityFailureCode::WithdrawFailed);
+    let reason = failure.reason.as_deref().expect("reason recorded");
+    assert!(
+        !reason.contains("sat"),
+        "the requesting federation must not learn the provider's balance: {reason}"
+    );
+    assert_eq!(reserved_amount(&database).await?, reserved_before);
+
+    wallet.set_submit_success("ab".repeat(32)).await;
+    let retry = retry_funding_step_with_database(
+        &database,
+        RetryFundingStepRequest {
+            federation_id: federation_id.clone(),
+            item_id: Some(item_id.clone()),
+            operation_id: None,
+        },
+    )
+    .await?;
+    assert_eq!(retry.status, ManualOperationStatus::Accepted);
+    process().await?;
+    assert_eq!(wallet.submitted_count().await, 2);
+    let operation = crate::wallet::get_wallet_operation(&database, &operation.operation_id).await?;
+    assert_eq!(operation.status, WalletOperationStatus::Broadcast);
+    Ok(())
+}
+
+/// Chain evidence that settles the operation while the refused call is in
+/// flight wins, and the item is not stopped underneath it.
+#[tokio::test]
+async fn a_refusal_does_not_stop_an_item_whose_operation_was_settled_meanwhile()
+-> anyhow::Result<()> {
+    let database = Database::connect(test_sqlite_path("gateway-refused-after-evidence")).await?;
+    let setup = test_setup_config();
+    let (federation_id, item_id) = seed_gateway_allocation(&database, &setup, Sats(25_000)).await?;
+    let wallet = TestFundsWallet::new(setup.network, Sats(100_000), regtest_address());
+    wallet.set_submit_failed("insufficient funds").await;
+    let (submit_started, submit_release) = wallet.pause_submission().await;
+    let gateway = FakeGateway::new(setup.network, regtest_address());
+    let worker = tokio::spawn({
+        let database = database.clone();
+        let setup = setup.clone();
+        let wallet = wallet.clone();
+        let gateway = gateway.clone();
+        async move {
+            process_gateway_allocations_with(
+                &database,
+                &setup,
+                &wallet,
+                &gateway,
+                crate::endpoint_policy::EndpointPolicy::AllowPrivate,
+            )
+            .await
+        }
+    });
+
+    submit_started.notified().await;
+    let operation =
+        wallet_operation_for_item(&database, WalletOperationType::GatewayFunding, &item_id)
+            .await?
+            .expect("operation is fenced");
+    apply_sync_update(
+        &database,
+        &WalletOperationSync {
+            operation_id: operation.operation_id.clone(),
+            status: SyncedWalletStatus::Broadcast,
+            txid: Some("cd".repeat(32)),
+            confirmation_count: Some(0),
+            amount: None,
+            detail: None,
+        },
+    )
+    .await?;
+    submit_release.notify_one();
+    worker.await??;
+
+    let operation = crate::wallet::get_wallet_operation(&database, &operation.operation_id).await?;
+    assert_eq!(operation.status, WalletOperationStatus::Broadcast);
     let status = load_allocation_status_by_federation(&database, &federation_id)
         .await?
         .expect("allocation status exists");

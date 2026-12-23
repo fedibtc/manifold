@@ -5,6 +5,7 @@ import { deriveFunds } from '../deriveFunds';
 const snapshot: GetFundsResponse = {
   balance: {
     spendable: 4_200_000,
+    holds_unspendable: false,
     pending_incoming: 150_000,
     pending_outgoing: 50_000,
     in_flight_allocations: 800_000,
@@ -47,6 +48,19 @@ describe('deriveFunds', () => {
       value: 3_250_000,
       strong: true
     });
+  });
+
+  it('should explain money that cannot be spent yet and not ask for another top-up', () => {
+    const model = deriveFunds({
+      ...snapshot,
+      balance: { ...snapshot.balance, holds_unspendable: true },
+      replenishment: 'critical'
+    });
+
+    expect(model.note).toContain("can't be spent yet");
+    expect(model.banner?.message).toContain("can't be spent yet");
+    expect(model.banner?.message).not.toContain('Top up now');
+    expect(deriveFunds(snapshot).note).toBeNull();
   });
 
   it('should map gateway and stability pool to source rows carrying their wire status', () => {

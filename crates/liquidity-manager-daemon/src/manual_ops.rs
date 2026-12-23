@@ -839,7 +839,7 @@ pub(crate) async fn resolve_manual_review_with_database_for_test(
     resolve_manual_review_with_database(database, request).await
 }
 
-async fn retry_funding_step_with_database(
+pub(crate) async fn retry_funding_step_with_database(
     database: &Database,
     request: RetryFundingStepRequest,
 ) -> ServiceResult<RetryFundingStepResponse> {
