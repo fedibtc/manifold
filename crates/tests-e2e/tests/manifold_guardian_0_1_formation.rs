@@ -115,6 +115,9 @@ const FA_CLI_TIMEOUT: Duration = Duration::from_secs(150);
 /// A join takes about 0.3 s, but some stall for 10 or 20 s and then succeed (6
 /// of 72 in one measurement, cause unknown).
 const FEDIMINT_CLI_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Any other single call. Each one opens its own connections, so it can stall
+/// the way a join does.
+const FEDIMINT_CLI_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// One consensus meta read against an already-joined federation.
 const FEDIMINT_CLI_META_TIMEOUT: Duration = Duration::from_secs(15);
 /// Loaded CI can need several consensus epochs before the initial metadata is visible.
@@ -5220,7 +5223,7 @@ async fn run_paid_formation(payment_mint: MintGeneration) -> anyhow::Result<()> 
                 )
                 .await?;
             let info = fedimint_cli
-                .run_json(&["info"], Duration::from_secs(10))
+                .run_json(&["info"], FEDIMINT_CLI_CALL_TIMEOUT)
                 .await?;
             let balance = info["total_amount_msat"]
                 .as_u64()
@@ -5233,7 +5236,7 @@ async fn run_paid_formation(payment_mint: MintGeneration) -> anyhow::Result<()> 
             let funding = fedimint_cli
                 .run_json(
                     &["module", "mintv2", "send", &FA_FUNDING_MSAT.to_string()],
-                    Duration::from_secs(10),
+                    FEDIMINT_CLI_CALL_TIMEOUT,
                 )
                 .await?;
             let funding = funding
@@ -5255,7 +5258,7 @@ async fn run_paid_formation(payment_mint: MintGeneration) -> anyhow::Result<()> 
             let replay_token = fedimint_cli
                 .run_json(
                     &["module", "mintv2", "send", "1024"],
-                    Duration::from_secs(10),
+                    FEDIMINT_CLI_CALL_TIMEOUT,
                 )
                 .await?;
             let replay_token = replay_token
@@ -7402,7 +7405,7 @@ async fn fund_from_v1_payment_federation(
         .run(&["await-deposit", &operation_id], Duration::from_secs(180))
         .await?;
     let available = fedimint_cli
-        .run_json(&["info"], Duration::from_secs(10))
+        .run_json(&["info"], FEDIMINT_CLI_CALL_TIMEOUT)
         .await?["total_amount_msat"]
         .as_u64()
         .context("fedimint-cli info reports total_amount_msat")?;
@@ -7423,7 +7426,7 @@ async fn fund_from_v1_payment_federation(
     let amount = fedimint_cli
         .run_json(
             &["module", "mint", "validate", &notes],
-            Duration::from_secs(10),
+            FEDIMINT_CLI_CALL_TIMEOUT,
         )
         .await?["amount_msat"]
         .as_u64()
