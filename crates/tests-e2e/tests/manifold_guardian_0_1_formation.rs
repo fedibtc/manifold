@@ -47,6 +47,8 @@ use tokio::process::{Child, Command};
 mod code_based_formation;
 #[path = "manifold_guardian_0_1_formation/code_based_replacement.rs"]
 mod code_based_replacement;
+#[path = "manifold_guardian_0_1_formation/fedi_minimum_mixed_release.rs"]
+mod fedi_minimum_mixed_release;
 #[path = "manifold_guardian_0_1_formation/fedimintd_mixed_release.rs"]
 mod fedimintd_mixed_release;
 #[path = "manifold_guardian_0_1_formation/guardian_link_recovery.rs"]

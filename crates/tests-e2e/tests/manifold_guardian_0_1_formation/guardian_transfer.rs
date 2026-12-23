@@ -572,7 +572,7 @@ impl TransferCli<'_> {
         self.fa_cli(&transfer).await
     }
 
-    pub(super) async fn fa_cli(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(self.bin);
         command
             .arg("--state-dir")
@@ -590,8 +590,12 @@ impl TransferCli<'_> {
                 fedi_decentralized_manifold_environment::DEV_NOSTR_RELAYS_ENV,
                 self.relay_url,
             );
+        command
+    }
+
+    pub(super) async fn fa_cli(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
         let output = run_expect_success(
-            command,
+            self.command(args),
             &format!("fa-cli {}", args.join(" ")),
             Duration::from_secs(90),
         )

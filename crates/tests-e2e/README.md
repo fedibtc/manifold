@@ -236,6 +236,11 @@ issues no code, and refuses to start on the database of an MG that issued
 one. It stays outside routine SelfCI; run it through
 `scripts/test-e2e-local.sh` with `--run-ignored only`.
 
+The ignored tests in `fedi_minimum_mixed_release.rs` also need
+`MG_UPGRADE_FROM_BIN`. Fedi's minimum fee is published while one guardian too
+few runs this release: a rate that needs the minimum is refused and changes
+nothing, and is adopted after one more upgrade.
+
 `fa_replaces_a_guardian_of_a_code_based_federation_from_a_code_under_defe`
 (in `tests/manifold_guardian_0_1_formation/code_based_replacement.rs`) forms
 a four-guardian federation from codes, stops the MG of seat 0, and sets up a
