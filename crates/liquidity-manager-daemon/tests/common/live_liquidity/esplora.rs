@@ -9,6 +9,8 @@ use tokio::time::Duration;
 use super::bitcoin::BitcoinFixture;
 use super::{ManagedProcess, locate_binary, process_log_path};
 
+const MAX_STARTS: usize = 3;
+
 /// An esplora (electrs) indexer over the leased regtest bitcoind.
 ///
 /// The Fedimint wallet **client** watches the chain only through an esplora
@@ -24,6 +26,20 @@ pub struct EsploraFixture {
 
 impl EsploraFixture {
     pub async fn start(bitcoin: &BitcoinFixture, data_root: &Path) -> anyhow::Result<Self> {
+        // Nothing holds the ports between their allocation and esplora's bind,
+        // so another process can take one of them.
+        for _ in 1..MAX_STARTS {
+            match Self::try_start(bitcoin, data_root).await {
+                Err(error) if format!("{error:#}").contains("Address already in use") => {
+                    eprintln!("esplora lost a port, starting it on others: {error:#}");
+                }
+                result => return result,
+            }
+        }
+        Self::try_start(bitcoin, data_root).await
+    }
+
+    async fn try_start(bitcoin: &BitcoinFixture, data_root: &Path) -> anyhow::Result<Self> {
         let http_port = defe_portalloc::port_alloc(3).context("allocate esplora ports")?;
         let monitoring_port = http_port
             .checked_add(1)

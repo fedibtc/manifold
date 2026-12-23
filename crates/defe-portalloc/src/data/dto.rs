@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
-use std::net::{TcpListener, UdpSocket};
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 
 use serde::{Deserialize, Serialize};
+use socket2::{Domain, Socket, Type};
 
 /// The lowest port number to try.
 const LOW: u16 = 10_000;
@@ -65,16 +67,10 @@ impl RootData {
             }
 
             for port in range.clone() {
-                match (
-                    TcpListener::bind(("127.0.0.1", port)),
-                    UdpSocket::bind(("127.0.0.1", port)),
-                ) {
-                    (Err(_), _) | (_, Err(_)) => {
-                        base_port = port + 1;
-                        continue 'retry;
-                    }
-                    (Ok(tcp), Ok(udp)) => (tcp, udp),
-                };
+                if !is_free(port) {
+                    base_port = port + 1;
+                    continue 'retry;
+                }
             }
 
             self.insert(range);
@@ -122,6 +118,39 @@ impl RootData {
             .expect("system time must not be before Unix epoch")
             .as_secs()
     }
+}
+
+/// Whether any service can bind `port` now.
+fn is_free(port: u16) -> bool {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    // `TcpListener::bind` sets `SO_REUSEADDR`, so it takes a port that a closed
+    // connection still holds (TIME_WAIT). Services that don't set it, such as
+    // esplora, can't bind such a port.
+    let tcp = || -> io::Result<Socket> {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+        socket.bind(&addr.into())?;
+        Ok(socket)
+    };
+    tcp().is_ok() && UdpSocket::bind(addr).is_ok()
+}
+
+#[test]
+fn port_of_closed_connection_is_not_free() {
+    use std::io::Read as _;
+    use std::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let addr = listener.local_addr().expect("address");
+    let mut client = TcpStream::connect(addr).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    // The side that closes first keeps the port in TIME_WAIT.
+    drop(server);
+    assert_eq!(client.read(&mut [0]).expect("read"), 0);
+    drop(client);
+    drop(listener);
+
+    TcpListener::bind(addr).expect("std takes the port again");
+    assert!(!is_free(addr.port()));
 }
 
 #[test]
