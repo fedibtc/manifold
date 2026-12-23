@@ -58,7 +58,8 @@ describe('deriveFunds', () => {
     });
 
     expect(model.note).toContain("can't be spent yet");
-    expect(model.banner?.message).toContain("can't be spent yet");
+    expect(model.banner?.message).toContain('New requests may be rejected');
+    expect(model.banner?.message).toContain('wait for the deposit to confirm');
     expect(model.banner?.message).not.toContain('Top up now');
     expect(deriveFunds(snapshot).note).toBeNull();
   });

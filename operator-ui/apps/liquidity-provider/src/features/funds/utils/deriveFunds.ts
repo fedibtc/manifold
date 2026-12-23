@@ -49,6 +49,13 @@ const REPLENISHMENT_CHIPS: Record<ReplenishmentStatus, { label: string; tone: Ch
 export const UNSPENDABLE_NOTE =
   "Some money in your gateway's wallet can't be spent yet. It can be a deposit that isn't confirmed, or what the gateway keeps back for its channels.";
 
+const UNSPENDABLE_BANNER_MESSAGES: Record<Exclude<ReplenishmentStatus, 'ok'>, string> = {
+  warning:
+    "Available balance is low, and some money in your gateway's wallet can't be spent yet. If you topped up recently, wait for the deposit to confirm before you add more.",
+  critical:
+    "New requests may be rejected. Some money in your gateway's wallet can't be spent yet. If you topped up recently, wait for the deposit to confirm before you add more."
+};
+
 export interface FundsModel {
   availableBalance: Sats;
   banner: FundsBanner | null;
@@ -65,7 +72,11 @@ const bannerFor = (replenishment: ReplenishmentStatus, holdsUnspendable: boolean
 
   const banner = REPLENISHMENT_BANNERS[replenishment];
   return holdsUnspendable
-    ? { ...banner, message: `Available balance is low. ${UNSPENDABLE_NOTE}` }
+    ? {
+        ...banner,
+        title: replenishment === 'critical' ? 'Critical balance' : 'Low balance',
+        message: UNSPENDABLE_BANNER_MESSAGES[replenishment]
+      }
     : banner;
 };
 
