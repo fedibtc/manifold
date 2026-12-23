@@ -1569,7 +1569,7 @@ let
     src = operatorUiSrc;
     pnpm = pkgs.pnpm;
     fetcherVersion = 4;
-    hash = "sha256-Df5zOd7WfkP7yG8jidGUd0MTg/JQMUhpj3Z2FdNdfgo=";
+    hash = "sha256-yjo+YY8rRRpFWu2dDkv7h3WJ8JOuVgsiJ7taPdBTQNY=";
   };
 
   operatorUi = pkgs.stdenv.mkDerivation {
