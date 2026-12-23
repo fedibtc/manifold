@@ -938,7 +938,7 @@ let
   fedimintdDkgVersion = "0.12.0+fedi";
   fedimintdMetricVersion = "0.13.1";
   fedimintSourceRev = "36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3";
-  stabilityPoolSourceRev = "ccc52912513f8731a342009a56a06d57ab707245";
+  stabilityPoolSourceRev = "8586e23ce3b7c45c7ed92f18426916387d5c7f98";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
   ciRuntimeBins = multiBuild.ci.runtimeBins;

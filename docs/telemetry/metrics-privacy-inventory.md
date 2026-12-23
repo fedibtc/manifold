@@ -62,7 +62,7 @@ it registers no metrics. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
-`fedibtc/stability-pool@ccc52912513f8731a342009a56a06d57ab707245` and the
+`fedibtc/stability-pool@8586e23ce3b7c45c7ed92f18426916387d5c7f98` and the
 fedi-social server source at
 `fedixyz/fedi@59e406974ccf7d0cd1d719a78e6cc46fd51870e6`. Re-run the inventory
 against the exact combined integration tip whenever any pin or the attached
