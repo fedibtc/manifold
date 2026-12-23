@@ -112,7 +112,9 @@ const LOCATOR_TIMEOUT: Duration = Duration::from_secs(5);
 /// CPUs shared with the rest of the local suite. A 60 s bound left little
 /// room for startup and the first session, and loaded runs overran it.
 const FA_CLI_TIMEOUT: Duration = Duration::from_secs(150);
-const FEDIMINT_CLI_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// A join takes about 0.3 s, but some stall for 10 or 20 s and then succeed (6
+/// of 72 in one measurement, cause unknown).
+const FEDIMINT_CLI_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// One consensus meta read against an already-joined federation.
 const FEDIMINT_CLI_META_TIMEOUT: Duration = Duration::from_secs(15);
 /// Loaded CI can need several consensus epochs before the initial metadata is visible.
