@@ -9,7 +9,7 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-[`fde3b4692131875f209ba72032fdbbcc6da02a50`](https://github.com/fedibtc/fedimint/tree/fde3b4692131875f209ba72032fdbbcc6da02a50)
+[`d16e46dcaa22707c3cba5342686fb8ee8deca4a1`](https://github.com/fedibtc/fedimint/tree/d16e46dcaa22707c3cba5342686fb8ee8deca4a1)
 (branch `fedi-release/v0.13.1`, which we label `0.13.1-fedi3.7`; the fork has no tag of that
 name: `v0.13.1-fedi3.3` plus commits that add no metric family; one moves each
 guardian's families into a registry of its own). The machine-checked
@@ -58,12 +58,12 @@ websocket API's 10 MiB; it registers no metrics. 0.13.1-fedi3.4 homes the Iroh 1
 Fedimint-run relays instead of n0's; it registers no metrics. 0.13.1-fedi3.5 lists
 each of those relays under one name; it registers no metrics. 0.13.1-fedi3.6 adds the
 gateway's spendable on-chain balance and lets the gateway report refused on-chain sends;
-it registers no metrics. 0.13.1-fedi3.7 updates the gateway's LDK Node; it registers no
-metrics. The existing
+it registers no metrics. 0.13.1-fedi3.7 updates the gateway's LDK Node and has the four
+changes that were patch files here; it registers no metrics. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
-`fedibtc/stability-pool@01ecadd49c37fc4e03172d64c6822596974aa6b5` and the
+`fedibtc/stability-pool@ac7c4323d484a48cd63146cddcd9c83e9938bc1b` and the
 fedi-social server source at
 `fedixyz/fedi@59e406974ccf7d0cd1d719a78e6cc46fd51870e6`. Re-run the inventory
 against the exact combined integration tip whenever any pin or the attached

@@ -5,7 +5,7 @@
 Scope: `Cargo.lock`,
 `crates/mg/core/src/{fedimint_api,fleet,identity,seat,supervisor}.rs`,
 `crates/mg/bin/src/main.rs`, `crates/mg/specs/{ARCH-manifold-guardian,ARCH-manifold-guardian-seat-processes}.md`,
-`.nix-deps/fedimint/**`
+the `fedibtc/fedimint` commit that `Cargo.toml` names
 
 ## Claim
 

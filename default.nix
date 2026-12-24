@@ -1,8 +1,7 @@
 # Nix entrypoint for Manifold (Decentralized Federations) (npins-only, zero flakes).
 #
 # Uses Fedimint 0.13 (`fedimint-manifold`, fedi-release/v0.13.1)
-# independently from `../fedi` (Fedimint 0.12), and patches the local sibling
-# `../stability-pool` via plain Nix `pkgs.applyPatches` to adapt it to Fedimint 0.13.
+# independently from `../fedi` (Fedimint 0.12).
 {
   system ? builtins.currentSystem,
   sources ? import ./npins,
@@ -40,7 +39,14 @@ let
   # Pinned standalone npins sources.
   peerbadgeSdkSrc = sources.peerbadge-sdk;
   stabilityPoolSrc = sources.stability-pool;
-  fediSrc = sources.fedi;
+  # This release of Fedi names a git source for Fedimint in fedi-social. Take
+  # the version from this workspace instead, as newer releases do.
+  fediSrc = pkgs.runCommand "fedi-social-source" { } ''
+    cp -r ${sources.fedi} "$out"
+    chmod -R u+w "$out"
+    sed -i -E 's/^(fedimint-[a-z-]+) = \{ workspace = true \}$/\1 = ">=0.12, <0.14"/' \
+      "$out"/crates/modules/fedi-social/{common,server}/Cargo.toml
+  '';
   fediFedimintd =
     if fediPkg != null then
       fediPkg.packages.fedi-fedimintd
@@ -157,80 +163,40 @@ let
       done
     fi
   '';
-  # Cargo links this exact source, rather than a tracing-side filter, so
-  # the upstream payment retry site cannot format payment authorization,
-  # invoice metadata, gateway metadata, or remote error text.
-  fedimintPatched = pkgs.applyPatches {
-    name = "fedimint-redacted-lightning-payment-logs";
-    src = fedimintSrc;
-    patches = [
-      ./patches/fedimint-redact-lightning-payment-logs.patch
-      ./patches/fedimint-mint-recovery-stall-logs.patch
-      ./patches/fedimint-dkg-test-pause.patch
-      ./patches/fedimint-test-scheduled-shutdown-wait.patch
-    ];
-  };
-  librocksdbSysPatched = pkgs.applyPatches {
-    name = "librocksdb-sys-small-occ-lock-buckets";
-    src = pkgs.fetchCrate {
-      pname = "librocksdb-sys";
-      version = "0.17.3+10.4.2";
-      hash = "sha256-sqEgsbKycWQTh9s4mZNVLo+fxMfEgR/wlPlViE/hYEM=";
-    };
-    patches = [
-      ./patches/librocksdb-sys-occ-lock-buckets.patch
-      ./patches/librocksdb-sys-find-obsolete-files-signal.patch
-    ];
-  };
-  # MG 0.1.5 hotfix + Fedimint 0.13 adaptation applied directly onto
-  # `../stability-pool` (or pinned `sources.stability-pool` on standalone export).
-  stabilityPoolPatched = pkgs.applyPatches {
-    name = "stability-pool-config-version";
-    src = stabilityPoolSrc;
-    patches = [
-      ./patches/stability-pool-config-version.patch
-      # Adapts the stability-pool module to the Fedimint 0.13 API.
-      ./patches/stability-pool-fedimint-0.13.patch
-    ];
-  };
-  # `fedi` is what .nix-deps/fedi links to.
-  mkLinkExternalDeps =
-    { fedi }:
-    pkgs.writeShellScriptBin "link-external-deps" ''
-      set -eu
+  # The standalone tree has no ../fedi and ../stability-pool, so its Cargo.toml
+  # takes them from here.
+  linkExternalDeps = pkgs.writeShellScriptBin "link-external-deps" ''
+    set -eu
 
-      root=$1
-      parent="$root/.nix-deps"
-      mkdir -p "$parent"
+    root=$1
+    parent="$root/.nix-deps"
+    mkdir -p "$parent"
 
-      link_dependency() {
-        name=$1
-        target=$2
-        link="$parent/$name"
+    link_dependency() {
+      name=$1
+      target=$2
+      link="$parent/$name"
 
-        if [ -e "$link" ] && [ ! -L "$link" ]; then
-          echo "refusing to replace non-symlink: $link" >&2
-          exit 1
-        fi
+      if [ -e "$link" ] && [ ! -L "$link" ]; then
+        echo "refusing to replace non-symlink: $link" >&2
+        exit 1
+      fi
 
-        tmp_dir="$(${pkgs.coreutils}/bin/mktemp -d "$parent/.link-external-deps.XXXXXX")"
-        trap '${pkgs.coreutils}/bin/rm -rf "$tmp_dir"' EXIT HUP INT TERM
-        ln -s "$target" "$tmp_dir/$name"
+      tmp_dir="$(${pkgs.coreutils}/bin/mktemp -d "$parent/.link-external-deps.XXXXXX")"
+      trap '${pkgs.coreutils}/bin/rm -rf "$tmp_dir"' EXIT HUP INT TERM
+      ln -s "$target" "$tmp_dir/$name"
 
-        # Rename is atomic, so concurrent dev-shell entries converge on the
-        # same link instead of racing through an unlink/create window.
-        ${pkgs.coreutils}/bin/mv -Tf "$tmp_dir/$name" "$link"
-        ${pkgs.coreutils}/bin/rmdir "$tmp_dir"
-        trap - EXIT HUP INT TERM
-      }
+      # Rename is atomic, so concurrent dev-shell entries converge on the
+      # same link instead of racing through an unlink/create window.
+      ${pkgs.coreutils}/bin/mv -Tf "$tmp_dir/$name" "$link"
+      ${pkgs.coreutils}/bin/rmdir "$tmp_dir"
+      trap - EXIT HUP INT TERM
+    }
 
-      link_dependency peerbadge-sdk ${peerbadgeSdkSrc}
-      link_dependency fedimint ${fedimintPatched}
-      link_dependency stability-pool ${stabilityPoolPatched}
-      link_dependency fedi ${fedi}
-      link_dependency librocksdb-sys ${librocksdbSysPatched}
-    '';
-  linkExternalDeps = mkLinkExternalDeps { fedi = fediSrc; };
+    link_dependency peerbadge-sdk ${peerbadgeSdkSrc}
+    link_dependency stability-pool ${stabilityPoolSrc}
+    link_dependency fedi ${fediSrc}
+  '';
 
   flakeboxLib = flakebox.lib.mkLib pkgs {
     config = {
@@ -242,7 +208,7 @@ let
       '';
       cargo.pre-commit.cargo-lock.enable = false;
       git.pre-commit.hooks.cargo_lock = ''
-        # Cargo resolves fedimint through .nix-deps
+        # The standalone tree resolves fedi/stability-pool through .nix-deps
         # symlinks that the dev shell creates; (re)link them so this
         # check doesn't fail deep inside cargo when they are missing.
         if command -v link-external-deps >/dev/null 2>&1; then
@@ -493,53 +459,49 @@ let
           set -eu
           mkdir -p "$out"
 
-          fedimint_root=$(realpath ${fedimintPatched})
-
+          # The root manifest chooses the source of every Fedimint crate, in
+          # `[patch.crates-io]`. The others ask for a version.
           if grep -HnE 'git[[:space:]]*=[[:space:]]*"[^"]*github\.com/fedibtc/fedimint' \
-               Cargo.toml $(find crates -name Cargo.toml); then
-            echo "error: Fedimint git dependency found in a Cargo manifest above." >&2
-            echo "Use a source-neutral version requirement (routed to" >&2
-            echo "${fedimintPatched} via [patch]) instead of a git tag/revision." >&2
+               $(find crates -name Cargo.toml); then
+            echo "error: Fedimint git dependency found in a crate manifest above." >&2
+            echo "Use { workspace = true } instead." >&2
             exit 1
           fi
 
-          monorepo=$(find ${fedimintPatched} -name Cargo.toml -exec awk '
+          monorepo=$(find ${fedimintSrc} -name Cargo.toml -exec awk '
             /^\[package\]/ { inpkg = 1; next }
             /^\[/ { inpkg = 0 }
             inpkg && /^name[[:space:]]*=/ {
               s = $0; sub(/^[^"]*"/, "", s); sub(/".*/, "", s); print s
             }
           ' {} + | sort -u | tr '\n' ' ')
+          fedimint_source='git+https://github.com/fedibtc/fedimint?rev=${fedimintSourceRev}#${fedimintSourceRev}'
 
+          # Fedimint crates that don't come from the pinned commit
           offenders_in() {
-            jq -r '.packages[] | "\(.name)\t\(.manifest_path)"' "$1" \
-            | while IFS="$(printf '\t')" read -r name path; do
+            jq -r '.packages[] | "\(.name)\t\(.source)"' "$1" \
+            | while IFS="$(printf '\t')" read -r name source; do
                 case " $monorepo " in
                   *" $name "*) ;;
                   *) continue ;;
                 esac
-                canon=$(realpath -m "$path")
-                case "$canon" in
-                  "$fedimint_root"/*) ;;
-                  *) echo "$name -> $canon" ;;
-                esac
+                [ "$source" = "$fedimint_source" ] || echo "$name -> $source"
               done
           }
 
           cargo metadata --frozen --format-version 1 > "$TMPDIR/metadata.json"
           offenders=$(offenders_in "$TMPDIR/metadata.json")
           if [ -n "$offenders" ]; then
-            echo "error: Fedimint monorepo crates not resolved from the pinned" >&2
-            echo "Nix source ($fedimint_root):" >&2
+            echo "error: Fedimint crates that don't come from $fedimint_source:" >&2
             echo "$offenders" >&2
             exit 1
           fi
 
-          printf '{"packages":[{"name":"fedimint-core","manifest_path":"/tmp/alt-fedimint/fedimint-core/Cargo.toml"}]}\n' \
+          printf '{"packages":[{"name":"fedimint-core","source":"registry+https://github.com/rust-lang/crates.io-index"}]}\n' \
             > "$TMPDIR/alt.json"
           if [ -z "$(offenders_in "$TMPDIR/alt.json")" ]; then
-            echo "error: origin validator self-test failed — an alternate-path" >&2
-            echo "fedimint-core was not rejected." >&2
+            echo "error: origin validator self-test failed: a fedimint-core" >&2
+            echo "from crates.io was not rejected." >&2
             exit 1
           fi
 
@@ -936,8 +898,8 @@ let
   fedimintSourceRef = "fedi-release/v0.13.1";
   fedimintdDkgVersion = "0.12.0+fedi";
   fedimintdMetricVersion = "0.13.1";
-  fedimintSourceRev = "fde3b4692131875f209ba72032fdbbcc6da02a50";
-  stabilityPoolSourceRev = "01ecadd49c37fc4e03172d64c6822596974aa6b5";
+  fedimintSourceRev = "d16e46dcaa22707c3cba5342686fb8ee8deca4a1";
+  stabilityPoolSourceRev = "ac7c4323d484a48cd63146cddcd9c83e9938bc1b";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
   ciRuntimeBins = multiBuild.ci.runtimeBins;
@@ -1117,7 +1079,7 @@ let
         manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.7.tsv}
         privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
         source=${fedimintSrc.outPath}
-        stability_pool_source=${stabilityPoolPatched}
+        stability_pool_source=${stabilityPoolSrc}
         fedi_social_source=${fediSrc}
 
         field() {
@@ -1643,9 +1605,8 @@ in
 {
   inherit
     sources
-    stabilityPoolPatched
+    stabilityPoolSrc
     linkExternalDeps
-    mkLinkExternalDeps
     linkProjectSkills
     ;
 

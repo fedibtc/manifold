@@ -28,9 +28,11 @@ For security-sensitive bugs, please follow our
 
 ## Development environment
 
-Run `nix-shell` in this directory before Cargo commands. The shell provides source dependencies under `.nix-deps/`. In a shared checkout, use the root `npins/sources.json`; the standalone tree includes its own copy.
+Run `nix-shell` in this directory before Cargo commands. In a shared checkout, use the root `npins/sources.json`; the standalone tree includes its own copy.
 
-In a shared checkout the PeerBadge SDK is the directory `../peerbadge-sdk`; the standalone tree pins its published copy in `npins/sources.json`.
+Cargo takes Fedimint and `librocksdb-sys` from commits of our forks, which `Cargo.toml` names. Our patches to them are commits there. Keep the Fedimint commit equal to the `fedimint-manifold` pin.
+
+In a shared checkout the PeerBadge SDK, Stability Pool and fedi-social are directories next to this one. The standalone tree pins their published copies in `npins/sources.json`, and its shell links them under `.nix-deps/`.
 
 ## `defe` development test runner
 

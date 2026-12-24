@@ -385,3 +385,19 @@ fn forward_targets_come_from_repeated_or_comma_separated_entries() {
     ];
     assert!(forward_targets(&twice).is_err());
 }
+
+/// The config of a new federation records this version and the consensus
+/// checksum of key generation covers it, so it has to match the one of older
+/// MG releases (0.1.3 on). Cargo.toml chooses it with a feature.
+#[test]
+fn new_federations_record_the_btc_balance_stability_pool_version() {
+    use fedimint_core::module::CommonModuleInit as _;
+    use stability_pool_server::common::{
+        BTC_BALANCE_DEPOSIT_CONSENSUS_VERSION, StabilityPoolCommonGen,
+    };
+
+    assert_eq!(
+        StabilityPoolCommonGen::CONSENSUS_VERSION,
+        BTC_BALANCE_DEPOSIT_CONSENSUS_VERSION
+    );
+}
