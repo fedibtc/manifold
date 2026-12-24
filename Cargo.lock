@@ -2946,6 +2946,7 @@ dependencies = [
 [[package]]
 name = "fedi-stability-pool-client"
 version = "0.1.0"
+source = "git+https://github.com/fedibtc/stability-pool?rev=ac7c4323d484a48cd63146cddcd9c83e9938bc1b#ac7c4323d484a48cd63146cddcd9c83e9938bc1b"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2969,6 +2970,7 @@ dependencies = [
 [[package]]
 name = "fedi-stability-pool-common"
 version = "0.1.0"
+source = "git+https://github.com/fedibtc/stability-pool?rev=ac7c4323d484a48cd63146cddcd9c83e9938bc1b#ac7c4323d484a48cd63146cddcd9c83e9938bc1b"
 dependencies = [
  "anyhow",
  "bitcoin",
@@ -2982,6 +2984,7 @@ dependencies = [
 [[package]]
 name = "fedi-stability-pool-server"
 version = "0.1.0"
+source = "git+https://github.com/fedibtc/stability-pool?rev=ac7c4323d484a48cd63146cddcd9c83e9938bc1b#ac7c4323d484a48cd63146cddcd9c83e9938bc1b"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7913,6 +7916,7 @@ dependencies = [
 [[package]]
 name = "peerbadge-protocol"
 version = "0.1.0"
+source = "git+https://github.com/fedibtc/peerbadge-sdk?rev=8223983202bca93c167cc6fe7db68a375ac10d09#8223983202bca93c167cc6fe7db68a375ac10d09"
 dependencies = [
  "blind-rsa-signatures",
  "hex",
@@ -7929,6 +7933,7 @@ dependencies = [
 [[package]]
 name = "peerbadge-schemas"
 version = "0.1.0"
+source = "git+https://github.com/fedibtc/peerbadge-sdk?rev=8223983202bca93c167cc6fe7db68a375ac10d09#8223983202bca93c167cc6fe7db68a375ac10d09"
 dependencies = [
  "nostr",
  "peerbadge-protocol",

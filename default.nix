@@ -37,7 +37,6 @@ let
   fedimint = if inputs != null then inputs.fedimint-manifold else callFlake fedimintSrc;
 
   # Pinned standalone npins sources.
-  peerbadgeSdkSrc = sources.peerbadge-sdk;
   stabilityPoolSrc = sources.stability-pool;
   # This release of Fedi names a git source for Fedimint in fedi-social. Take
   # the version from this workspace instead, as newer releases do.
@@ -163,8 +162,8 @@ let
       done
     fi
   '';
-  # The standalone tree has no ../fedi and ../stability-pool, so its Cargo.toml
-  # takes them from here.
+  # The standalone tree has no ../fedi, so its Cargo.toml takes fedi-social
+  # from here.
   linkExternalDeps = pkgs.writeShellScriptBin "link-external-deps" ''
     set -eu
 
@@ -193,8 +192,6 @@ let
       trap - EXIT HUP INT TERM
     }
 
-    link_dependency peerbadge-sdk ${peerbadgeSdkSrc}
-    link_dependency stability-pool ${stabilityPoolSrc}
     link_dependency fedi ${fediSrc}
   '';
 
@@ -208,9 +205,9 @@ let
       '';
       cargo.pre-commit.cargo-lock.enable = false;
       git.pre-commit.hooks.cargo_lock = ''
-        # The standalone tree resolves fedi/stability-pool through .nix-deps
-        # symlinks that the dev shell creates; (re)link them so this
-        # check doesn't fail deep inside cargo when they are missing.
+        # The standalone tree resolves fedi-social through a .nix-deps
+        # symlink that the dev shell creates; (re)link it so this check
+        # doesn't fail deep inside cargo when it is missing.
         if command -v link-external-deps >/dev/null 2>&1; then
           _git_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
           if [ -f "$_git_root/manifold/Cargo.toml" ]; then
@@ -1142,8 +1139,9 @@ let
         with open(sys.argv[2], "rb") as lock_file:
             cargo_lock = tomllib.load(lock_file)
         revision = sys.argv[3]
-        expected_source = None
         expected_dependency_source = f"git+{sys.argv[4]}?rev={revision}"
+        # From a directory next to this one, or from the published commit.
+        expected_sources = (None, f"{expected_dependency_source}#{revision}")
         with open(source_root / "Cargo.toml", "rb") as manifest_file:
             workspace_manifest = tomllib.load(manifest_file)
         workspace_dependencies = workspace_manifest.get("workspace", {}).get(
@@ -1208,12 +1206,12 @@ let
                 package
                 for package in cargo_lock["package"]
                 if package["name"] == name
-                and package.get("source") == expected_source
+                and package.get("source") in expected_sources
             ]
             if len(lock_packages) != 1:
                 raise SystemExit(
                     f"{name} has {len(lock_packages)} lock entries at "
-                    f"{expected_source}, expected one"
+                    f"{expected_sources}, expected one"
                 )
             closure.add(name)
             _, manifest = packages[name]
@@ -1254,7 +1252,7 @@ let
                         if len(lock_dependencies) != 1:
                             raise SystemExit(
                                 f"{name} does not select {dependency} from "
-                                f"{expected_source}"
+                                f"{expected_dependency_source}"
                             )
                         accounted_lock_edges.update(lock_dependencies)
                         pending.append(dependency)

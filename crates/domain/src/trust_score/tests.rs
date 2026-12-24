@@ -410,10 +410,8 @@ fn app_issued_golden_vector_verifies_and_parses() {
         holder_pubkey: String,
     }
 
-    let vector: AppIssuedVector = serde_json::from_str(include_str!(
-        "../../../../.nix-deps/peerbadge-sdk/crates/schemas/fixtures/app-issued-vector.json"
-    ))
-    .expect("app-issued vector deserializes");
+    let vector: AppIssuedVector = serde_json::from_str(peerbadge_schemas::APP_ISSUED_VECTOR)
+        .expect("app-issued vector deserializes");
 
     let mut verifier = VerificationContext::new();
     verifier

@@ -32,7 +32,7 @@ Run `nix-shell` in this directory before Cargo commands. In a shared checkout, u
 
 Cargo takes Fedimint and `librocksdb-sys` from commits of our forks, which `Cargo.toml` names. Our patches to them are commits there. Keep the Fedimint commit equal to the `fedimint-manifold` pin.
 
-In a shared checkout the PeerBadge SDK, Stability Pool and fedi-social are directories next to this one. The standalone tree pins their published copies in `npins/sources.json`, and its shell links them under `.nix-deps/`.
+In a shared checkout the PeerBadge SDK, Stability Pool and fedi-social are directories next to this one. In the standalone tree, `Cargo.toml` names published commits of the first two. Its shell links fedi-social, from the `fedi` pin in `npins/sources.json`, under `.nix-deps/`.
 
 ## `defe` development test runner
 

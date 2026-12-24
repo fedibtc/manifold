@@ -1,5 +1,5 @@
 [workspace]
-exclude = [".nix-deps/fedi", ".nix-deps/peerbadge-sdk", ".nix-deps/stability-pool"]
+exclude = [".nix-deps/fedi"]
 members = [
   "crates/bounded-rolling-file",
   "crates/cloud-mg-telemetry",
@@ -178,8 +178,8 @@ debug = false
 async-trait = "0.1"
 ciborium = "0.2"
 clap = { version = "4.5.40", features = ["derive", "env"] }
-peerbadge-protocol = { path = ".nix-deps/peerbadge-sdk/crates/protocol" }
-peerbadge-schemas = { path = ".nix-deps/peerbadge-sdk/crates/schemas" }
+peerbadge-protocol = { git = "https://github.com/fedibtc/peerbadge-sdk", rev = "8223983202bca93c167cc6fe7db68a375ac10d09" }
+peerbadge-schemas = { git = "https://github.com/fedibtc/peerbadge-sdk", rev = "8223983202bca93c167cc6fe7db68a375ac10d09" }
 # Fedimint crates are version-only (source-neutral): `[patch.crates-io]` routes
 # every crate to one commit of our fork. Members reference these via
 # `{ workspace = true }` so the version is not duplicated per crate.
@@ -325,12 +325,6 @@ iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa9
 iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-base" }
 iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-dns" }
 iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-relay" }
-
-# Build the stability-pool modules from the source that the dev shell links.
-[patch."https://github.com/fedibtc/stability-pool"]
-fedi-stability-pool-client = { path = ".nix-deps/stability-pool/crates/client" }
-fedi-stability-pool-common = { path = ".nix-deps/stability-pool/crates/common" }
-fedi-stability-pool-server = { path = ".nix-deps/stability-pool/crates/server" }
 
 # Build the fedi-social modules from the source that the dev shell links.
 [patch."https://github.com/fedixyz/fedi"]

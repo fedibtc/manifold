@@ -79,20 +79,6 @@
       "url": "https://github.com/NixOS/nixpkgs/archive/c56a87d8e41ce69bd2af57eb35dcc117a9dfca33.tar.gz",
       "hash": "sha256-/cpdPHaySDIyCgZI6EWngiM6jK3YLUNzv1b7lTzy6Bk="
     },
-    "peerbadge-sdk": {
-      "type": "Git",
-      "repository": {
-        "type": "GitHub",
-        "owner": "fedibtc",
-        "repo": "peerbadge-sdk"
-      },
-      "branch": "master",
-      "submodules": false,
-      "revision": "527e6f7b17a14edb0019a6949178342566d99674",
-      "url": "https://github.com/fedibtc/peerbadge-sdk/archive/527e6f7b17a14edb0019a6949178342566d99674.tar.gz",
-      "hash": "sha256-0V+N/sWhIM1qDv70oL+1vbYnD+sEkZq4g4cTm1fF308=",
-      "frozen": true
-    },
     "stability-pool": {
       "type": "Git",
       "repository": {
