@@ -2,22 +2,22 @@
 
 ## Scope and model
 
-Scope: `flake.nix`, `flake.lock`, `.github/workflows/publish.yml`,
-`.config/selfci/{ci.sh,ci.yaml}`,
+Scope: `default.nix` and its pinned sources,
+`.config/release/{manifold-images.sh,build-oci-archive.py}`,
 `crates/cloud-mg-telemetry/{Cargo.toml,src/**}`,
 `docs/telemetry/cloud-collector-testing.md`, and this claim and proof.
 
 The model covers successful Linux evaluation of one explicitly invocable Nix
 check and the exact archive derivation it inspects. “Declares” means an OCI
 configuration value or a final-rootfs fact checked in that archive. Configured
-workflow wiring means only that the checked source names the same derivation
-and routes its loaded member toward ECR.
+publication wiring means only that the release script names the same derivation
+and converts its archive into the layout meant for GHCR.
 
 ## Axioms
 
 The archive-tooling assumption in
 [the claim](../CLAIM-cloud-mg-telemetry-collector-oci-archive-declarations.md)
-is trusted. Actual workflow execution, GitHub/ECR/IAM behavior, registry
+is trusted. Actual publication, GHCR behavior, registry
 persistence and contents, tag/digest identity, runtime overrides, secret
 delivery, network policy, and deployment selection are outside the claim.
 
@@ -39,15 +39,16 @@ delivery, network policy, and deployment selection are outside the claim.
    public bind, private bind, data path, key-file path, metrics cadence, journal
    cadence, and `SSL_CERT_FILE`. No other
    environment entry or application-secret value can satisfy the equality.
-5. **[code] Configured publication route.** The publish workflow builds the
-   release aggregate and copies its cloud-collector member, the archive at
-   `result-release-images/cloud-fman-telemetry-image`, with `skopeo copy
-   docker-archive:` to the architecture tag of the collector repository. It
-   includes that tag in the configured manifest. This establishes source
-   correspondence only.
-6. **[enum] Invocation boundary.** The check is exported on Linux but the
-   required SelfCI script schedules neither collector contract derivation.
-   Its guarantee is conditional on explicit successful invocation.
+5. **[code] Configured publication route.** `manifold-images.sh` builds the
+   release aggregate of each architecture, and `build-oci-archive.py` converts
+   its cloud-collector member, `cloud-fman-telemetry-image`, with `skopeo copy
+   docker-archive:` into `manifold-cloud-fman-telemetry.tar`, the layout meant for
+   the GHCR package of that name. The upload itself is not in this repository.
+   This establishes source correspondence only.
+6. **[enum] Invocation boundary.** The release script invokes both collector
+   checks, `ci.cloudFmanTelemetryCliContract` and `ci.cloudFmanTelemetryOciImage`,
+   on the amd64 archive and stops if one fails. Outside a release, the guarantee
+   is conditional on explicit successful invocation.
 
 ## Evidence boundary
 
@@ -64,6 +65,6 @@ object, and deployment by another digest do not contradict source-level wiring.
 
 ## Weakest links
 
-Tool fidelity is axiomatic. The workflow route is `code`, and the exhaustive
+Tool fidelity is axiomatic. The publication route is `code`, and the exhaustive
 environment categorization is `enum`; the archive facts themselves are
 checked by the named derivation.

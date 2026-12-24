@@ -14,11 +14,8 @@ The default development shell's PeerBadge SDK, Fedi, and Fedimint source
 inputs are public and pinned in the lockfiles. Neither local builds nor CI need
 a cross-repository GitHub token to fetch them.
 
-The release workflow reads the public `fedibtc-public` Cachix cache alongside
-the Fedimint cache, and retains `fedibtc` for existing cached paths. It uses
-anonymous reads with `skipPush: true`. CI must not hold cache write access:
-anyone who can publish signed paths can affect the binaries consumers
-substitute. The release workflow still delivers container images to GHCR.
+CI must not hold write access to a public binary cache: anyone who can publish
+signed paths can affect the binaries consumers substitute.
 
 ## Cloud MG telemetry private listener
 
@@ -44,36 +41,21 @@ that they are true.
 
 ## Image publishing credentials
 
-`.github/workflows/publish.yml` is the only workflow that holds write access to
-anything outside this repository. It runs solely on manual
-`workflow_dispatch`, never on `pull_request`, so a fork pull request
-cannot reach the registry. Keep it that way: adding a `pull_request` trigger
-would expose registry write access to untrusted contributors.
+No workflow in this repository publishes images or asks for `packages: write`,
+so neither a pull request nor a push publishes an image. Keep it that way.
 
-GHCR access is the workflow's own `GITHUB_TOKEN` with the `packages: write`
-permission — repository-scoped and expiring with each job, so it adds no stored
-secret and no cross-repository reach. The four `manifold-*` packages are being
-recreated from post-scrub source and will be flipped **public** at the repo
-cutover, after which consumers (staging Kubernetes, Umbrel devices) pull them
-anonymously with no read credential to distribute or leak. The publish workflow
-asserts the visibility expected for the current phase — private until the flip,
-public after it — so an accidental visibility change is a loud failure, not a
-silent policy change.
-
-`packages: write` makes the job's `GITHUB_TOKEN` a registry write credential
-for the job's whole lifetime, which is why the checkout runs with
-`persist-credentials: false` — the token must not sit in `.git/config` through
-the long build on this shared runner.
+Fedi's CI builds the images without a registry credential: the build runs
+`.config/release/manifold-images.sh` and only writes files. A separate service
+that runs no repository code holds the registry credential. It checks the
+finished files and uploads them. The four `manifold-*` packages are public, so
+consumers pull them anonymously, with no read credential to distribute or leak.
 
 Published images must not bake in secrets. The fast Push Gateway and FLIP OCI
 checks reject secret-like environment variables; the Manifold Guardian OCI check
 asserts its declared entrypoint, runtime environment, volumes, and working
 directory. The checks inspect the release-profile amd64 images. They validate
 packaging shape, not behavior.
-Every publish architecture consumes its own
-`release-container-images` aggregate, and only the trusted publish workflow
-builds and pushes those release-profile images. Supply deployment configuration
-at runtime instead.
+Supply deployment configuration at runtime instead.
 
 ## Local development services
 

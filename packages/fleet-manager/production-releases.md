@@ -3,20 +3,21 @@
 Production releases are prepared manually in the packaging repositories,
 [getumbrel/umbrel-apps](https://github.com/getumbrel/umbrel-apps) for Umbrel and
 [Start9-Community/manifold-fedimint-guardian-startos](https://github.com/Start9-Community/manifold-fedimint-guardian-startos)
-for StartOS. Manifold publishes images only when a maintainer runs the
-[publish workflow](../../README.md#image-publishing); a push to `master`
+for StartOS. Manifold images are published
+[for a chosen commit](../../README.md#image-publishing); a push to `master`
 publishes nothing, and publishing does not trigger platform releases.
 
-1. Choose a successful Manifold image publish run with `architectures` set to
-   `both`. Pin the full `fedibtc/manifold` commit it ran on as the image tag,
-   not a moving branch tag or a commit from another repository.
+1. Choose a `fedibtc/manifold` commit with published images, not a commit from
+   another repository. The pin is `<full commit>@sha256:<index digest>`, with the
+   digest from the successful build, because GHCR lets a tag be moved.
 2. Run the release checks in [`docs/mg-release-checks.md`](../../docs/mg-release-checks.md)
    on that image against the previous release's image, and continue only if
-   they pass. They do not replace the stored-data qualification below.
+   they pass. They pull by tag, so check that the tag still resolves to the pinned
+   digest. They do not replace the stored-data qualification below.
 3. In the Umbrel repository, update the production image pin, bump the app
    version, and write release notes. Publish the reviewed store update.
 4. In the StartOS repository, update the production image pin to the same
-   commit, bump the package version, and write release notes. Build and publish
+   commit and digest, bump the package version, and write release notes. Build and publish
    the signed packages through that repository's release process.
 
 Record the exact image commit in both packages' release notes. Never replace a

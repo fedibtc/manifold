@@ -96,41 +96,33 @@ On Linux, run `nix-build default.nix -A ci.clippy -A ci.tests --no-out-link` for
 
 ## Image publishing
 
-`.github/workflows/publish.yml` pushes the Manifold Guardian, FLIP
-liquidity-manager, cloud MG telemetry and push gateway images to GHCR on
-manual `workflow_dispatch` only: a push to `master` publishes nothing.
-Run it on `master` while the approved release commit is the tip, with
-`architectures` set to `both`. Check the run's SHA before using its images.
-One `release-container-images` Nix target per architecture contains all
-four release-profile images. The OCI checks in `ci` inspect the amd64 ones.
+Fedi's own CI builds the Manifold Guardian, FLIP liquidity-manager, cloud MG
+telemetry and push gateway images from a commit of this repository's `master`
+and publishes them to the `ghcr.io/fedibtc/manifold-fman`, `manifold-flip`,
+`manifold-cloud-fman-telemetry` and `manifold-push-gateway` GHCR packages. A
+push to `master` publishes nothing: each publish names its commit. No workflow
+in this repository publishes images.
 
-Each architecture pushes `<git-sha>-<arch>`; a follow-up job assembles those
-into manifest lists published as `<git-sha>` (immutable, what deployments pin
-and roll back to) and a moving tag named after the ref (`master` in the usual
-case). That job is the sole writer of the unsuffixed tags and requires every
-requested architecture to have succeeded. Only a run with both architectures
-publishes the current commit's `<git-sha>` tag. A single-architecture run
-makes the moving tag and any `extra_tag` single-platform. The job re-reads
-the registry afterwards to assert the published list serves exactly
-the expected platforms. The registry credential is the workflow's own
-`GITHUB_TOKEN`; no long-lived keys are stored.
+The full commit hash is the image tag, and it serves `linux/amd64` and
+`linux/arm64`. No other tag is written: `master` and the `-amd64` and `-arm64`
+tags are left over from an earlier workflow and no longer change. GHCR lets a tag
+be moved, so deployments pin and roll back to `<commit>@sha256:<index digest>`,
+with the digest from the successful build.
 
-Both `amd64` and `arm64` are built, each on the usual `[self-hosted, linux]`
-x86_64 runner. amd64 builds `packages.release-container-images`
-from `default.nix`.
-arm64 builds `packages.release-container-images-aarch64-linux`,
+The build is `.config/release/manifold-images.sh`, which you can run on an
+x86-64 Linux machine with Nix, Git and Python 3:
+
+```bash
+.config/release/manifold-images.sh
+```
+
+It writes one OCI layout per image to `out/release/manifold-images/` and
+uploads nothing. amd64 is `packages.release-container-images` from
+`default.nix`. arm64 is `packages.release-container-images-aarch64-linux`,
 which cross-compiles the daemons with the flakebox `aarch64-linux` toolchain and
-takes the image base packages from `pkgsCross.aarch64-multiplatform`. The
-runner's Nix store keeps both dependency graphs warm between runs. The workflow
-uses Cachix for downloads only.
-
-A manual `workflow_dispatch` run takes two inputs: `architectures` (`both`,
-`amd64`, or `arm64`, for a quick single-architecture publish) and an optional
-`extra_tag` published alongside the moving tag.
-
-The images are published to the `ghcr.io/fedibtc/manifold-fman`,
-`manifold-flip`, `manifold-cloud-fman-telemetry` and `manifold-push-gateway`
-GHCR packages.
+takes the image base packages from `pkgsCross.aarch64-multiplatform`. Each
+target contains all four release-profile images. The script also runs the OCI
+checks in `ci`, which inspect the amd64 images.
 
 The push gateway image carries no dashboard and no embedded UI, so it is the
 only one whose contents do not depend on `operator-ui/`. It is the
