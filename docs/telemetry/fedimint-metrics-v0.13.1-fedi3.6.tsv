@@ -13,7 +13,7 @@
 # Cargo.lock edge fails the check rather than silently evading this boundary.
 release_tag	0.13.1-fedi3.6
 producer	fedimint	fedibtc/fedimint	fedi-release/v0.13.1	36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3
-producer	stability_pool	fedibtc/stability-pool	8586e23ce3b7c45c7ed92f18426916387d5c7f98	8586e23ce3b7c45c7ed92f18426916387d5c7f98
+producer	stability_pool	fedibtc/stability-pool	01ecadd49c37fc4e03172d64c6822596974aa6b5	01ecadd49c37fc4e03172d64c6822596974aa6b5
 package	stability_pool	fedi-stability-pool-common	crates/common
 package	stability_pool	fedi-stability-pool-server	crates/server
 producer	fedi_social	fedixyz/fedi	59e406974ccf7d0cd1d719a78e6cc46fd51870e6	59e406974ccf7d0cd1d719a78e6cc46fd51870e6

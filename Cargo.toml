@@ -243,9 +243,9 @@ proc-macro2 = "1"
 quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-stability-pool-client = { git = "https://github.com/fedibtc/stability-pool", rev = "8586e23ce3b7c45c7ed92f18426916387d5c7f98", package = "fedi-stability-pool-client" }
-stability-pool-common = { git = "https://github.com/fedibtc/stability-pool", rev = "8586e23ce3b7c45c7ed92f18426916387d5c7f98", package = "fedi-stability-pool-common" }
-stability-pool-server = { git = "https://github.com/fedibtc/stability-pool", rev = "8586e23ce3b7c45c7ed92f18426916387d5c7f98", package = "fedi-stability-pool-server" }
+stability-pool-client = { git = "https://github.com/fedibtc/stability-pool", rev = "01ecadd49c37fc4e03172d64c6822596974aa6b5", package = "fedi-stability-pool-client" }
+stability-pool-common = { git = "https://github.com/fedibtc/stability-pool", rev = "01ecadd49c37fc4e03172d64c6822596974aa6b5", package = "fedi-stability-pool-common" }
+stability-pool-server = { git = "https://github.com/fedibtc/stability-pool", rev = "01ecadd49c37fc4e03172d64c6822596974aa6b5", package = "fedi-stability-pool-server" }
 strum = { version = "0.26", features = ["derive"] }
 syn = { version = "2", features = ["full"] }
 thiserror = "2"

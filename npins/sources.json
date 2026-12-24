@@ -101,9 +101,9 @@
       },
       "branch": "main",
       "submodules": false,
-      "revision": "8586e23ce3b7c45c7ed92f18426916387d5c7f98",
-      "url": "https://github.com/fedibtc/stability-pool/archive/8586e23ce3b7c45c7ed92f18426916387d5c7f98.tar.gz",
-      "hash": "sha256-gc3vGxRd5F5j2ulzApMXviFeUAwAXvSTd4jj5paBhIc=",
+      "revision": "01ecadd49c37fc4e03172d64c6822596974aa6b5",
+      "url": "https://github.com/fedibtc/stability-pool/archive/01ecadd49c37fc4e03172d64c6822596974aa6b5.tar.gz",
+      "hash": "sha256-seiELKpiPZ4ZmXJtiFWuwRcZp/8qU+NN5RB+1n2UUTo=",
       "frozen": true
     }
   },
