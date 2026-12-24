@@ -90,7 +90,7 @@ fedimint-build = { workspace = true }
 [dev-dependencies]
 # `ws` for the fake host UI the host-UI forward tests talk to.
 axum = { version = "0.8.9", features = ["ws"] }
-blind-rsa-signatures = "0.17"
+blind-rsa-signatures = "0.19"
 defe-portalloc = { path = "../../defe-portalloc" }
 futures = "0.3"
 humantime = "2.4.0"

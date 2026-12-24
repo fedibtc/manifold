@@ -31,7 +31,7 @@ uuid = "1"
 
 [dev-dependencies]
 bitcoin = { version = "0.32.6", features = ["serde"] }
-blind-rsa-signatures = "0.17"
+blind-rsa-signatures = "0.19"
 ciborium.workspace = true
 iroh = { workspace = true }
 nostr = "0.44"

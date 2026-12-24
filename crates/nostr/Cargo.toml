@@ -16,4 +16,4 @@ serde_json_canonicalizer = "0.3"
 sha2 = "0.10"
 
 [dev-dependencies]
-blind-rsa-signatures = "0.17"
+blind-rsa-signatures = "0.19"

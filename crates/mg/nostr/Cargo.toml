@@ -32,7 +32,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
-blind-rsa-signatures = "0.17"
+blind-rsa-signatures = "0.19"
 fedimint-aead = "0.13.1"
 peerbadge-protocol.workspace = true
 tempfile = "3"

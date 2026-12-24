@@ -66,7 +66,7 @@ tikv-jemalloc-sys = { version = "0.6", features = [
 ] }
 
 [dev-dependencies]
-blind-rsa-signatures = "0.17"
+blind-rsa-signatures = "0.19"
 bounded-rolling-file = { path = "../bounded-rolling-file" }
 defe-api = { path = "../defe-api" }
 defe-client = { path = "../defe-client" }
