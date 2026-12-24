@@ -178,8 +178,8 @@ debug = false
 async-trait = "0.1"
 ciborium = "0.2"
 clap = { version = "4.5.40", features = ["derive", "env"] }
-peerbadge-protocol = { git = "https://github.com/fedibtc/peerbadge-sdk", rev = "8223983202bca93c167cc6fe7db68a375ac10d09" }
-peerbadge-schemas = { git = "https://github.com/fedibtc/peerbadge-sdk", rev = "8223983202bca93c167cc6fe7db68a375ac10d09" }
+peerbadge-protocol = { git = "https://github.com/fedibtc/peerbadge-sdk", rev = "2a9d29338f717fb64ec03059ef60faabacf11ba9" }
+peerbadge-schemas = { git = "https://github.com/fedibtc/peerbadge-sdk", rev = "2a9d29338f717fb64ec03059ef60faabacf11ba9" }
 # Fedimint crates are version-only (source-neutral): `[patch.crates-io]` routes
 # every crate to one commit of our fork. Members reference these via
 # `{ workspace = true }` so the version is not duplicated per crate.
@@ -239,11 +239,11 @@ proc-macro2 = "1"
 quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-stability-pool-client = { git = "https://github.com/fedibtc/stability-pool", rev = "ac7c4323d484a48cd63146cddcd9c83e9938bc1b", package = "fedi-stability-pool-client", features = [
+stability-pool-client = { git = "https://github.com/fedibtc/stability-pool", rev = "3e4ae13ad2c70fbfd7f14a2ebb1d6be782c71c52", package = "fedi-stability-pool-client", features = [
   "fedimint-0-13",
 ] }
-stability-pool-common = { git = "https://github.com/fedibtc/stability-pool", rev = "ac7c4323d484a48cd63146cddcd9c83e9938bc1b", package = "fedi-stability-pool-common" }
-stability-pool-server = { git = "https://github.com/fedibtc/stability-pool", rev = "ac7c4323d484a48cd63146cddcd9c83e9938bc1b", package = "fedi-stability-pool-server", features = [
+stability-pool-common = { git = "https://github.com/fedibtc/stability-pool", rev = "3e4ae13ad2c70fbfd7f14a2ebb1d6be782c71c52", package = "fedi-stability-pool-common" }
+stability-pool-server = { git = "https://github.com/fedibtc/stability-pool", rev = "3e4ae13ad2c70fbfd7f14a2ebb1d6be782c71c52", package = "fedi-stability-pool-server", features = [
   "btc-balance-config-version",
 ] }
 strum = { version = "0.26", features = ["derive"] }
