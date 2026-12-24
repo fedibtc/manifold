@@ -52,7 +52,7 @@ resolver = "2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/fedibtc/manifold"
-version = "0.1.27"
+version = "0.1.28"
 
 [profile.dev]
 debug = false
@@ -321,10 +321,13 @@ iroh-relay = { git = "https://github.com/fedibtc/iroh", rev = "7230eeb61eda248ae
 # actor: the endpoint never reaches a relay again until restart.
 # n0-computer/iroh#4476 tracks the upstream bug. `iroh` uses the other crates
 # by path, so all four come from this checkout.
-iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh" }
-iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-base" }
-iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-dns" }
-iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "ba77618cdf93ad7930fa934d5279ec556c46ef5d", package = "iroh-relay" }
+iroh-1 = { git = "https://github.com/fedibtc/iroh", rev = "d81026efa96182c39c5b8ca3a075902bbec9cb6c", package = "iroh" }
+iroh-base-1 = { git = "https://github.com/fedibtc/iroh", rev = "d81026efa96182c39c5b8ca3a075902bbec9cb6c", package = "iroh-base" }
+iroh-dns-1 = { git = "https://github.com/fedibtc/iroh", rev = "d81026efa96182c39c5b8ca3a075902bbec9cb6c", package = "iroh-dns" }
+iroh-relay-1 = { git = "https://github.com/fedibtc/iroh", rev = "d81026efa96182c39c5b8ca3a075902bbec9cb6c", package = "iroh-relay" }
+# noq-proto 1.5.0 from the same checkout (fedibtc/iroh `fedi/iroh-1.4.1-noq-pkgfix`):
+# it keeps ACK and ACK_FREQUENCY frames within the space left in a packet.
+noq-proto = { git = "https://github.com/fedibtc/iroh", rev = "d81026efa96182c39c5b8ca3a075902bbec9cb6c" }
 
 # Build the fedi-social modules from the source that the dev shell links.
 [patch."https://github.com/fedixyz/fedi"]
