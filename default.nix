@@ -611,7 +611,6 @@ let
       };
     };
   liquidityManagerDockerImage = releaseImages.liquidityManager;
-  liquidityManagerCiDockerImage = mkLiquidityManagerDockerImage pkgs ciRuntimeBins;
 
   mkCloudFmanTelemetryContainerImage =
     imagePkgs: cloudFmanTelemetry:
@@ -673,7 +672,6 @@ let
       };
     };
   cloudFmanTelemetryContainerImage = releaseImages.cloudFmanTelemetry;
-  cloudFmanTelemetryCiContainerImage = mkCloudFmanTelemetryContainerImage pkgs ciRuntimeBins;
 
   cloudFmanTelemetryContainerImageCheck =
     pkgs.runCommand "cloud-fman-telemetry-oci-image-check"
@@ -857,7 +855,7 @@ let
       }
       ''
         tmp=$(mktemp -d)
-        tar -xzf ${liquidityManagerCiDockerImage} -C "$tmp"
+        tar -xzf ${liquidityManagerDockerImage} -C "$tmp"
         config_path="$tmp/$(jq -r '.[0].Config' "$tmp/manifest.json")"
 
         entrypoint=$(jq -r '.config.Entrypoint[0]' "$config_path")
@@ -865,7 +863,7 @@ let
           || { echo "configured entrypoint not executable: $entrypoint" >&2; exit 1; }
 
         jq -e \
-          --arg entrypoint "${ciRuntimeBins}/bin/liquidity-manager-daemon" \
+          --arg entrypoint "${multiBuild.liquidityManagerDaemon}/bin/liquidity-manager-daemon" \
           --arg version "${pushGatewayVersion}" \
           '
             .config.Entrypoint == [$entrypoint]
@@ -899,8 +897,6 @@ let
   stabilityPoolSourceRev = "ac7c4323d484a48cd63146cddcd9c83e9938bc1b";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
-  ciRuntimeBins = multiBuild.ci.runtimeBins;
-
   mkFleetManagerEntrypoint =
     imagePkgs: fleetManager:
     imagePkgs.writeShellApplication {
@@ -908,7 +904,7 @@ let
       runtimeInputs = [ fleetManager ];
       text = builtins.readFile ./packages/fleet-manager/entrypoint.sh;
     };
-  fleetManagerCiEntrypoint = mkFleetManagerEntrypoint pkgs ciRuntimeBins;
+  fleetManagerEntrypoint = mkFleetManagerEntrypoint pkgs multiBuild.fleetManager;
 
   fleetManagerEntrypointPath = "/usr/local/bin/fleet-manager-entrypoint";
   mkFleetManagerEntrypointStable =
@@ -918,7 +914,7 @@ let
       ln -s ${entrypoint}/bin/fleet-manager-entrypoint \
         "$out${fleetManagerEntrypointPath}"
     '';
-  fleetManagerCiEntrypointStable = mkFleetManagerEntrypointStable fleetManagerCiEntrypoint;
+  fleetManagerEntrypointStable = mkFleetManagerEntrypointStable fleetManagerEntrypoint;
 
   mkFleetManagerContainerImage =
     imagePkgs: fleetManager: entrypoint: entrypointStable:
@@ -952,9 +948,6 @@ let
       };
     };
   fleetManagerContainerImage = releaseImages.fleetManager;
-  fleetManagerCiContainerImage =
-    mkFleetManagerContainerImage pkgs ciRuntimeBins fleetManagerCiEntrypoint
-      fleetManagerCiEntrypointStable;
 
   fleetManagerContainerLoad = pkgs.writeShellScriptBin "fleet-manager-container-load" ''
     set -euo pipefail
@@ -986,7 +979,7 @@ let
     grep -q 'fleet-manager serve' "$entrypoint" \
       || { echo "entrypoint.sh no longer invokes 'fleet-manager serve'" >&2; exit 1; }
 
-    if ! help=$(${ciRuntimeBins}/bin/fleet-manager serve --help 2>&1); then
+    if ! help=$(${multiBuild.fleetManager}/bin/fleet-manager serve --help 2>&1); then
       echo "'fleet-manager serve --help' failed (is the 'serve' subcommand gone?):" >&2
       echo "$help" >&2
       exit 1
@@ -1011,13 +1004,13 @@ let
       }
       ''
         tmp=$(mktemp -d)
-        tar -xzf ${fleetManagerCiContainerImage} -C "$tmp"
+        tar -xzf ${fleetManagerContainerImage} -C "$tmp"
         config_path="$tmp/$(jq -r '.[0].Config' "$tmp/manifest.json")"
 
         entrypoint=$(jq -r '.config.Entrypoint[0]' "$config_path")
 
         test -x "$entrypoint" || { echo "configured entrypoint not executable: $entrypoint" >&2; exit 1; }
-        test -x "${fleetManagerCiEntrypointStable}${fleetManagerEntrypointPath}" \
+        test -x "${fleetManagerEntrypointStable}${fleetManagerEntrypointPath}" \
           || { echo "stable entrypoint path not executable" >&2; exit 1; }
 
         jq -e \
@@ -1447,7 +1440,6 @@ let
       };
     };
   pushGatewayContainerImage = releaseImages.pushGateway;
-  pushGatewayCiContainerImage = mkPushGatewayContainerImage pkgs ciRuntimeBins;
 
   pushGatewayContainerLoad = pkgs.writeShellScriptBin "push-gateway-container-load" ''
     set -euo pipefail
@@ -1469,11 +1461,11 @@ let
       }
       ''
         tmp=$(mktemp -d)
-        tar -xzf ${pushGatewayCiContainerImage} -C "$tmp"
+        tar -xzf ${pushGatewayContainerImage} -C "$tmp"
         config_path="$tmp/$(jq -r '.[0].Config' "$tmp/manifest.json")"
 
         jq -e \
-          --arg entrypoint "${ciRuntimeBins}/bin/fedi-decentralized-push-gateway" \
+          --arg entrypoint "${multiBuild.pushGateway}/bin/fedi-decentralized-push-gateway" \
           --arg version "${pushGatewayVersion}" \
           '
             .config.Entrypoint == [$entrypoint]

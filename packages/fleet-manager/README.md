@@ -21,10 +21,9 @@ The [secure-deployment checklist](./secure-deployment.md) is the authoritative
 operator contract for MG's external production envelope. Nothing here
 certifies an Umbrel, StartOS, VPS, or any other live deployment.
 
-Required SelfCI packages the real operator UI with a CI-profile Manifold Guardian
-daemon and checks the OCI runtime contract. Publishing uses the same image
-constructor with the release-profile daemon through `release-container-images`;
-the optimized image is first built in the trusted publish workflow.
+The `ci.fleetManagerOciImage` check inspects the OCI runtime contract of the
+image that `release-container-images` publishes, with the real operator UI and
+the release-profile daemon.
 
 The bundled `fedimintd` is compiled into the daemon binary from the Fedimint
 source pinned in `npins/sources.json`, at the Fedi fork commit

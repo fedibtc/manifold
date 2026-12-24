@@ -257,11 +257,10 @@ Admin API setup flow, not through Docker image defaults.
 
 ## E2E And Packaging Tests
 
-Required SelfCI packages the real operator UI with a CI-profile FLIP daemon and
-checks the OCI runtime contract. Publishing uses the same image constructor
-with the release-profile daemon through `release-container-images`; the
-optimized image is first built in the trusted publish workflow. The Docker smoke
-below remains the optional execution check.
+The `ci.liquidityManagerOciImage` check inspects the OCI runtime contract of
+the image that `release-container-images` publishes, with the real operator UI
+and the release-profile daemon. The Docker smoke below remains the optional
+execution check.
 
 Run the FLIP liquidity-manager E2E suite:
 

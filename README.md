@@ -102,8 +102,7 @@ manual `workflow_dispatch` only: a push to `master` publishes nothing.
 Run it on `master` while the approved release commit is the tip, with
 `architectures` set to `both`. Check the run's SHA before using its images.
 One `release-container-images` Nix target per architecture contains all
-four release-profile images. The CI packaging checks use CI-profile
-daemons; they do not test the optimized release builds.
+four release-profile images. The OCI checks in `ci` inspect the amd64 ones.
 
 Each architecture pushes `<git-sha>-<arch>`; a follow-up job assembles those
 into manifest lists published as `<git-sha>` (immutable, what deployments pin

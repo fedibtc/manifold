@@ -68,9 +68,8 @@ the long build on this shared runner.
 Published images must not bake in secrets. The fast Push Gateway and FLIP OCI
 checks reject secret-like environment variables; the Manifold Guardian OCI check
 asserts its declared entrypoint, runtime environment, volumes, and working
-directory. The MG and FLIP checks package UI-enabled CI-profile daemons, which
-forces Nix to fetch and build the real operator UI while keeping Rust checks on
-one Cargo profile. They validate packaging shape, not the optimized binaries.
+directory. The checks inspect the release-profile amd64 images. They validate
+packaging shape, not behavior.
 Every publish architecture consumes its own
 `release-container-images` aggregate, and only the trusted publish workflow
 builds and pushes those release-profile images. Supply deployment configuration

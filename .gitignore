@@ -3,6 +3,7 @@
 /.flip-docker-data/
 /result
 /result-*
+/out/
 /target
 /tmp/
 /staging-data/
