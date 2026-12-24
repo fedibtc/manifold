@@ -19,6 +19,22 @@ from the checkout.
 
 ## What it runs
 
+First, always:
+
+- `image-amd64` and `image-arm64`: compares the published image with the
+  previous one, for each architecture. The version label must be the
+  checkout's version; environment, volumes, working directory, user and
+  exposed ports must not change; and neither the compressed size nor the
+  number of layers may grow by more than 25%, because a sudden jump means that
+  build inputs, such as the crate sources, ended up in the image. If one of
+  these changed on purpose, say so in the release's record.
+- `in-place`: on the data directory of an MG that is not set up yet, against
+  staging, starts the previous image's `fleet-manager`, then the new one, then
+  the previous one again. The new one must accept the right dashboard password
+  and refuse a wrong one, apply its migrations and log no warnings. The row
+  lists the new `migrations`, and `can_go_back` says whether the previous
+  release still starts afterwards. The release notes must agree with it.
+
 Staging, with the real Iroh relays and no funds:
 
 - `--rounds` (default 5) federations of `--guardians` (default 10) fresh MGs
@@ -26,9 +42,16 @@ Staging, with the real Iroh relays and no funds:
   `fa-cli create-from-codes`, one after another. Forming a federation is the
   check.
 
-Local regtest (defe bitcoind, local Iroh, coins mined locally), the
-`release_upgrade_mixed_restart_and_payments_under_defe` E2E test, with three
-federations of `--guardians` MGs, one after another:
+Local regtest (defe bitcoind, local Iroh, coins mined locally).
+
+First `stored-data`, the test that `scripts/test-mg-upgrade.sh` runs, here
+without Docker: guardians of the previous image with formed seats, a wallet and
+an unfinished payout go on with the same data on the new image. Restoring a
+backup is not covered. If the release changes the backup format, test that
+separately.
+
+Then the `release_upgrade_mixed_restart_and_payments_under_defe` E2E test, with
+three federations of `--guardians` MGs, one after another:
 
 - `upgrade`: formed on the previous image; every MG is stopped and started on
   the new image with the same data.
@@ -55,11 +78,19 @@ The script prints one table and exits non-zero unless every row passes:
   on the new image finishes a new session within 300 s (guardians still on
   the previous image that lag are listed, not failed), and every payment
   step completes, with exactly the 100,000 sat withdrawn reaching bitcoind;
-- the regtest test exits 0 and reports all four rows.
+- both regtest tests exit 0 and the second one reports all four rows.
 
-The new and previous commits must differ when the regtest half runs.
+The new and previous commits must differ.
 
-`--skip-staging` and `--skip-regtest` run one half only.
+`--skip-staging` and `--skip-regtest` leave out one half. With both, only the
+image and `in-place` checks run, which takes about two minutes and builds
+nothing.
+
+The script prints the image as `<commit>@<index digest>`. That digest must be
+the one the image build reported, and the one the stores pin.
+
+Guardians skip releases, so repeat the run with `--skip-staging` for each older
+release that many of them still run.
 
 ## One federation at a time
 
@@ -73,9 +104,9 @@ limit.
 
 ## Runtime
 
-About 10 to 12 minutes on a 96-core host with warm build caches: each
+About 15 minutes on a 96-core host with warm build caches: each
 staging formation takes about a minute including MG start-up and teardown,
-the regtest test about 4 minutes, plus image download and builds. A
+the two regtest tests about 7 minutes, plus image download and builds. A
 formation that hangs uses its full `--formation-timeout`, so a failing
 image takes longer (5 hung rounds took 23 minutes).
 Logs and downloaded binaries stay in the work directory the script prints.

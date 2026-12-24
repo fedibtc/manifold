@@ -16,24 +16,45 @@ needed). fa-cli is not in the image and is built from this checkout.
    the next starts (see docs/mg-release-checks.md for why not in parallel). A round passes when it forms
    within `--formation-timeout` with no DKG restart and no Iroh idle timeout
    in any MG log.
-2. Local regtest (defe bitcoind, local Iroh, coins mined locally), the
-   `release_upgrade_mixed_restart_and_payments_under_defe` E2E test:
-   upgrade, partial-upgrade, mixed and restart, each with payments, one
-   federation at a time.
+2. Local regtest (defe bitcoind, local Iroh, coins mined locally):
+   - `stored-data`, the E2E test that scripts/test-mg-upgrade.sh runs: seats,
+     wallet and an unfinished payout of the previous release live on in the
+     new one;
+   - the `release_upgrade_mixed_restart_and_payments_under_defe` E2E test:
+     upgrade, partial-upgrade, mixed and restart, each with payments, one
+     federation at a time.
+
+Before these, always:
+- `image-amd64`, `image-arm64`: the published image against the previous one:
+  version label, environment, volumes, size and number of layers.
+- `in-place`: the previous image's fleet-manager, then the new one, on the data
+  directory of an MG that is not set up yet: login, migrations, log warnings,
+  and whether the previous one still starts afterwards.
 
 Prints one summary table and exits non-zero unless every row passed.
 """
-import argparse, concurrent.futures as cf, itertools, json, os, re, shutil, signal, subprocess
-import sys, tarfile, tempfile, threading, time, urllib.request
+import argparse, concurrent.futures as cf, hashlib, itertools, json, os, re, secrets, shutil, signal
+import socket, sqlite3, subprocess, sys, tarfile, tempfile, threading, time, tomllib
+import urllib.error, urllib.request
 from pathlib import Path
 
 IMAGE_REPO = "fedibtc/manifold-fman"
 ROOT = Path(__file__).resolve().parent.parent
 REGTEST_TEST = "release_qualification::release_upgrade_mixed_restart_and_payments_under_defe"
+STORED_DATA_TEST = "mg_upgrades_existing_guardians_wallet_and_pending_payout_under_defe"
 REGTEST_ROWS = ("upgrade", "restart", "partial-upgrade", "mixed")
-# Staging MGs take a 100-port block each below the ephemeral port range.
-STAGING_PORT_BASE = 25000
-PORTS = itertools.count(0)
+# Staging MGs take a 100-port block each above the ephemeral port range
+# (32768-60999) and devimint's ports (10000-32000), which other test runs on
+# the same host use. MGs run one federation at a time, so blocks are reused.
+STAGING_PORT_BASE = 61000
+PORT_BLOCKS = 45
+PORTS = itertools.cycle(range(PORT_BLOCKS))
+# An image that grows by more than this carries something it should not, such
+# as the crate sources.
+MAX_IMAGE_GROWTH = 1.25
+# Image config that only changes on purpose. The entrypoint is a store path,
+# and store paths within these values change with every rebuild.
+IMAGE_CONFIG = ("Env", "Volumes", "WorkingDir", "User", "ExposedPorts")
 LOCK = threading.Lock()
 LIVE = set()
 # Any secp256k1 point works: the FA account only receives a fee share.
@@ -63,24 +84,66 @@ def retry(f, timeout, every=1.0):
             time.sleep(every)
 
 
-def extract_image(commit, out):
-    """Copy fleet-manager and fman-cli out of the amd64 image."""
-    out.mkdir(parents=True)
+def registry():
+    """Returns get(path), which reads the image repository at GHCR."""
     token_url = f"https://ghcr.io/token?scope=repository:{IMAGE_REPO}:pull"
     tok = retry(lambda: json.load(urllib.request.urlopen(token_url, timeout=60))["token"], 300, 10)
     accept = ",".join("application/vnd." + t for t in (
         "docker.distribution.manifest.list.v2+json", "oci.image.index.v1+json",
         "docker.distribution.manifest.v2+json", "oci.image.manifest.v1+json"))
 
-    def get(path, accept=None):
-        headers = {"Authorization": f"Bearer {tok}"} | ({"Accept": accept} if accept else {})
+    def get(path):
+        headers = {"Authorization": f"Bearer {tok}"} | ({"Accept": accept} if path.startswith("manifests/") else {})
         url = f"https://ghcr.io/v2/{IMAGE_REPO}/{path}"
-        return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=600)
+        return retry(lambda: urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=600), 300, 10)
+    return get
 
-    manifest = retry(lambda: json.load(get(f"manifests/{commit}", accept)), 300, 10)
-    if "manifests" in manifest:
-        digest = next(m["digest"] for m in manifest["manifests"] if m["platform"]["architecture"] == "amd64")
-        manifest = json.load(get(f"manifests/{digest}", accept))
+
+def fetch_image(commit):
+    """The image's index digest and, per architecture, its manifest and config."""
+    get = registry()
+    raw = get(f"manifests/{commit}").read()
+    arches = {}
+    for m in json.loads(raw)["manifests"]:
+        manifest = json.load(get(f"manifests/{m['digest']}"))
+        config = json.load(get(f"blobs/{manifest['config']['digest']}"))["config"]
+        arches[m["platform"]["architecture"]] = {"manifest": manifest, "config": config}
+    return {"digest": "sha256:" + hashlib.sha256(raw).hexdigest(), "arches": arches}
+
+
+def compare_images(new, previous, version):
+    rows = {}
+    for arch in ("amd64", "arm64"):
+        row = rows[f"image-{arch}"] = {"ok": False}
+        if arch not in new["arches"] or arch not in previous["arches"]:
+            row["error"] = f"no {arch} in the {'previous' if arch in new['arches'] else 'new'} image"
+            continue
+        now, before = new["arches"][arch], previous["arches"][arch]
+        labels = now["config"]["Labels"]
+        row["version"] = labels["org.opencontainers.image.version"]
+        row["fedimint"] = labels["org.fedi.fedimintd.release"]
+        same = lambda c, k: re.sub(r"/nix/store/[^/\"]+", "/nix/store/*", json.dumps(c["config"].get(k), sort_keys=True))
+        errors = [f"{k} was {same(before, k)}, is {same(now, k)}"
+                  for k in IMAGE_CONFIG if same(before, k) != same(now, k)]
+        if row["version"] != version:
+            errors.append(f"this checkout is version {version}")
+        for name, unit, size in (("mb", 1e6, lambda m: sum(x["size"] for x in m["layers"])),
+                                 ("layers", 1, lambda m: len(m["layers"]))):
+            old, cur = size(before["manifest"]), size(now["manifest"])
+            row[name] = [round(old / unit), round(cur / unit)]
+            if cur > old * MAX_IMAGE_GROWTH:
+                errors.append(f"{name} grew by {100 * (cur / old - 1):.1f}%")
+        if errors:
+            row["error"] = "; ".join(errors)
+        row["ok"] = not errors
+    return rows
+
+
+def extract_image(commit, image, out):
+    """Copy fleet-manager and fman-cli out of the amd64 image."""
+    out.mkdir(parents=True)
+    get = registry()
+    manifest = image["arches"]["amd64"]["manifest"]
     names = ("fleet-manager", "fman-cli")
     links, files = {}, {}
     for layer in manifest["layers"]:
@@ -151,6 +214,85 @@ class MG:
         return retry(lambda: self.fman("guardian-codes", "create", "--label", self.dir.name), 120)["status"]["uri"]
 
 
+def in_place_update(new_bins, prev_bins, root):
+    """previous, new, previous on the data directory of an MG that is not set up."""
+    data, password_file = root / "data", root / "password"
+    data.mkdir(mode=0o700, parents=True)
+    password = secrets.token_hex(16)
+    password_file.touch(mode=0o600)
+    password_file.write_text(password + "\n")
+    port_base = STAGING_PORT_BASE + next(PORTS) * 100
+
+    def serve(name, bins):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+
+        def login(pw):
+            request = urllib.request.Request(f"http://127.0.0.1:{port}/api/auth",
+                                             data=json.dumps({"password": pw}).encode(),
+                                             headers={"content-type": "application/json"})
+            try:
+                return urllib.request.urlopen(request, timeout=5).status
+            except urllib.error.HTTPError as e:
+                return e.code
+            except OSError:
+                return None
+
+        log_file = root / f"{name}.log"
+        with open(log_file, "w") as f:
+            proc = subprocess.Popen(
+                [bins / "fleet-manager", "serve", "--data-dir", data, "--manifold-environment", "staging",
+                 "--first-port-base", str(port_base), "--admin-http-bind", f"127.0.0.1:{port}",
+                 "--admin-http-auth", "password", "--admin-http-password-file", password_file],
+                stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
+                env=os.environ | {"RUST_LOG": "info", "NO_COLOR": "1"})
+        with LOCK:
+            LIVE.add(proc)
+        try:
+            right, end = None, time.monotonic() + 60
+            while right is None and proc.poll() is None and time.monotonic() < end:
+                time.sleep(1)
+                right = login(password)
+            logins = [login("wrong"), right]
+            if right:
+                time.sleep(15)  # let background work start and log
+            started = right is not None and proc.poll() is None
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            with LOCK:
+                LIVE.discard(proc)
+        with sqlite3.connect(data / "fleet-manager.sqlite") as db:
+            applied = dict(db.execute("SELECT version, success FROM _sqlx_migrations"))
+        text = log_file.read_text(errors="replace")
+        return started, logins, applied, len(re.findall(r" (?:WARN|ERROR) ", text)), text.strip()[-200:]
+
+    before = serve("previous", prev_bins)
+    after = serve("new", new_bins)
+    back = serve("previous-again", prev_bins)
+    row = {"migrations": sorted(after[2].keys() - before[2].keys()), "warnings": after[3], "can_go_back": back[0]}
+    errors = []
+    for name, (started, logins, _, _, tail) in (("previous", before), ("new", after)):
+        if not started:
+            errors.append(f"the {name} release did not start: {tail}")
+        elif logins != [401, 204]:
+            errors.append(f"the {name} release answered a wrong and the right password with {logins}")
+    expected = {int(f.name.split("_")[0]) for f in (ROOT / "crates/mg/core/migrations").glob("*.sql")}
+    missing = sorted(expected - {version for version, success in after[2].items() if success})
+    if missing:
+        errors.append(f"migrations not applied: {missing}")
+    if after[3]:
+        errors.append(f"warnings in {root / 'new.log'}")
+    if errors:
+        row["error"] = "; ".join(errors)
+    return row | {"ok": not errors}
+
+
 def staging_formation(args, bins, fa_cli, root):
     root.mkdir(parents=True)
     mgs = [MG(root, f"mg-{i}", bins) for i in range(args.guardians)]
@@ -208,13 +350,14 @@ def staging_formation(args, bins, fa_cli, root):
 
 
 def regtest(args, new_bins, prev_bins, work):
-    """Run the regtest E2E under defe, as scripts/test-mg-upgrade.sh does."""
+    """Run the regtest E2E tests under defe, as scripts/test-mg-upgrade.sh does."""
     bin_dir = Path(json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"],
                                   cwd=ROOT))["target_directory"]) / "debug"
     run(["cargo", "build", "--locked", "-p", "defe", "-p", "mg-cli", "-p", "devmon", "--bin", "defe",
          "--bin", "fman-cli", "--bin", "manifold-test-issuer"], timeout=3600, cwd=ROOT)
     # The harness runs its test issuer from beside each MG binary.
-    (new_bins / "manifold-test-issuer").symlink_to(bin_dir / "manifold-test-issuer")
+    for bins in (new_bins, prev_bins):
+        (bins / "manifold-test-issuer").symlink_to(bin_dir / "manifold-test-issuer")
     tool = lambda name: shutil.which(name) or sys.exit(f"{name} not on PATH; run inside nix-shell")
     env = os.environ | {
         "MG_E2E": "1", "MG_E2E_LOCAL_IROH": "1", "FMAN_E2E_LOCAL_IROH": "1", "MG_E2E_LOG_FILES": "1",
@@ -229,15 +372,25 @@ def regtest(args, new_bins, prev_bins, work):
         "MG_E2E_BITCOIN_CLI_BIN": tool("bitcoin-cli"),
         "FLIP_E2E_GATEWAY_CLI_BIN": tool("gateway-cli"),
     }
-    out = work / "regtest.log"
-    with open(out, "w") as f:
-        p = subprocess.run(
-            [bin_dir / "defe", "--binary-path", bin_dir, "--gatewayd-bin", tool("gatewayd"),
-             "--gateway-cli-bin", tool("gateway-cli"), "exec",
-             "cargo", "test", "--locked", "-p", "tests-e2e", "--test", "manifold_guardian_0_1_formation",
-             REGTEST_TEST, "--", "--ignored", "--exact", "--nocapture"],
-            cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=3600)
+
+    def defe_test(test, out):
+        with open(out, "w") as f:
+            return subprocess.run(
+                [bin_dir / "defe", "--binary-path", bin_dir, "--gatewayd-bin", tool("gatewayd"),
+                 "--gateway-cli-bin", tool("gateway-cli"), "exec",
+                 "cargo", "test", "--locked", "-p", "tests-e2e", "--test", "manifold_guardian_0_1_formation",
+                 test, "--", "--ignored", "--exact", "--nocapture"],
+                cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=3600)
+
     rows = {}
+    out = work / "stored-data.log"
+    p = defe_test(STORED_DATA_TEST, out)
+    rows["stored-data"] = {"ok": p.returncode == 0 and "1 passed" in out.read_text(errors="replace")}
+    if not rows["stored-data"]["ok"]:
+        rows["stored-data"]["error"] = f"test exited {p.returncode}; see {out}"
+    log(f"stored-data: {json.dumps(rows['stored-data'])}")
+    out = work / "regtest.log"
+    p = defe_test(REGTEST_TEST, out)
     for line in out.read_text(errors="replace").splitlines():
         if line.startswith("release-qa-row "):
             r = json.loads(line.split(" ", 1)[1])
@@ -263,12 +416,12 @@ def main():
     for c in (args.new_commit, args.previous_commit):
         if not re.fullmatch(r"[0-9a-f]{40}", c):
             ap.error(f"not a full commit sha: {c}")
-    if not args.skip_regtest and args.new_commit == args.previous_commit:
-        ap.error("new and previous commits are the same; the upgrade checks need two releases")
+    if args.new_commit == args.previous_commit:
+        ap.error("new and previous commits are the same; the checks need two releases")
     if not args.skip_staging and args.rounds < 1:
         ap.error("--rounds must be at least 1")
-    if args.guardians < 4:
-        ap.error("--guardians must be at least 4")
+    if not 4 <= args.guardians <= PORT_BLOCKS:
+        ap.error(f"--guardians must be 4 to {PORT_BLOCKS}")
 
     # Turn SIGTERM into an exit so the cleanup below still kills every MG.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
@@ -276,14 +429,23 @@ def main():
     work = (args.work_dir or Path(tempfile.mkdtemp(prefix="mg-release-"))).resolve()
     work.mkdir(parents=True, exist_ok=True)
     log(f"work dir {work}")
-    new_bins = extract_image(args.new_commit, work / "new")
-    prev_bins = None if args.skip_regtest else extract_image(args.previous_commit, work / "previous")
-    run(["cargo", "build", "--locked", "-p", "fa-cli"], timeout=3600, cwd=ROOT)
-    target = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"], cwd=ROOT))
-    fa_cli = Path(target["target_directory"]) / "debug" / "fa-cli"
+    new_image, prev_image = fetch_image(args.new_commit), fetch_image(args.previous_commit)
+    pin = f"ghcr.io/{IMAGE_REPO}:{args.new_commit}@{new_image['digest']}"
+    log(f"checking {pin}")
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    rows = compare_images(new_image, prev_image, version)
+    for name, row in rows.items():
+        log(f"{name}: {json.dumps(row)}")
+    new_bins = extract_image(args.new_commit, new_image, work / "new")
+    prev_bins = extract_image(args.previous_commit, prev_image, work / "previous")
+    if not (args.skip_staging and args.skip_regtest):
+        run(["cargo", "build", "--locked", "-p", "fa-cli"], timeout=3600, cwd=ROOT)
+        target = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"], cwd=ROOT))
+        fa_cli = Path(target["target_directory"]) / "debug" / "fa-cli"
 
-    rows = {}
     try:
+        rows["in-place"] = in_place_update(new_bins, prev_bins, work / "in-place")
+        log(f"in-place: {json.dumps(rows['in-place'])}")
         if not args.skip_staging:
             log(f"staging: {args.rounds} formations of {args.guardians} MGs")
             # One at a time: a 10-guardian federation's Iroh endpoints open
@@ -294,7 +456,7 @@ def main():
                 rows[name] = staging_formation(args, new_bins, fa_cli, work / name)
                 log(f"{name}: {json.dumps(rows[name])}")
         if not args.skip_regtest:
-            log("regtest: upgrade, partial-upgrade, mixed, restart")
+            log("regtest: stored-data, upgrade, partial-upgrade, mixed, restart")
             rows |= regtest(args, new_bins, prev_bins, work)
     finally:
         with LOCK:
@@ -304,11 +466,11 @@ def main():
                 except ProcessLookupError:
                     pass
 
-    cols = ["formed", "form_s", "grant_retries", "dkg_restarts", "idle_timeouts", "session_s", "upgraded", "after_upgrade_s",
+    cols = ["version", "fedimint", "mb", "layers", "migrations", "warnings", "can_go_back", "formed", "form_s", "grant_retries", "dkg_restarts", "idle_timeouts", "session_s", "upgraded", "after_upgrade_s",
             "after_restart_s", "previous_release_mgs_behind", "deposit_s", "ecash_s", "withdraw_s",
             "withdrawn_sat", "error"]
     print(f"\nMG release QA: new {args.new_commit[:12]}, previous {args.previous_commit[:12]}, "
-          f"{args.guardians} guardians per federation")
+          f"{args.guardians} guardians per federation\nimage {pin}")
     print(f"{'check':<16} {'result':<6} details")
     for name, row in rows.items():
         details = " ".join(f"{c}={json.dumps(row[c])}" for c in cols if c in row)
