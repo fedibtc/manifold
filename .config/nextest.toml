@@ -29,15 +29,18 @@ test-group = "@global"
 threads-required = "num-cpus"
 
 # Unreliable, cause not known yet: failed 1 of 8 runs. nextest reports a run
-# that passed on a later try as FLAKY; the time limit below is per try.
+# that passed on a later try as FLAKY. The time limit is per try (it normally
+# takes 100 to 180 s), so that three hanging tries end well before the CI run.
 [[profile.default.overrides]]
 filter = 'test(=manifold_guardian_0_1_paid_formation_through_a_v1_payment_federation_under_defe)'
 retries = 2
+slow-timeout = { period = "360s", terminate-after = 1 }
 
 # Unreliable: once, joining the federation with fedimint-cli timed out.
 [[profile.default.overrides]]
 filter = 'test(=shared_seat_store::manifold_guardian_0_1_starts_a_seat_whose_move_back_fails_under_defe)'
 retries = 2
+slow-timeout = { period = "360s", terminate-after = 1 }
 
 # The paid formation owns an explicit ten-minute protocol deadline.
 [[profile.default.overrides]]
@@ -53,3 +56,19 @@ test-group = "live-daemons"
 filter = 'package(tests-e2e) | binary(daemon_e2e) | binary(defe_e2e) | binary(integration_live_liquidity) | binary(integration_nostr_relay) | binary(integration_flip_operator_e2e) | binary(integration_daemon_smoke) | binary(integration_holder_authorization)'
 slow-timeout = { period = "180s", terminate-after = 1 }
 test-group = "live-daemons"
+
+# Order of the live tests. Without it, one of the longest formation tests (90 to
+# 160 s) starts last and runs alone for minutes. They come right after the
+# shorter live tests, then the other formation tests.
+[[profile.default.overrides]]
+filter = 'test(=shared_seat_store::manifold_guardian_0_1_starts_a_seat_whose_move_back_fails_under_defe) | test(=fa_client_resumes_real_dkg_after_sigkill_under_defe) | test(=guardian_transfer::fa_moves_a_formed_guardian_to_a_new_mg_under_defe) | test(=manifold_guardian_0_1_paid_formation_settles_real_ecash_under_defe) | test(=manifold_guardian_0_1_paid_formation_through_a_v1_payment_federation_under_defe) | test(=code_based_replacement::fa_replaces_a_guardian_of_a_code_based_federation_from_a_code_under_defe)'
+priority = -10
+
+# It runs alone, so everything else has to end first: run it last.
+[[profile.default.overrides]]
+filter = 'test(=mg_restore_of_two_diverged_hosts_under_defe)'
+priority = -100
+
+[[profile.default.overrides]]
+filter = 'binary(manifold_guardian_0_1_formation)'
+priority = -20
