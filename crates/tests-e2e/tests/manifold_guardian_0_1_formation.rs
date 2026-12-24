@@ -7347,6 +7347,9 @@ impl FedimintCli<'_> {
             .arg(&self.data_dir)
             .args(args)
             .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", self.iroh_overrides)
+            // Every guardian is reached over a local route. Starting the DHT would
+            // first wait for public DNS, 10 s for each lookup without an answer.
+            .env("FM_IROH_ENABLE_DHT", "false")
             .stderr(Stdio::piped());
         if let Some(url) = self.esplora_url {
             command
