@@ -30,7 +30,7 @@ For security-sensitive bugs, please follow our
 
 Run `nix-shell` in this directory before Cargo commands. The shell provides source dependencies under `.nix-deps/`. In a shared checkout, use the root `npins/sources.json`; the standalone tree includes its own copy.
 
-To update the PeerBadge SDK, update the `peerbadge-sdk` pin with `npins` from the directory containing `npins/`, then enter a fresh shell here and run `cargo update -p peerbadge-protocol` and `cargo metadata --locked`. Review both the source revision and hash in `npins/sources.json` and the package graph in `Cargo.lock`.
+In a shared checkout the PeerBadge SDK is the directory `../peerbadge-sdk`; the standalone tree pins its published copy in `npins/sources.json`.
 
 ## `defe` development test runner
 

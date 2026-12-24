@@ -1041,7 +1041,7 @@ fn captured_policy() -> MetricsPolicy {
 
 /// Families carrying the given disposition in the reviewed source inventory.
 fn inventoried(disposition: &str) -> std::collections::BTreeSet<&'static str> {
-    include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi3.6.tsv")
+    include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi3.7.tsv")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');

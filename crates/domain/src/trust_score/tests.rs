@@ -396,8 +396,8 @@ fn envelope_wire_shape_is_stable() {
 }
 
 /// Golden vector: a badge issued by the shipped PeerBadge app (captured in
-/// the peerbadge-sdk repo, public material only). The fixture arrives through
-/// the same flake pin as the parser, so the truly independent wire pin lives
+/// the peerbadge-sdk repo, public material only). The fixture comes from the
+/// same source as the parser, so the truly independent wire pin lives
 /// in peerbadge-sdk's own golden tests; this test adds the local assertions
 /// (level, holder binding) and proves the full verify-then-parse chain in this
 /// repo accepts a real app-issued badge.

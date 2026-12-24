@@ -35,9 +35,9 @@
       },
       "branch": "fedi-release/v0.13.1",
       "submodules": false,
-      "revision": "36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3",
-      "url": "https://github.com/fedibtc/fedimint/archive/36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3.tar.gz",
-      "hash": "sha256-iwHfyqXc2T9vi8wIAHGGHjJ5C7gu1kEGqgf0mEVvNwY="
+      "revision": "fde3b4692131875f209ba72032fdbbcc6da02a50",
+      "url": "https://github.com/fedibtc/fedimint/archive/fde3b4692131875f209ba72032fdbbcc6da02a50.tar.gz",
+      "hash": "sha256-WuskTcWInM8WLPtMoCqN+k3q3OdPP+kE4I9P5pG4v+M="
     },
     "flake-compat": {
       "type": "Git",
@@ -86,11 +86,12 @@
         "owner": "fedibtc",
         "repo": "peerbadge-sdk"
       },
-      "branch": "main",
+      "branch": "master",
       "submodules": false,
-      "revision": "ad6e954301f6684dcef14b070332d7171b61a408",
-      "url": "https://github.com/fedibtc/peerbadge-sdk/archive/ad6e954301f6684dcef14b070332d7171b61a408.tar.gz",
-      "hash": "sha256-jXxNn8LYzcb7pQ0bDBIg6bJ568jjAtj8ESBPuLhwHSc="
+      "revision": "d1cf374a2b5e29dd0395067a25e3b77fa5115bab",
+      "url": "https://github.com/fedibtc/peerbadge-sdk/archive/d1cf374a2b5e29dd0395067a25e3b77fa5115bab.tar.gz",
+      "hash": "sha256-RQk4aeKxOdWSrB3Z/mzbBBVBk7BfTLmmpZuM7tZtWdk=",
+      "frozen": true
     },
     "stability-pool": {
       "type": "Git",

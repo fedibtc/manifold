@@ -37,9 +37,8 @@ let
     if inputs != null then inputs.dpc-public-skills else callFlake sources.dpc-public-skills;
   fedimint = if inputs != null then inputs.fedimint-manifold else callFlake fedimintSrc;
 
-  peerbadge-sdk-src = sources.peerbadge-sdk;
-
   # Pinned standalone npins sources.
+  peerbadgeSdkSrc = sources.peerbadge-sdk;
   stabilityPoolSrc = sources.stability-pool;
   fediSrc = sources.fedi;
   fediFedimintd =
@@ -225,7 +224,7 @@ let
         trap - EXIT HUP INT TERM
       }
 
-      link_dependency peerbadge-sdk ${peerbadge-sdk-src}
+      link_dependency peerbadge-sdk ${peerbadgeSdkSrc}
       link_dependency fedimint ${fedimintPatched}
       link_dependency stability-pool ${stabilityPoolPatched}
       link_dependency fedi ${fedi}
@@ -243,7 +242,7 @@ let
       '';
       cargo.pre-commit.cargo-lock.enable = false;
       git.pre-commit.hooks.cargo_lock = ''
-        # Cargo resolves fedimint/peerbadge-sdk through .nix-deps
+        # Cargo resolves fedimint through .nix-deps
         # symlinks that the dev shell creates; (re)link them so this
         # check doesn't fail deep inside cargo when they are missing.
         if command -v link-external-deps >/dev/null 2>&1; then
@@ -281,7 +280,7 @@ let
     "Cargo.toml"
     "Cargo.lock"
     "crates"
-    "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.6.tsv"
+    "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.7.tsv"
     "docs/telemetry/fedimint-metrics-v0.11.1-fedi15-seat-scrape.txt"
     "operator-ui/packages/types/fixtures"
     "operator-ui/packages/types/src/generated"
@@ -933,11 +932,11 @@ let
   fleetManagerFedimintd = fedimint.packages.${system}.fedimintd;
 
   # A label for the commit in `fedimintSourceRev`. The fork has no tag of this name.
-  fedimintdRelease = "0.13.1-fedi3.6";
+  fedimintdRelease = "0.13.1-fedi3.7";
   fedimintSourceRef = "fedi-release/v0.13.1";
   fedimintdDkgVersion = "0.12.0+fedi";
   fedimintdMetricVersion = "0.13.1";
-  fedimintSourceRev = "36eae13ea3ca24fe12e2e1ce0ac2e951fc4122a3";
+  fedimintSourceRev = "fde3b4692131875f209ba72032fdbbcc6da02a50";
   stabilityPoolSourceRev = "01ecadd49c37fc4e03172d64c6822596974aa6b5";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
@@ -1115,7 +1114,7 @@ let
       ''
         set -euo pipefail
 
-        manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.6.tsv}
+        manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.7.tsv}
         privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
         source=${fedimintSrc.outPath}
         stability_pool_source=${stabilityPoolPatched}
