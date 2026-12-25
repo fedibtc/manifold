@@ -45,6 +45,14 @@ let
     chmod -R u+w "$out"
     sed -i -E 's/^(fedimint-[a-z-]+) = \{ workspace = true \}$/\1 = ">=0.12, <0.14"/' \
       "$out"/crates/modules/fedi-social/{common,server}/Cargo.toml
+    # Later changes to these files that this release doesn't have yet.
+    substituteInPlace "$out"/crates/modules/fedi-social/common/src/lib.rs \
+      --replace-fail 'pub enum FediSocialInputError {}' 'pub enum FediSocialInputError { NotSupported }' \
+      --replace-fail 'pub enum FediSocialOutputError {}' 'pub enum FediSocialOutputError { NotSupported }'
+    substituteInPlace "$out"/crates/modules/fedi-social/server/src/lib.rs \
+      --replace-fail 'unreachable!("FediSocial does not have any consensus items")' 'anyhow::bail!("The fedi-social module does not use consensus items")' \
+      --replace-fail 'unreachable!("FediSocial does not have any inputs")' 'Err(FediSocialInputError::NotSupported)' \
+      --replace-fail 'unreachable!("FediSocial does not have any outputs")' 'Err(FediSocialOutputError::NotSupported)'
   '';
   fediFedimintd =
     if fediPkg != null then
