@@ -1,7 +1,7 @@
 # Nix entrypoint for Manifold (Decentralized Federations) (npins-only, zero flakes).
 #
-# Uses Fedimint 0.13 (`fedimint-manifold`, fedi-release/v0.13.1)
-# independently from `../fedi` (Fedimint 0.12).
+# Uses Fedimint 0.13 (`fedimint-manifold`), the same commit as `../fedi`
+# (`fedimint-fedi`).
 {
   system ? builtins.currentSystem,
   sources ? import ./npins,
@@ -243,7 +243,7 @@ let
     "Cargo.toml"
     "Cargo.lock"
     "crates"
-    "docs/telemetry/fedimint-metrics-v0.13.1-fedi3.7.tsv"
+    "docs/telemetry/fedimint-metrics-v0.13.1-fedi7.tsv"
     "docs/telemetry/fedimint-metrics-v0.11.1-fedi15-seat-scrape.txt"
     "operator-ui/packages/types/fixtures"
     "operator-ui/packages/types/src/generated"
@@ -889,12 +889,12 @@ let
   fleetManagerFedimintd = fedimint.packages.${system}.fedimintd;
 
   # A label for the commit in `fedimintSourceRev`. The fork has no tag of this name.
-  fedimintdRelease = "0.13.1-fedi3.7";
-  fedimintSourceRef = "fedi-release/v0.13.1";
+  fedimintdRelease = "0.13.1-fedi7";
+  fedimintSourceRef = "fedi-release/v0.13.1-fedi7";
   fedimintdDkgVersion = "0.12.0+fedi";
   fedimintdMetricVersion = "0.13.1";
-  fedimintSourceRev = "d16e46dcaa22707c3cba5342686fb8ee8deca4a1";
-  stabilityPoolSourceRev = "3e4ae13ad2c70fbfd7f14a2ebb1d6be782c71c52";
+  fedimintSourceRev = "1ab37adcf89f39364207dd27d243c20a5762258d";
+  stabilityPoolSourceRev = "ba6bb803cb9a11eab937f9d211e68ba567489578";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
   mkFleetManagerEntrypoint =
@@ -1066,7 +1066,7 @@ let
       ''
         set -euo pipefail
 
-        manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi3.7.tsv}
+        manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi7.tsv}
         privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
         source=${fedimintSrc.outPath}
         stability_pool_source=${stabilityPoolSrc}

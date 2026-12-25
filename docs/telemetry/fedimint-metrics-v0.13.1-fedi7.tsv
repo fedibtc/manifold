@@ -11,15 +11,15 @@
 # dependency closure rooted at its server package. Build and dev dependencies
 # are intentionally excluded: they do not link into the MG runtime image. Any unaccounted same-source
 # Cargo.lock edge fails the check rather than silently evading this boundary.
-release_tag	0.13.1-fedi3.7
-producer	fedimint	fedibtc/fedimint	fedi-release/v0.13.1	d16e46dcaa22707c3cba5342686fb8ee8deca4a1
-producer	stability_pool	fedibtc/stability-pool	3e4ae13ad2c70fbfd7f14a2ebb1d6be782c71c52	3e4ae13ad2c70fbfd7f14a2ebb1d6be782c71c52
+release_tag	0.13.1-fedi7
+producer	fedimint	fedibtc/fedimint	fedi-release/v0.13.1-fedi7	1ab37adcf89f39364207dd27d243c20a5762258d
+producer	stability_pool	fedibtc/stability-pool	ba6bb803cb9a11eab937f9d211e68ba567489578	ba6bb803cb9a11eab937f9d211e68ba567489578
 package	stability_pool	fedi-stability-pool-common	crates/common
 package	stability_pool	fedi-stability-pool-server	crates/server
 producer	fedi_social	fedixyz/fedi	59e406974ccf7d0cd1d719a78e6cc46fd51870e6	59e406974ccf7d0cd1d719a78e6cc46fd51870e6
 package	fedi_social	fedi-social-common	crates/modules/fedi-social/common
 package	fedi_social	fedi-social-server	crates/modules/fedi-social/server
-revision	d16e46dcaa22707c3cba5342686fb8ee8deca4a1
+revision	1ab37adcf89f39364207dd27d243c20a5762258d
 metric_version	0.13.1
 metric	admit	app_start_ts	fedimint
 metric	admit	backup_counts	fedimint
@@ -99,3 +99,7 @@ metric	admit	walletv2_pegout_fees_sats	fedimint
 metric	admit	walletv2_pegout_sats	fedimint
 metric	deny	iroh_api_request_response_code_total	fedimint
 metric	admit	iroh_endpoint_bytes_total	fedimint
+metric	deny	iroh_endpoint_datagrams_total	fedimint
+metric	deny	iroh_endpoint_dns_lookups_total	fedimint
+metric	deny	iroh_endpoint_qad_bytes_total	fedimint
+metric	admit	iroh_relay_tasks_replaced_total	fedimint

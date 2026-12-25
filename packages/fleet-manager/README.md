@@ -26,12 +26,11 @@ image that `release-container-images` publishes, with the real operator UI and
 the release-profile daemon.
 
 The bundled `fedimintd` is compiled into the daemon binary from the Fedimint
-source pinned in `npins/sources.json`, at the Fedi fork commit
-we label [`0.13.1-fedi3.7`](https://github.com/fedibtc/fedimint/tree/d16e46dcaa22707c3cba5342686fb8ee8deca4a1):
-`v0.13.1-fedi3.3` plus the guardian library the seats host runs
-and Fedimint's Iroh 1.x relays, each listed under one name, three changes to the
-gateway, and four small changes for logs and tests. The fork has no tag of that name, and the commit has no binary release. The pin records its exact source revision.
-The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi3.7`, while the typed DKG
+source pinned in `npins/sources.json`, at commit
+[`1ab37adcf89f`](https://github.com/fedibtc/fedimint/tree/1ab37adcf89f39364207dd27d243c20a5762258d)
+of the Fedi fork branch `fedi-release/v0.13.1-fedi7`. It
+has no binary release. The pin records its exact source revision.
+The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi7`, while the typed DKG
 identity in `FEDIMINTD_VERSION_0_1` is `0.12.0+fedi`. To update the source pin, change
 the Fedimint entry in `npins/sources.json`, not this package. The
 `fleet-manager-cli-contract` / OCI-image checks fail if the source pin, DKG constant,

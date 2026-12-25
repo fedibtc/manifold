@@ -28,6 +28,9 @@ use fedimint_core::module::ApiAuth;
 use fedimint_core::module::registry::ModuleRegistry;
 use fedimint_core::task::TaskGroup;
 use fedimint_core::util::SafeUrl;
+use fedimint_metrics::prometheus::Registry;
+use fedimint_metrics::prometheus::core::{Collector, Desc};
+use fedimint_metrics::prometheus::proto::MetricFamily;
 use fedimint_rocksdb::RocksDb;
 use fedimint_server::config::ConfigGenSettings;
 use fedimint_server::config::driven::{Features, read_frame, write_frame};
@@ -295,10 +298,10 @@ impl Host {
             let metrics = fedimint_server::MetricsScope::new_guardian();
             fedimint_metrics::spawn_api_server(
                 launch.bind_metrics,
-                vec![
+                vec![merged_registry(
                     metrics.registry().clone(),
                     fedimint_metrics::REGISTRY.clone(),
-                ],
+                )],
                 task_group.clone(),
             )
             .await
@@ -337,6 +340,69 @@ impl Host {
             .await
         }
     }
+}
+
+/// A registry that serves what `guardian` and `process` hold, each family and
+/// each series once.
+///
+/// Both count Iroh endpoints, under the same names and with different labels.
+/// The metrics server writes registries one after the other, so such a family
+/// would get two headers, which the Prometheus text format forbids.
+///
+/// Where the two disagree the guardian's side is served as it is: its help
+/// text, its type and its series. Only what the process adds can be left out.
+fn merged_registry(guardian: Registry, process: Registry) -> Registry {
+    struct Merged {
+        guardian: Registry,
+        process: Registry,
+    }
+
+    impl Collector for Merged {
+        fn desc(&self) -> Vec<&Desc> {
+            // The families are checked where they are registered.
+            Vec::new()
+        }
+
+        fn collect(&self) -> Vec<MetricFamily> {
+            merge_families(self.guardian.gather(), self.process.gather())
+        }
+    }
+
+    let merged = Registry::new();
+    merged
+        .register(Box::new(Merged { guardian, process }))
+        .expect("the only collector of a new registry");
+    merged
+}
+
+/// Adds the process's families to the guardian's.
+///
+/// A process family of another type than the guardian's is left out, since its
+/// values would be written as zeros. So is a series the guardian has too: a
+/// scraper that finds a series twice can refuse the whole family.
+fn merge_families(
+    mut families: Vec<MetricFamily>,
+    process: Vec<MetricFamily>,
+) -> Vec<MetricFamily> {
+    for mut added in process {
+        let Some(family) = families.iter_mut().find(|f| f.name() == added.name()) else {
+            families.push(added);
+            continue;
+        };
+        if family.get_field_type() != added.get_field_type() {
+            continue;
+        }
+        for metric in added.take_metric() {
+            let served = family
+                .get_metric()
+                .iter()
+                .any(|m| m.get_label() == metric.get_label());
+            if !served {
+                family.mut_metric().push(metric);
+            }
+        }
+    }
+    families
 }
 
 /// Open a seat's database where its launch says it lives.

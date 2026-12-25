@@ -299,7 +299,7 @@ impl MetricsPolicy {
 
 #[doc(hidden)]
 pub fn checked_source_manifest_matches_policy() -> bool {
-    let manifest = include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi3.7.tsv")
+    let manifest = include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi7.tsv")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
@@ -340,6 +340,7 @@ const DEFAULT_ADMITTED_SOURCE_FAMILIES: &[&str] = &[
     "iroh_api_connections_active",
     "iroh_api_request_duration_seconds",
     "iroh_endpoint_bytes_total",
+    "iroh_relay_tasks_replaced_total",
     "jsonrpc_api_request_duration_seconds",
     "jsonrpc_api_request_response_code_total",
     "ln_canceled_outgoing_contract_total",
@@ -395,6 +396,9 @@ const DENIED_COUNTERS: &[&str] = &[
     "connector_connection_attempts_total",
     "iroh_api_connection_idle_timeout_total",
     "iroh_api_request_response_code_total",
+    "iroh_endpoint_datagrams_total",
+    "iroh_endpoint_dns_lookups_total",
+    "iroh_endpoint_qad_bytes_total",
     "ln_rpc_requests_total",
 ];
 
@@ -536,6 +540,7 @@ fn shape(name: &str, method_ready: bool) -> Result<Shape, MetricsPolicyError> {
             "iroh_endpoint_bytes_total",
             &["endpoint", "path", "direction"],
         ),
+        ("iroh_relay_tasks_replaced_total", &["endpoint"]),
     ];
     const HISTOGRAMS: &[(&str, &[&str])] = &[
         ("backup_write_size_bytes", &[]),
@@ -665,7 +670,14 @@ fn validate_labels(
                 value.as_str(),
                 "own_signatures" | "peer_outcome_after_signing" | "peer_outcome_while_ordering"
             ),
-            "endpoint" => matches!(value.as_str(), "p2p" | "api" | "api_v0"),
+            // Only Iroh 1.x endpoints have these tasks, so no `_v0` value.
+            "endpoint" if shape.family == "iroh_relay_tasks_replaced_total" => {
+                matches!(value.as_str(), "p2p" | "api" | "client")
+            }
+            "endpoint" => matches!(
+                value.as_str(),
+                "p2p" | "api" | "api_v0" | "client" | "client_v0"
+            ),
             "module_id" => value == "65535",
             // Every module kind an MG forms a federation with. `meta` is the
             // bundled `fedimint-meta-server` module and `fedi-social` the

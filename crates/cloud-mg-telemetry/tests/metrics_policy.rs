@@ -403,7 +403,9 @@ fn iroh_endpoint_byte_metrics_have_exact_reviewed_shapes() {
          # TYPE fm_iroh_endpoint_bytes_total counter\n\
          fm_iroh_endpoint_bytes_total{direction=\"incoming\",endpoint=\"p2p\",path=\"relay\"} 700\n\
          fm_iroh_endpoint_bytes_total{direction=\"outgoing\",endpoint=\"api\",path=\"ipv4\"} 5\n\
-         fm_iroh_endpoint_bytes_total{direction=\"outgoing\",endpoint=\"api_v0\",path=\"ipv6\"} 0\n";
+         fm_iroh_endpoint_bytes_total{direction=\"outgoing\",endpoint=\"api_v0\",path=\"ipv6\"} 0\n\
+         fm_iroh_endpoint_bytes_total{direction=\"outgoing\",endpoint=\"client\",path=\"relay\"} 9\n\
+         fm_iroh_endpoint_bytes_total{direction=\"outgoing\",endpoint=\"client_v0\",path=\"relay\"} 11\n";
     let body = format!("{}{endpoints}", release_marker());
     let admitted = policy()
         .admit_until(body.as_bytes(), identity(), None)
@@ -413,6 +415,8 @@ fn iroh_endpoint_byte_metrics_have_exact_reviewed_shapes() {
         ("endpoint=\"p2p\"", "700"),
         ("endpoint=\"api\"", "5"),
         ("endpoint=\"api_v0\"", "0"),
+        ("endpoint=\"client\"", "9"),
+        ("endpoint=\"client_v0\"", "11"),
     ] {
         assert!(
             admitted.samples.iter().any(|sample| {
@@ -466,6 +470,52 @@ fn iroh_endpoint_byte_metrics_have_exact_reviewed_shapes() {
             .unwrap()
             .discarded_invalid_admitted
     );
+}
+
+#[test]
+fn iroh_relay_task_replacements_have_exact_reviewed_shapes() {
+    let replaced = "# HELP fm_iroh_relay_tasks_replaced_total Relay connection tasks of the process's Iroh 1.x endpoints replaced because they stopped answering\n\
+         # TYPE fm_iroh_relay_tasks_replaced_total counter\n\
+         fm_iroh_relay_tasks_replaced_total{endpoint=\"p2p\"} 3\n\
+         fm_iroh_relay_tasks_replaced_total{endpoint=\"api\"} 0\n\
+         fm_iroh_relay_tasks_replaced_total{endpoint=\"client\"} 1\n";
+    let body = format!("{}{replaced}", release_marker());
+    let admitted = policy()
+        .admit_until(body.as_bytes(), identity(), None)
+        .expect("relay task replacements have their registered shape");
+    assert!(!admitted.discarded_invalid_admitted && !admitted.discarded_unknown);
+    assert_eq!(
+        admitted
+            .samples
+            .iter()
+            .filter(|sample| sample.starts_with("fm_iroh_relay_tasks_replaced_total{"))
+            .count(),
+        3,
+        "{:?}",
+        admitted.samples
+    );
+
+    // Iroh 0.35 endpoints have no such task, and no other label is reviewed.
+    for bad in [
+        "fm_iroh_relay_tasks_replaced_total{endpoint=\"api_v0\"} 1\n",
+        "fm_iroh_relay_tasks_replaced_total{endpoint=\"client_v0\"} 1\n",
+        "fm_iroh_relay_tasks_replaced_total{endpoint=\"gateway\"} 1\n",
+        "fm_iroh_relay_tasks_replaced_total{endpoint=\"p2p\",relay=\"example.com\"} 1\n",
+        "fm_iroh_relay_tasks_replaced_total 1\n",
+    ] {
+        let body = format!("{}{replaced}{bad}", release_marker());
+        let admitted = policy()
+            .admit_until(body.as_bytes(), identity(), None)
+            .unwrap();
+        assert!(admitted.discarded_invalid_admitted, "{bad}");
+        assert!(
+            !admitted
+                .samples
+                .iter()
+                .any(|sample| sample.starts_with("fm_iroh_relay_tasks_replaced_total")),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -1041,7 +1091,7 @@ fn captured_policy() -> MetricsPolicy {
 
 /// Families carrying the given disposition in the reviewed source inventory.
 fn inventoried(disposition: &str) -> std::collections::BTreeSet<&'static str> {
-    include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi3.7.tsv")
+    include_str!("../../../docs/telemetry/fedimint-metrics-v0.13.1-fedi7.tsv")
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
