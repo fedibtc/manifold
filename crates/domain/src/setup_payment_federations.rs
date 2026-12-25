@@ -653,6 +653,15 @@ pub struct FeaturePolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_min_mg_version: Option<MgVersion>,
 
+    /// Oldest Manifold Guardian release with every security fix operators
+    /// must install. Optional on the wire: absent means no security update is
+    /// due. An MG below it tells its operator that a security update is due,
+    /// on the linked phone, once more a day later, and on the dashboard
+    /// ([`SPEC-guardian-link`](../../mg/specs/SPEC-guardian-link.md)); it
+    /// stops nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_min_mg_version: Option<MgVersion>,
+
     /// Staged rollouts of MG features, by feature name
     /// (`specs/SPEC-setup-payment-federations.md#staged-rollouts`). Optional
     /// on the wire: absent schedules no feature.
@@ -702,6 +711,7 @@ pub struct AdmittedFeaturePolicy {
     ecash_payouts_disabled: bool,
     min_mg_version: Option<MgVersion>,
     recommended_min_mg_version: Option<MgVersion>,
+    security_min_mg_version: Option<MgVersion>,
     rollout: Rollouts,
 }
 
@@ -965,6 +975,13 @@ impl FeaturePolicy {
         {
             return Err(SetupPaymentFederationsContentError::RecommendedMinMgVersionAboveLatest);
         }
+        if content
+            .security_min_mg_version
+            .as_ref()
+            .is_some_and(|security| mg_version.is_older_than(security))
+        {
+            return Err(SetupPaymentFederationsContentError::SecurityMinMgVersionAboveLatest);
+        }
         Ok(AdmittedFeaturePolicy {
             mg_version,
             min_uptime_percent,
@@ -995,6 +1012,7 @@ impl FeaturePolicy {
             ecash_payouts_disabled: content.ecash_payouts_disabled.unwrap_or(false),
             min_mg_version: content.min_mg_version,
             recommended_min_mg_version: content.recommended_min_mg_version,
+            security_min_mg_version: content.security_min_mg_version,
             rollout: content.rollout.unwrap_or_default(),
         })
     }
@@ -1188,6 +1206,13 @@ impl AdmittedFeaturePolicy {
     pub fn recommended_min_mg_version(&self) -> Option<&MgVersion> {
         self.recommended_min_mg_version.as_ref()
     }
+
+    /// Return the oldest MG release with every security fix operators must
+    /// install, or `None` when the event names none.
+    #[must_use]
+    pub fn security_min_mg_version(&self) -> Option<&MgVersion> {
+        self.security_min_mg_version.as_ref()
+    }
 }
 
 /// Failure while parsing or semantically admitting publication content.
@@ -1264,6 +1289,10 @@ pub enum PolicyContentError {
     /// The published recommended MG release is above the latest release the
     /// same event names, which no MG can update to.
     RecommendedMinMgVersionAboveLatest,
+
+    /// The published security MG release is above the latest release the
+    /// same event names, which no MG can update to.
+    SecurityMinMgVersionAboveLatest,
     /// An absence limit must allow a positive amount of time.
     ZeroOfflineDuration,
 }
@@ -1328,6 +1357,9 @@ impl core::fmt::Display for PolicyContentError {
             }
             Self::RecommendedMinMgVersionAboveLatest => {
                 "setup-payment federation set sets a recommended MG release above the latest one"
+            }
+            Self::SecurityMinMgVersionAboveLatest => {
+                "setup-payment federation set sets a security MG release above the latest one"
             }
         };
         formatter.write_str(message)

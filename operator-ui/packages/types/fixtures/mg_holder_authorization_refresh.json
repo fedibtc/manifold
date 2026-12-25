@@ -4,6 +4,7 @@
   "fman_version": {
     "current": "0.1.0",
     "latest": "0.2.0",
+    "security_update": true,
     "update_required": true
   },
   "nostr": {

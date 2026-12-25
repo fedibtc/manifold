@@ -61,7 +61,11 @@ export const UpdateRequiredTakeover = () => {
           </div>
         </dl>
 
-        <p className={styles.note}>This does not stop your guardians. You can update later.</p>
+        <p className={styles.note}>
+          {update.isSecurity
+            ? 'This is a security update. Install it today if you can.'
+            : 'This does not stop your guardians. You can update later.'}
+        </p>
 
         <Button ref={dismissButtonRef} fullWidth onClick={onDismiss}>
           Continue to the dashboard

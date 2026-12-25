@@ -715,6 +715,7 @@ fn fleet_status_json(fleet: &Fleet, directory: &DirectoryPresence) -> Value {
             .parse::<MgVersion>()
             .expect("workspace package version is valid SemVer"),
         fleet.badgeless_mg(),
+        fleet.security_update_due(),
     )
 }
 
@@ -1017,6 +1018,7 @@ pub fn onboarding_json(
     directory: &DirectoryPresence,
     current_mg_version: &MgVersion,
     badgeless_mg: bool,
+    security_update: bool,
 ) -> Value {
     let update_required = directory
         .latest_mg_version
@@ -1062,6 +1064,9 @@ pub fn onboarding_json(
             "current": current_mg_version.to_string(),
             "latest": directory.latest_mg_version.as_ref().map(ToString::to_string),
             "update_required": update_required,
+            // Below the feature policy's security release. The dashboard then
+            // asks for the update today instead of whenever it suits.
+            "security_update": security_update,
         },
     })
 }

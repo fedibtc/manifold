@@ -11,7 +11,7 @@ const waiting = {
   service_pubkey: '02abc',
   service_nostr_pubkey: MOCK_SERVICE_NOSTR_PUBKEY,
   nostr: { state: 'not_observed', checked_at: 1_760_000_000 },
-  fman_version: { current: '0.1.0', latest: null, update_required: false }
+  fman_version: { current: '0.1.0', latest: null, update_required: false, security_update: false }
 };
 
 const observed = {

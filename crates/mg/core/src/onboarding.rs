@@ -343,6 +343,8 @@ impl Onboarding {
             &directory,
             &current_version,
             self.badgeless_mg().await,
+            // No feature policy is bound before onboarding ends.
+            false,
         );
         let object = value
             .as_object_mut()

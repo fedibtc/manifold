@@ -276,6 +276,8 @@ export interface MgVersionReport {
   current: string;
   latest: string | null;
   update_required: boolean;
+  // Below the security release the feature policy names: the update is urgent.
+  security_update: boolean;
 }
 
 export interface OnboardingResponse {
@@ -561,6 +563,7 @@ export interface GuardianLinkResponse {
       | 'uptime_check_failed'
       | 'update_recommended'
       | 'support_message'
+      | 'security_update'
     )[];
     // `pull`: the phone asks the MG itself. The others are a phone pushed to
     // through a hook, from an app that predates asking, until it first asks.

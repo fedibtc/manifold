@@ -32,6 +32,7 @@ const version = (overrides: Partial<MgVersionReport> = {}): MgVersionReport => (
   current: '0.1.0',
   latest: '0.1.0',
   update_required: false,
+  security_update: false,
   ...overrides
 });
 

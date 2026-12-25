@@ -1087,6 +1087,7 @@ pub fn guardian_link_fixture() -> Value {
             delivery: GuardianLinkDelivery::Terminal(
                 CompletionCallbackReason::HookExpiredOrRevoked,
             ),
+            attention_entries: Vec::new(),
             attention_onset: None,
             last_checked_at_ms: None,
         }),
@@ -1117,6 +1118,7 @@ pub fn guardian_link_pull_fixture() -> Value {
             notified_reasons: vec![AttentionReason::UpdateRecommended],
             last_notified_at_ms: None,
             delivery: GuardianLinkDelivery::Pull,
+            attention_entries: Vec::new(),
             attention_onset: Some(
                 fedi_decentralized_service_manifold_guardian::AttentionOnsetId::from_bytes(
                     [0xe; 16],
@@ -1275,6 +1277,7 @@ pub fn onboarding_fixture() -> Value {
             going_seat_price: None,
         },
         &mg_version("0.1.0"),
+        true,
         true,
     )
 }

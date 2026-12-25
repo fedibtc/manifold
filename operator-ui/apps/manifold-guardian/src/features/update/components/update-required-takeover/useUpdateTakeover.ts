@@ -6,6 +6,8 @@ import { useOnboarding } from '@/shared/api/hooks/use-onboarding/useOnboarding';
 export interface PublishedUpdate {
   current: string;
   latest: string;
+  /** Fedi marked this as a security update. */
+  isSecurity: boolean;
 }
 
 export interface UpdateTakeover {
@@ -40,7 +42,11 @@ export const useUpdateTakeover = (): UpdateTakeover => {
   // one that never appeared.
   const publishedUpdate =
     version?.update_required === true && version.latest !== null
-      ? { current: version.current, latest: version.latest }
+      ? {
+          current: version.current,
+          latest: version.latest,
+          isSecurity: version.security_update
+        }
       : null;
 
   const isOpen = publishedUpdate !== null && !isDismissed;

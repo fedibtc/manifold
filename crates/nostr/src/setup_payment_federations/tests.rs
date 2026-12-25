@@ -56,6 +56,7 @@ fn content(invites: &[&str]) -> String {
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
+            security_min_mg_version: None,
             rollout: None,
         },
     })

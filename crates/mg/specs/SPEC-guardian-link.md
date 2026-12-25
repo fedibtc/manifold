@@ -19,8 +19,8 @@ An MG operator links one Fedi app installation to their MG so the phone
 can tell the operator when the fleet needs their attention, and so the
 operator can approve members' social recoveries and open web UIs on the host
 from the phone. The daemon never calls the phone and uses no push service: the
-phone asks (`get_attention`) every six hours or so and whenever the app opens,
-and shows a notification of its own when the answer is new. The daemon only
+phone asks (`get_attention_reasons`, or `get_attention` from an older app)
+every six hours or so and whenever the app opens, and shows a notification of its own when the answer is new. The daemon only
 answers the phone's calls. A link made by an app that predates asking is the
 exception until that phone first asks: the daemon invokes a push-gateway hook
 the app created, exactly as it invokes an FI's DKG completion hook
@@ -40,7 +40,7 @@ the app created, exactly as it invokes an FI's DKG completion hook
   endpoint. The app takes the `fman` key from the URI as given, to name the
   guardian: nothing binds it to `node`, because the URI comes from the host's
   own dashboard and a wrong name can only mislabel the link, which then
-  carries only the fixed alert.
+  carries only alerts in the app's own words.
 - **Device key.** Iroh authenticates the phone's endpoint too: the link call
   stores the endpoint id the call came over as the link's device key. Every
   later call is admitted only over a connection from that endpoint, else
@@ -62,13 +62,41 @@ the app created, exactly as it invokes an FI's DKG completion hook
   more. The app keeps the onsets it has shown and posts one fixed, generic
   notification ("look at your dashboard") for an id it has not shown, so it
   alerts once per onset however often it asks, and an answer read twice, or by
-  both the app's foreground and background checks, alerts once. The app shows
-  no guardian status of its own; the dashboard is where the host sees why.
+  both the app's foreground and background checks, alerts once. The
+  dashboard is where the host sees why.
   Every ask is recorded as the link's `last_checked_at`, which the dashboard
   shows; a phone that never asks is visible there, not alerted. A reason that
   appears and clears between two asks is not shown: the phone learns only of
   what still holds when it asks. An MG that predates asking answers either verb
   `UnknownMethod`, which the app reports as an MG to update.
+- **Asking by reason.** `get_attention_reasons`, admitted like
+  `get_attention`, answers every reason that holds now as a code and an onset
+  of its own, at most one of each code. The code is one of a fixed list:
+  `security_update`, `security_update_reminder`, `update_required`,
+  `update_recommended`, `bitcoin`, `uptime`, `support_message`, and
+  `connection` (the relay or the discovery check). The app holds the text of
+  each, so nothing the MG sends is shown as it came: a hacked MG can raise a
+  false alert but cannot word it or add a link. A code the app does not know
+  gets the generic text. The answer names no seat, federation, amount, or
+  message. The app alerts once per onset, so a reason that appears beside
+  another hides neither. The reasons go only over the phone's own Iroh
+  connection to the MG, never through a push service. Both verbs run the same
+  detector and may be mixed: a phone that starts to ask by reason is alerted
+  once for each reason that already held. An MG that predates the verb answers
+  `UnknownMethod`, and the app then asks with `get_attention`.
+  After a restart, a reason whose source is not read yet is answered only if
+  the phone already read it, and a security update gets no reminder: the
+  restart may be the update that cleared it.
+- **Security updates.** An MG below the feature policy's
+  `security_min_mg_version` has the reason `security_update`, which stands
+  for `version_check_failed` and `update_recommended` too, since the same
+  update clears all three. A day after the phone first read it by reason,
+  `security_update_reminder` with a new onset takes its place, once, and stays
+  until the update is installed. A later security release starts over, with a
+  new onset and a reminder of its own. The clock starts at the phone's read
+  and not at the onset, so a phone that was off does not get the reminder
+  first. The dashboard's update notice says that the update is a security
+  update. It stops no seat.
 - **Social recovery.** The linked phone acts as the host's guardians in a
   member's social recovery, as the app's guardian mode does with a typed
   guardian password, without that password leaving the MG.
@@ -94,7 +122,8 @@ the app created, exactly as it invokes an FI's DKG completion hook
   `update_recommended`, when this release is below the feature
   policy's `recommended_min_mg_version`
   ([SPEC-setup-payment-federations](../../../specs/SPEC-setup-payment-federations.md)),
-  and `support_message`, an unread Fedi support message. Before the first
+  `security_update` ([Security updates](#contract)), and `support_message`, an
+  unread Fedi support message. Before the first
   readiness run no check counts as failing.
 
 - **Edge triggering.** The daemon tells the device when a reason is present
@@ -260,8 +289,8 @@ dashboard shows neither the Mobile notifications page nor its navigation item, s
 host does not learn the feature exists. `CreateGuardianLinkOffer` and
 `TestGuardianLinkNotification` fail,
 `link_device` and `link_device_without_hook` answer `InvalidInvite` even for
-an offer made while it was on, `get_attention` and the social-recovery calls
-answer `NotLinked`, the forward refuses the linked device, and the notifier sends
+an offer made while it was on, `get_attention`, `get_attention_reasons` and
+the social-recovery calls answer `NotLinked`, the forward refuses the linked device, and the notifier sends
 nothing, mints no onset, and records nothing as told. A link stored while it was on is kept; when the flag
 turns it on again, the next notifier pass tells the reasons current then.
 `RevokeGuardianLink` works either way. When on, `availability` is `ready`,
@@ -269,8 +298,8 @@ with or without a push-gateway origin: linking needs none.
 
 The link is one row (`guardian_link`) in the daemon's database, with the
 linked device's endpoint id, its delivery state, the reasons told, the latest
-onset, and when the phone last asked; the open offer
-is memory only and does not survive a restart. The admin verbs `GuardianLink`,
+onset, the reasons answered with their onsets, and when the phone last asked;
+the open offer is memory only and does not survive a restart. The admin verbs `GuardianLink`,
 `CreateGuardianLinkOffer`, and `RevokeGuardianLink` are the dashboard's whole
 surface ([SPEC-admin-socket](./SPEC-admin-socket.md)). The dashboard has no
 test notification: the MG cannot reach a phone that asks, so the dashboard

@@ -1163,6 +1163,274 @@ async fn a_restart_does_not_mint_a_new_onset_for_a_reason_not_read_yet() {
     h.fleet.shutdown().await;
 }
 
+/// The codes and onsets a device that words the reasons reads.
+async fn ask_reasons(rpc: &GuardianLinkRpc) -> Vec<(AttentionCode, AttentionOnsetId)> {
+    rpc.get_attention_reasons(GetAttentionReasonsRequest {
+        version: ProtocolV1,
+    })
+    .await
+    .unwrap()
+    .reasons
+    .into_iter()
+    .map(|reason| (reason.code.parse().unwrap(), reason.onset))
+    .collect()
+}
+
+fn codes(reasons: &[(AttentionCode, AttentionOnsetId)]) -> Vec<AttentionCode> {
+    reasons.iter().map(|(code, _)| *code).collect()
+}
+
+/// Each reason has its own onset, kept while the reason holds, whatever
+/// appears or clears beside it, and fresh when it returns.
+#[tokio::test]
+async fn a_device_reads_each_reason_with_its_own_onset() {
+    let h = harness(None).await;
+    let rpc = pull_link(&h, 1).await;
+    assert!(ask_reasons(&rpc).await.is_empty());
+    h.fleet
+        .set_seat_readiness(readiness(&["bitcoin", "relay", "discovery"]))
+        .await
+        .unwrap();
+    let first = ask_reasons(&rpc).await;
+    assert_eq!(
+        codes(&first),
+        [AttentionCode::Bitcoin, AttentionCode::Connection]
+    );
+    assert_ne!(first[0].1, first[1].1);
+    support_message(&h.fleet, '1').await;
+    let second = ask_reasons(&rpc).await;
+    assert_eq!(
+        codes(&second),
+        [
+            AttentionCode::Bitcoin,
+            AttentionCode::SupportMessage,
+            AttentionCode::Connection
+        ]
+    );
+    assert_eq!((second[0], second[2]), (first[0], first[1]));
+    // The older verb still answers beside it, and changes nothing.
+    assert!(ask(&rpc).await.unwrap().is_some());
+    assert_eq!(ask_reasons(&rpc).await, second);
+
+    // Bitcoin clears and returns between two asks: the notifier saw it.
+    let mut backoff = None;
+    h.fleet
+        .set_seat_readiness(readiness(&["relay"]))
+        .await
+        .unwrap();
+    tick(&h.fleet, None, &mut backoff).await.unwrap();
+    h.fleet
+        .set_seat_readiness(readiness(&["bitcoin", "relay", "version", "uptime"]))
+        .await
+        .unwrap();
+    let third = ask_reasons(&rpc).await;
+    assert_eq!(
+        codes(&third),
+        [
+            AttentionCode::UpdateRequired,
+            AttentionCode::Bitcoin,
+            AttentionCode::Uptime,
+            AttentionCode::SupportMessage,
+            AttentionCode::Connection
+        ]
+    );
+    assert_ne!(third[1].1, first[0].1);
+    assert_eq!(third[4], first[1], "one of its two checks still fails");
+
+    let stranger = GuardianLinkRpc::new(h.fleet.clone(), device(2));
+    assert_eq!(
+        stranger
+            .get_attention_reasons(GetAttentionReasonsRequest {
+                version: ProtocolV1
+            })
+            .await
+            .unwrap_err(),
+        GuardianLinkError::NotLinked
+    );
+    h.fleet.shutdown().await;
+}
+
+/// Moves the time the device first read each entry back by `ms`.
+async fn read_earlier(h: &Harness, ms: i64) {
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    let mut entries = link.attention_entries;
+    for entry in &mut entries {
+        entry.read_at_ms = entry.read_at_ms.map(|at| at - ms);
+    }
+    h.fleet
+        .db()
+        .set_guardian_link_attention_entries(link.linked_at_ms, &entries)
+        .await
+        .unwrap();
+}
+
+/// A security update stands for every other reason to update, is reminded
+/// of once a day after the device read it, and starts over with a later
+/// security release.
+#[tokio::test]
+async fn a_security_update_is_told_and_reminded_of_once_per_release() {
+    let h = harness(None).await;
+    let rpc = pull_link(&h, 1).await;
+    let security = |release: &str| {
+        policy_with(&format!(
+            r#","min_mg_version":"98.0.0","recommended_min_mg_version":"98.0.0","security_min_mg_version":"{release}""#
+        ))
+    };
+    let (publish, policies) = watch::channel(Some(policy(Some("98.0.0"))));
+    h.fleet.bind_feature_policy(policies);
+    h.fleet
+        .set_seat_readiness(readiness(&["version"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        codes(&ask_reasons(&rpc).await),
+        [
+            AttentionCode::UpdateRequired,
+            AttentionCode::UpdateRecommended
+        ]
+    );
+    assert!(!h.fleet.security_update_due());
+    let vague = ask(&rpc).await.unwrap();
+
+    publish.send_replace(Some(security("98.0.0")));
+    assert!(h.fleet.security_update_due());
+    // Minted by the notifier, unread for longer than a day: no reminder yet.
+    let mut backoff = None;
+    tick(&h.fleet, Some(&security("98.0.0")), &mut backoff)
+        .await
+        .unwrap();
+    read_earlier(&h, SECURITY_REMINDER_AFTER_MS).await;
+    let told = ask_reasons(&rpc).await;
+    assert_eq!(codes(&told), [AttentionCode::SecurityUpdate]);
+    assert_ne!(ask(&rpc).await.unwrap(), vague, "an older app alerts too");
+
+    read_earlier(&h, SECURITY_REMINDER_AFTER_MS - 60_000).await;
+    assert_eq!(ask_reasons(&rpc).await, told);
+    read_earlier(&h, 60_000).await;
+    let reminded = ask_reasons(&rpc).await;
+    assert_eq!(codes(&reminded), [AttentionCode::SecurityUpdateReminder]);
+    assert_ne!(reminded[0].1, told[0].1);
+    read_earlier(&h, 10 * SECURITY_REMINDER_AFTER_MS).await;
+    assert_eq!(ask_reasons(&rpc).await, reminded, "one reminder only");
+
+    // After a restart no policy is known until one is read again; a
+    // readiness run without one holds this release to no minimum.
+    publish.send_replace(None);
+    h.fleet.set_seat_readiness(readiness(&[])).await.unwrap();
+    assert_eq!(ask_reasons(&rpc).await, reminded);
+
+    publish.send_replace(Some(security("99.0.0")));
+    let later = ask_reasons(&rpc).await;
+    assert_eq!(codes(&later), [AttentionCode::SecurityUpdate]);
+    assert_ne!(later[0].1, told[0].1);
+
+    // Withdrawn: the other reasons to update are told again.
+    publish.send_replace(Some(security("0.0.1")));
+    h.fleet
+        .set_seat_readiness(readiness(&["version"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        codes(&ask_reasons(&rpc).await),
+        [
+            AttentionCode::UpdateRequired,
+            AttentionCode::UpdateRecommended
+        ]
+    );
+    h.fleet.shutdown().await;
+}
+
+/// After a restart, reasons whose source is not read yet are not known to
+/// hold. The device is not newly alerted on them: the restart may be the
+/// update that cleared them.
+#[tokio::test]
+async fn a_restart_alerts_on_no_reason_before_it_is_read_again() {
+    // A fresh fleet has read no readiness report: as after a restart.
+    let h = harness(None).await;
+    let rpc = pull_link(&h, 1).await;
+    let linked_at_ms = h
+        .fleet
+        .db()
+        .guardian_link()
+        .await
+        .unwrap()
+        .unwrap()
+        .linked_at_ms;
+    let onset = |n| AttentionOnsetId::from_bytes([n; 16]);
+    let told = [
+        AttentionReason::BitcoinCheckFailed,
+        AttentionReason::VersionCheckFailed,
+    ];
+    // As a release from before reasons left it, with no entries.
+    let record = async |n| {
+        h.fleet
+            .db()
+            .record_guardian_link_onset(linked_at_ms, onset(n), &told)
+            .await
+            .unwrap();
+    };
+    record(1).await;
+    assert!(ask_reasons(&rpc).await.is_empty());
+    // Still below the security release, which stands for the version check.
+    let (publish, policies) = watch::channel(Some(policy_with(
+        r#","min_mg_version":"98.0.0","security_min_mg_version":"98.0.0""#,
+    )));
+    h.fleet.bind_feature_policy(policies);
+    record(2).await;
+    let security = ask_reasons(&rpc).await;
+    assert_eq!(codes(&security), [AttentionCode::SecurityUpdate]);
+
+    // Another restart, more than a day after the device read it and before
+    // the policy is: it keeps what it read, and gets no reminder.
+    publish.send_replace(None);
+    read_earlier(&h, 2 * SECURITY_REMINDER_AFTER_MS).await;
+    assert_eq!(ask_reasons(&rpc).await, security);
+    // The restart installed the update.
+    publish.send_replace(Some(policy_with(
+        r#","min_mg_version":"0.0.1","security_min_mg_version":"0.0.1""#,
+    )));
+    record(3).await;
+    assert!(ask_reasons(&rpc).await.is_empty());
+    // The policy alone shows that the version check passes.
+    let link = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(link.notified_reasons, [AttentionReason::BitcoinCheckFailed]);
+
+    h.fleet
+        .set_seat_readiness(readiness(&["bitcoin"]))
+        .await
+        .unwrap();
+    assert_eq!(codes(&ask_reasons(&rpc).await), [AttentionCode::Bitcoin]);
+    h.fleet.shutdown().await;
+}
+
+/// A reason the notifier saw and the device did not is told only once it is
+/// confirmed again after a restart.
+#[tokio::test]
+async fn an_unread_reason_waits_until_it_is_read_again_after_a_restart() {
+    let h = harness(None).await;
+    let rpc = pull_link(&h, 1).await;
+    let (publish, policies) =
+        watch::channel(Some(policy_with(r#","security_min_mg_version":"98.0.0""#)));
+    h.fleet.bind_feature_policy(policies);
+    let current = h.fleet.feature_policy();
+    let mut backoff = None;
+    tick(&h.fleet, current.as_ref(), &mut backoff)
+        .await
+        .unwrap();
+    let minted = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(minted.attention_entries.len(), 1);
+    publish.send_replace(None);
+    assert!(ask_reasons(&rpc).await.is_empty());
+    publish.send_replace(current);
+    assert_eq!(
+        codes(&ask_reasons(&rpc).await),
+        [AttentionCode::SecurityUpdate]
+    );
+    let read = h.fleet.db().guardian_link().await.unwrap().unwrap();
+    assert_eq!(read.attention_onset, minted.attention_onset);
+    h.fleet.shutdown().await;
+}
+
 #[test]
 fn device_labels_are_short_and_printable() {
     assert!(validate_device_label("Pixel 8").is_ok());

@@ -1062,18 +1062,23 @@ secret, which the dashboard's authentication protects, links a phone. A link
 made before this authority existed has no device key and grants nothing.
 
 The phone learns that the fleet needs attention by asking the MG
-(`get_attention`) over the same endpoint; the MG sends nothing to any push
-service for a link made this way, so neither Fedi's push gateway nor Google's
-or Apple's push services learn when an MG needs attention or that it has a
-linked phone. The answer is at most a random 16-byte onset id: it names no
-seat, federation, amount, message, or reason, so a copied device key also
-learns from it only whether and when the host's dashboard has something to
-look at. A link made by an app that predates asking is pushed through the
-hook that app created, which reveals the same to the gateway and the
-platform push service as before, until the updated app first asks; that ask
-drops the hook for good in the same write, so no later push reaches the
-gateway for that link. Only the device key can ask, and every ask records
-its time for the dashboard.
+(`get_attention_reasons`, or `get_attention` from an older app) over the same
+endpoint; the MG sends nothing to any push service for a link made this way, so
+neither Fedi's push gateway nor Google's or Apple's push services learn when an
+MG needs attention or that it has a linked phone. `get_attention` answers at
+most a random 16-byte onset id. `get_attention_reasons` answers such an id for
+each reason that holds, with its code from a fixed list, for example that a
+security update is due. Neither names a seat, federation, amount, or message,
+so a copied device key learns from them whether, when, and for which of these
+reasons the host's dashboard has something to look at. The app holds the text
+for each code, so a compromised MG can raise false alerts but cannot word them
+or add a link. The app may show the reason in the phone's notification, where a
+bystander or another app allowed to read notifications can see it. A link made
+by an app that predates asking is pushed through the hook that app created,
+which reveals the same to the gateway and the platform push service as before,
+until the updated app first asks; that ask drops the hook for good in the same
+write, so no later push reaches the gateway for that link. Only the device key
+can ask, and every ask records its time for the dashboard.
 
 The same endpoint can also reach web UIs on the MG's host
 ([SPEC-guardian-link: Web UIs on the host](crates/mg/specs/SPEC-guardian-link.md#web-uis-on-the-host)),

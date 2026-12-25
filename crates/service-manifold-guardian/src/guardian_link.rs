@@ -497,6 +497,98 @@ pub struct GetAttentionResponse {
     pub onset: Option<AttentionOnsetId>,
 }
 
+/// Why the operator should look, as the linked device words it. The device
+/// holds the wording; the MG sends only the code.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum AttentionCode {
+    /// Fedi's policy names a security release this MG is below.
+    SecurityUpdate,
+    /// [`Self::SecurityUpdate`] was read a day ago and still holds.
+    SecurityUpdateReminder,
+    /// This MG is below the release that may sell new seats.
+    UpdateRequired,
+    /// This MG is below the release Fedi recommends.
+    UpdateRecommended,
+    /// The Health page's bitcoin check fails.
+    Bitcoin,
+    /// The Health page's uptime check fails.
+    Uptime,
+    /// Support wrote to the operator.
+    SupportMessage,
+    /// The Health page's relay or discovery check fails.
+    Connection,
+}
+
+/// A code that is not one of [`AttentionCode`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("unknown attention code")]
+pub struct UnknownAttentionCode;
+
+impl AttentionCode {
+    pub const ALL: [Self; 8] = [
+        Self::SecurityUpdate,
+        Self::SecurityUpdateReminder,
+        Self::UpdateRequired,
+        Self::UpdateRecommended,
+        Self::Bitcoin,
+        Self::Uptime,
+        Self::SupportMessage,
+        Self::Connection,
+    ];
+
+    /// The code's wire name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SecurityUpdate => "security_update",
+            Self::SecurityUpdateReminder => "security_update_reminder",
+            Self::UpdateRequired => "update_required",
+            Self::UpdateRecommended => "update_recommended",
+            Self::Bitcoin => "bitcoin",
+            Self::Uptime => "uptime",
+            Self::SupportMessage => "support_message",
+            Self::Connection => "connection",
+        }
+    }
+}
+
+impl core::str::FromStr for AttentionCode {
+    type Err = UnknownAttentionCode;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|code| code.name() == name)
+            .ok_or(UnknownAttentionCode)
+    }
+}
+
+/// Ask what the operator should look at, by reason. Otherwise as
+/// [`GetAttentionRequest`], which it replaces for devices that word the
+/// reasons.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetAttentionReasonsRequest {
+    pub version: ProtocolV1,
+}
+
+/// Every reason that holds now, at most one of each code. Later releases may
+/// add codes and fields, so a device ignores fields it does not know.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct GetAttentionReasonsResponse {
+    pub version: ProtocolV1,
+    pub reasons: Vec<AttentionReasonOnset>,
+}
+
+/// One reason that holds, since the onset the device alerts on once.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct AttentionReasonOnset {
+    /// An [`AttentionCode`] name. It stays a string, so a device that does
+    /// not know it still alerts, without naming a reason.
+    pub code: String,
+    pub onset: AttentionOnsetId,
+}
+
 /// A member's social-recovery id, as their recovery QR code carries it: the
 /// public key of their recovery signing key. It names one recovery in one
 /// federation, since the key derives from the member's secret for that
@@ -630,6 +722,14 @@ pub trait GuardianLinkService {
         request: GetAttentionRequest,
     ) -> GuardianLinkResult<GetAttentionResponse>;
 
+    /// The linked device asks for the reasons the operator should look at the
+    /// dashboard. An MG that predates this verb answers that it has no such
+    /// method; the device then asks with [`Self::get_attention`].
+    async fn get_attention_reasons(
+        &self,
+        request: GetAttentionReasonsRequest,
+    ) -> GuardianLinkResult<GetAttentionReasonsResponse>;
+
     /// The linked device fetches a member's recovery video to review it.
     async fn get_social_recovery_video(
         &self,
@@ -721,6 +821,40 @@ mod tests {
         let announced: ForwardTargets =
             serde_json::from_str(r#"{"targets":[{"name":"later","port":9}]}"#).unwrap();
         assert_eq!(announced.targets[0].name, "later");
+    }
+
+    #[test]
+    fn attention_codes_are_the_wire_contract() {
+        assert_eq!(
+            AttentionCode::ALL.map(AttentionCode::name),
+            [
+                "security_update",
+                "security_update_reminder",
+                "update_required",
+                "update_recommended",
+                "bitcoin",
+                "uptime",
+                "support_message",
+                "connection",
+            ]
+        );
+        for code in AttentionCode::ALL {
+            assert_eq!(code.name().parse::<AttentionCode>(), Ok(code));
+        }
+        let onset = "5a".repeat(16);
+        // A later MG's codes and fields do not fail the answer.
+        let later: GetAttentionReasonsResponse = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "reasons": [{ "code": "later", "onset": onset, "more": 1 }],
+            "more": 1,
+        }))
+        .unwrap();
+        assert_eq!(later.reasons[0].code, "later");
+        assert_eq!(
+            later.reasons[0].code.parse::<AttentionCode>(),
+            Err(UnknownAttentionCode)
+        );
+        assert_eq!(later.reasons[0].onset.to_string(), onset);
     }
 
     #[test]

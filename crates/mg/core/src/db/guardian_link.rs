@@ -4,7 +4,7 @@
 
 use super::{Db, DbError, now_ms};
 use crate::facts::CompletionCallbackReason;
-use crate::guardian_link::AttentionReason;
+use crate::guardian_link::{AttentionEntry, AttentionReason};
 use fedi_decentralized_service_manifold_guardian::{AttentionOnsetId, DkgCompletionCallback};
 use fedi_iroh_rpc::iroh::EndpointId;
 
@@ -46,7 +46,9 @@ pub struct GuardianLinkRecord {
     pub delivery: GuardianLinkDelivery,
     /// The latest onset minted while pulling; `None` before the first.
     pub attention_onset: Option<AttentionOnsetId>,
-    /// When the device last asked with `get_attention`.
+    /// What `get_attention_reasons` answers while pulling, one per reason.
+    pub attention_entries: Vec<AttentionEntry>,
+    /// When the device last asked.
     pub last_checked_at_ms: Option<i64>,
 }
 
@@ -63,6 +65,7 @@ impl std::fmt::Debug for GuardianLinkRecord {
             .field("last_notified_at_ms", &self.last_notified_at_ms)
             .field("delivery", &self.delivery)
             .field("attention_onset", &self.attention_onset)
+            .field("attention_entries", &self.attention_entries)
             .field("last_checked_at_ms", &self.last_checked_at_ms)
             .finish()
     }
@@ -80,6 +83,7 @@ struct GuardianLinkRow {
     delivery: String,
     delivery_reason: Option<String>,
     attention_onset: Option<String>,
+    attention_entries: String,
     last_checked_at_ms: Option<i64>,
 }
 
@@ -143,6 +147,8 @@ impl TryFrom<GuardianLinkRow> for GuardianLinkRecord {
             .map(str::parse::<AttentionOnsetId>)
             .transpose()
             .map_err(|_| corrupt("attention_onset does not parse"))?;
+        let attention_entries = serde_json::from_str(&row.attention_entries)
+            .map_err(|_| corrupt("attention_entries does not decode"))?;
         Ok(Self {
             device_label: row.device_label,
             device_endpoint_id,
@@ -154,6 +160,7 @@ impl TryFrom<GuardianLinkRow> for GuardianLinkRecord {
             last_notified_at_ms: row.last_notified_at_ms,
             delivery,
             attention_onset,
+            attention_entries,
             last_checked_at_ms: row.last_checked_at_ms,
         })
     }
@@ -173,7 +180,7 @@ impl Db {
         sqlx::query_as::<_, GuardianLinkRow>(
             "SELECT device_label, device_endpoint_id, callback, linked_at_ms, \
              notification_seq, notified_reasons, last_notified_at_ms, delivery, delivery_reason, \
-             attention_onset, last_checked_at_ms FROM guardian_link WHERE id = ?",
+             attention_onset, attention_entries, last_checked_at_ms FROM guardian_link WHERE id = ?",
         )
         .bind(LINK_ID)
         .fetch_optional(self.pool())
@@ -336,6 +343,25 @@ impl Db {
         )
         .bind(onset.to_string())
         .bind(reasons_json(reasons))
+        .bind(LINK_ID)
+        .bind(linked_at_ms)
+        .execute(self.pool())
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Store what the pulling device is answered by reason. Guarded on the
+    /// link and on pull delivery.
+    pub async fn set_guardian_link_attention_entries(
+        &self,
+        linked_at_ms: i64,
+        entries: &[AttentionEntry],
+    ) -> Result<bool, DbError> {
+        let result = sqlx::query(
+            "UPDATE guardian_link SET attention_entries = ? \
+             WHERE id = ? AND linked_at_ms = ? AND delivery = 'pull'",
+        )
+        .bind(serde_json::to_string(entries).expect("attention entries serialize"))
         .bind(LINK_ID)
         .bind(linked_at_ms)
         .execute(self.pool())

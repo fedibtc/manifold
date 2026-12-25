@@ -19,8 +19,8 @@
 //! - **Attention.** [`Fleet::attention_reasons`] derives the coarse set of
 //!   reasons the operator should look from what the daemon already holds:
 //!   the latest readiness report (the Health page's checks), the
-//!   setup-payment policy's recommended release, and unread support
-//!   messages.
+//!   setup-payment policy's recommended and security releases, and unread
+//!   support messages.
 //! - **Telling.** [`spawn_notifier`] wakes when one of those sources
 //!   changes, or the link does, and runs the edge detector: when a reason
 //!   appears that the device has not been told about, it mints a fresh onset
@@ -28,8 +28,9 @@
 //!   pushed link instead invokes the hook once, through the same
 //!   origin-pinned capability the FI completion callbacks use, until its
 //!   device first asks, which ends the pushes for good. Nothing runs on a
-//!   timer except the retry of a failed send. Neither carries data: the
-//!   app's alert text is fixed, and the dashboard shows why.
+//!   timer except the retry of a failed send. Neither carries data. A device
+//!   that words the reasons asks with `get_attention_reasons` instead, which
+//!   answers a code and an onset for each; the app holds the text.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -37,12 +38,14 @@ use std::time::Duration;
 
 use fedi_decentralized_domain::{AdmittedFeaturePolicy, ProtocolV1};
 use fedi_decentralized_service_manifold_guardian::{
-    ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, AttentionOnsetId,
-    DEVICE_LABEL_MAX_CHARS, DkgCompletionCallback, DkgCompletionCallbackInput, ForwardRefusal,
-    GetAttentionRequest, GetAttentionResponse, GetSocialRecoveryVideoRequest,
-    GetSocialRecoveryVideoResponse, GuardianLinkError, GuardianLinkInvite, GuardianLinkResult,
-    GuardianLinkService, GuardianLinkServiceServer, LinkDeviceRequest, LinkDeviceResponse,
-    LinkDeviceWithoutHookRequest, LinkDeviceWithoutHookResponse, LinkSecret, SocialRecoveryId,
+    ApproveSocialRecoveryRequest, ApproveSocialRecoveryResponse, AttentionCode, AttentionOnsetId,
+    AttentionReasonOnset, DEVICE_LABEL_MAX_CHARS, DkgCompletionCallback,
+    DkgCompletionCallbackInput, ForwardRefusal, GetAttentionReasonsRequest,
+    GetAttentionReasonsResponse, GetAttentionRequest, GetAttentionResponse,
+    GetSocialRecoveryVideoRequest, GetSocialRecoveryVideoResponse, GuardianLinkError,
+    GuardianLinkInvite, GuardianLinkResult, GuardianLinkService, GuardianLinkServiceServer,
+    LinkDeviceRequest, LinkDeviceResponse, LinkDeviceWithoutHookRequest,
+    LinkDeviceWithoutHookResponse, LinkSecret, SocialRecoveryId,
 };
 use fedi_iroh_rpc::iroh::EndpointId;
 use fedi_iroh_rpc::{RpcConnectionContext, RpcError, RpcResult, RpcServiceHandler};
@@ -55,7 +58,7 @@ use crate::db::{GuardianLinkDelivery, GuardianLinkRecord};
 use crate::facts::CompletionCallbackReason;
 use crate::fleet::Fleet;
 use crate::push_callback::{CallbackAttemptOutcome, retry_delay};
-use crate::seat_readiness::{ReadinessOutcome, ReadinessReport, this_mg_version};
+use crate::seat_readiness::{ReadinessOutcome, ReadinessReport, this_mg_version, version_outcome};
 
 /// Why the MG wants the host to look. Coarse on purpose; the dashboard has the
 /// detail. Persisted (as snake_case codes) so a restart does not repeat a
@@ -78,6 +81,132 @@ pub enum AttentionReason {
     UpdateRecommended,
     /// Support wrote to the host.
     SupportMessage,
+    /// This release is below the setup-payment policy's security release. It
+    /// stands for [`Self::VersionCheckFailed`] and [`Self::UpdateRecommended`]
+    /// too: the same update clears them.
+    SecurityUpdate,
+}
+
+impl AttentionReason {
+    /// The code the linked device words this reason by.
+    fn code(self) -> AttentionCode {
+        match self {
+            Self::RelayCheckFailed | Self::DiscoveryCheckFailed => AttentionCode::Connection,
+            Self::BitcoinCheckFailed => AttentionCode::Bitcoin,
+            Self::VersionCheckFailed => AttentionCode::UpdateRequired,
+            Self::UptimeCheckFailed => AttentionCode::Uptime,
+            Self::UpdateRecommended => AttentionCode::UpdateRecommended,
+            Self::SupportMessage => AttentionCode::SupportMessage,
+            Self::SecurityUpdate => AttentionCode::SecurityUpdate,
+        }
+    }
+}
+
+fn security_update_due(policy: Option<&AdmittedFeaturePolicy>) -> bool {
+    policy
+        .and_then(|policy| policy.security_min_mg_version())
+        .is_some_and(|security| this_mg_version().is_older_than(security))
+}
+
+/// How long after the device first read that a security update is due it is
+/// reminded, once, while the update still is.
+const SECURITY_REMINDER_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// One reason a pulling device is answered with, from its onset until it
+/// clears.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct AttentionEntry {
+    #[serde(with = "attention_code")]
+    code: AttentionCode,
+    onset: AttentionOnsetId,
+    /// The security release a security entry is about: a later one is a new
+    /// onset, with its own reminder.
+    release: Option<String>,
+    /// When the device first read this entry.
+    read_at_ms: Option<i64>,
+}
+
+mod attention_code {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(
+        code: &AttentionCode,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(code.name())
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<AttentionCode, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Whether `entry` is of one of `reasons`.
+fn is_of(entry: &AttentionEntry, reasons: &BTreeSet<AttentionReason>) -> bool {
+    let code = match entry.code {
+        AttentionCode::SecurityUpdateReminder => AttentionCode::SecurityUpdate,
+        code => code,
+    };
+    reasons.iter().any(|reason| reason.code() == code)
+}
+
+/// `entries` brought up to the `current` reasons: one without an entry gets
+/// one with a fresh onset, and an entry whose reason cleared goes. An entry
+/// of a reason that was told and is not known to hold or to have cleared
+/// (`still_told`) stays as it is. `release` is the policy's security release.
+fn advance_entries(
+    entries: &[AttentionEntry],
+    current: &BTreeSet<AttentionReason>,
+    still_told: &BTreeSet<AttentionReason>,
+    release: Option<&str>,
+    now_ms: i64,
+) -> Vec<AttentionEntry> {
+    let codes: BTreeSet<_> = current.iter().map(|reason| reason.code()).collect();
+    let unconfirmed = entries
+        .iter()
+        .filter(|entry| !is_of(entry, current) && is_of(entry, still_told))
+        .cloned();
+    let fresh = |code, release: Option<String>| AttentionEntry {
+        code,
+        onset: AttentionOnsetId::from_bytes(rand::random()),
+        release,
+        read_at_ms: None,
+    };
+    codes
+        .into_iter()
+        .map(|code| {
+            if code != AttentionCode::SecurityUpdate {
+                return entries
+                    .iter()
+                    .find(|entry| entry.code == code)
+                    .cloned()
+                    .unwrap_or_else(|| fresh(code, None));
+            }
+            let held = entries.iter().find(|entry| {
+                matches!(
+                    entry.code,
+                    AttentionCode::SecurityUpdate | AttentionCode::SecurityUpdateReminder
+                ) && entry.release.as_deref() == release
+            });
+            match held {
+                Some(entry)
+                    if entry.code == AttentionCode::SecurityUpdate
+                        && entry
+                            .read_at_ms
+                            .is_some_and(|at| SECURITY_REMINDER_AFTER_MS <= now_ms - at) =>
+                {
+                    fresh(AttentionCode::SecurityUpdateReminder, entry.release.clone())
+                }
+                Some(entry) => entry.clone(),
+                None => fresh(code, release.map(str::to_owned)),
+            }
+        })
+        .chain(unconfirmed)
+        .collect()
 }
 
 /// How long a link offer stays scannable.
@@ -312,6 +441,12 @@ impl Fleet {
         })
     }
 
+    /// Whether this release is below the security release of the feature
+    /// policy this MG holds now.
+    pub(crate) fn security_update_due(&self) -> bool {
+        security_update_due(self.feature_policy().as_ref())
+    }
+
     /// What the operator should look at right now, derived from what the
     /// daemon already holds. Coarse by design: see [`AttentionReason`].
     pub async fn attention_reasons(
@@ -348,7 +483,10 @@ impl Fleet {
                     .map(|(_, reason)| reason),
             );
         }
-        if policy
+        if security_update_due(policy) {
+            reasons.remove(&AttentionReason::VersionCheckFailed);
+            reasons.insert(AttentionReason::SecurityUpdate);
+        } else if policy
             .and_then(|policy| policy.recommended_min_mg_version())
             .is_some_and(|recommended| this_mg_version().is_older_than(recommended))
         {
@@ -618,7 +756,8 @@ impl Fleet {
     /// those that still hold, so a reason that returns is told again. The
     /// narrowing is stored. A source not read yet since start (no readiness
     /// report, no policy) is unknown, not cleared: its told reasons stay
-    /// told, so a restart does not tell them again.
+    /// told, so a restart does not tell them again. The policy alone can show
+    /// that the version check no longer fails, as after an update.
     async fn narrow_told(
         &self,
         link: &GuardianLinkRecord,
@@ -631,9 +770,18 @@ impl Fleet {
             AttentionReason::RelayCheckFailed
             | AttentionReason::DiscoveryCheckFailed
             | AttentionReason::BitcoinCheckFailed
-            | AttentionReason::VersionCheckFailed
             | AttentionReason::UptimeCheckFailed => !readiness_known,
-            AttentionReason::UpdateRecommended => policy.is_none(),
+            AttentionReason::VersionCheckFailed => {
+                !readiness_known
+                    && policy.is_none_or(|policy| {
+                        !security_update_due(Some(policy))
+                            && version_outcome(&this_mg_version(), policy.min_mg_version())
+                                .needs_attention()
+                    })
+            }
+            AttentionReason::UpdateRecommended | AttentionReason::SecurityUpdate => {
+                policy.is_none()
+            }
             AttentionReason::SupportMessage => false,
         };
         let told: BTreeSet<_> = link.notified_reasons.iter().copied().collect();
@@ -660,13 +808,29 @@ impl Fleet {
         policy: Option<&AdmittedFeaturePolicy>,
     ) -> anyhow::Result<Option<AttentionOnsetId>> {
         let (current, still_told) = self.narrow_told(link, policy).await?;
+        let holding: BTreeSet<_> = current.union(&still_told).copied().collect();
+        let release = policy
+            .and_then(|policy| policy.security_min_mg_version())
+            .map(ToString::to_string);
+        let entries = advance_entries(
+            &link.attention_entries,
+            &current,
+            &still_told,
+            release.as_deref(),
+            crate::db::now_ms(),
+        );
+        if entries != link.attention_entries {
+            self.db()
+                .set_guardian_link_attention_entries(link.linked_at_ms, &entries)
+                .await?;
+        }
         if current.difference(&still_told).next().is_none() {
             // Told reasons a push told before the device first asked have no
             // onset: that device was alerted already.
             return Ok(link.attention_onset.filter(|_| !still_told.is_empty()));
         }
         let onset = AttentionOnsetId::from_bytes(rand::random());
-        let told: Vec<_> = current.union(&still_told).copied().collect();
+        let told: Vec<_> = holding.into_iter().collect();
         self.db()
             .record_guardian_link_onset(link.linked_at_ms, onset, &told)
             .await?;
@@ -682,6 +846,14 @@ impl Fleet {
         caller: &EndpointId,
     ) -> anyhow::Result<Result<Option<AttentionOnsetId>, GuardianLinkError>> {
         let _told = self.guardian_link.told.lock().await;
+        self.answer_attention_told(caller).await
+    }
+
+    /// [`Self::answer_attention`] with the `told` lock held.
+    async fn answer_attention_told(
+        &self,
+        caller: &EndpointId,
+    ) -> anyhow::Result<Result<Option<AttentionOnsetId>, GuardianLinkError>> {
         let policy = self.feature_policy();
         if !self.guardian_link_enabled_by(policy.as_ref()) {
             return Ok(Err(GuardianLinkError::NotLinked));
@@ -714,6 +886,42 @@ impl Fleet {
         self.tell_pulling_device(&link, policy.as_ref())
             .await
             .map(Ok)
+    }
+
+    /// [`Self::answer_attention`] by reason: what holds now, each with its
+    /// own onset. An entry the device reads for the first time is marked
+    /// read, which starts the clock of a security update's reminder. One it
+    /// has not read is left out while its reason is unconfirmed, as after a
+    /// restart: the device would alert on what may have cleared.
+    async fn answer_attention_reasons(
+        &self,
+        caller: &EndpointId,
+    ) -> anyhow::Result<Result<Vec<AttentionEntry>, GuardianLinkError>> {
+        let _told = self.guardian_link.told.lock().await;
+        if let Err(error) = self.answer_attention_told(caller).await? {
+            return Ok(Err(error));
+        }
+        let link = self
+            .db()
+            .guardian_link()
+            .await?
+            .filter(|link| link.device_endpoint_id.as_ref() == Some(caller))
+            .ok_or_else(|| anyhow::anyhow!("the link changed while it was read"))?;
+        let current = self
+            .attention_reasons(self.feature_policy().as_ref())
+            .await?;
+        let mut entries = link.attention_entries.clone();
+        let now_ms = crate::db::now_ms();
+        for entry in entries.iter_mut().filter(|entry| is_of(entry, &current)) {
+            entry.read_at_ms.get_or_insert(now_ms);
+        }
+        if entries != link.attention_entries {
+            self.db()
+                .set_guardian_link_attention_entries(link.linked_at_ms, &entries)
+                .await?;
+        }
+        entries.retain(|entry| entry.read_at_ms.is_some());
+        Ok(Ok(entries))
     }
 }
 
@@ -888,6 +1096,27 @@ impl GuardianLinkService for GuardianLinkRpc {
         Ok(GetAttentionResponse {
             version: ProtocolV1,
             onset,
+        })
+    }
+
+    async fn get_attention_reasons(
+        &self,
+        _request: GetAttentionReasonsRequest,
+    ) -> GuardianLinkResult<GetAttentionReasonsResponse> {
+        let entries = self
+            .fleet
+            .answer_attention_reasons(&self.caller)
+            .await
+            .map_err(|error| internal("get_attention_reasons", &error))??;
+        Ok(GetAttentionReasonsResponse {
+            version: ProtocolV1,
+            reasons: entries
+                .into_iter()
+                .map(|entry| AttentionReasonOnset {
+                    code: entry.code.name().to_owned(),
+                    onset: entry.onset,
+                })
+                .collect(),
         })
     }
 

@@ -79,6 +79,7 @@ fn content_with_min_fee_ppm(invites: Vec<String>, min_fee_ppm: u64) -> Vec<u8> {
             ecash_payouts_disabled: None,
             min_mg_version: None,
             recommended_min_mg_version: None,
+            security_min_mg_version: None,
             rollout: None,
         },
     })
@@ -347,6 +348,7 @@ fn admits_only_credential_free_https_telemetry_registration_urls() {
                 ecash_payouts_disabled: None,
                 min_mg_version: None,
                 recommended_min_mg_version: None,
+                security_min_mg_version: None,
                 rollout: None,
             },
         })
@@ -958,6 +960,7 @@ fn unset_seat_limits_stay_off_the_wire() {
     assert!(!encoded.contains("guardian_transfer_v2"));
     assert!(!encoded.contains("min_mg_version"));
     assert!(!encoded.contains("recommended_min_mg_version"));
+    assert!(!encoded.contains("security_min_mg_version"));
     assert!(!encoded.contains("rollout"));
 }
 
@@ -1082,6 +1085,40 @@ fn recommended_min_mg_version_is_optional_and_at_most_the_latest() {
     );
     assert_eq!(
         admitted(r#","recommended_min_mg_version":"0.9""#),
+        Err(SetupPaymentFederationsContentError::MalformedContent)
+    );
+}
+
+/// The security release is optional, independent of the recommendation, and
+/// may not exceed the latest release.
+#[test]
+fn security_min_mg_version_is_optional_and_at_most_the_latest() {
+    let admitted = |field: &str| {
+        AdmittedSetupPaymentFederations::parse(
+            format!(
+                r#"{{"version":1,"fman_version":"0.10.0","federations":[],"telemetry_registration_url":"https://push.fedi.example/v1/telemetry/registrations"{field}}}"#
+            )
+            .as_bytes(),
+        )
+    };
+    assert_eq!(
+        admitted("").unwrap().features().security_min_mg_version(),
+        None
+    );
+    let set = admitted(r#","security_min_mg_version":"0.10.0""#).unwrap();
+    assert_eq!(
+        set.features()
+            .security_min_mg_version()
+            .map(ToString::to_string),
+        Some("0.10.0".to_owned())
+    );
+    assert_eq!(set.features().recommended_min_mg_version(), None);
+    assert_eq!(
+        admitted(r#","security_min_mg_version":"0.10.1""#),
+        Err(SetupPaymentFederationsContentError::SecurityMinMgVersionAboveLatest)
+    );
+    assert_eq!(
+        admitted(r#","security_min_mg_version":"0.9""#),
         Err(SetupPaymentFederationsContentError::MalformedContent)
     );
 }

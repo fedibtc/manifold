@@ -310,6 +310,18 @@ an integrity error, not an empty cache. Payment rotation is unchanged.
   or one newer than `fman_version`, rejects the publication like any other
   invalid field. MG and FA releases from 0.1.1 on admit unknown fields and
   ignore it;
+- `security_min_mg_version`, the oldest Manifold Guardian release with every
+  security fix operators must install, as a SemVer string no newer than
+  `fman_version` by SemVer precedence. Optional: absent or `null` means no
+  security update is due. An MG whose release has lower precedence tells its
+  operator that a security update is due, on the linked phone and, if it is
+  still due a day later, once more
+  ([SPEC-guardian-link](../crates/mg/specs/SPEC-guardian-link.md)), and in
+  the dashboard's update notice. It otherwise runs and sells seats as before.
+  Set `recommended_min_mg_version` with it: MGs that predate this field
+  ignore it and tell their operators of the recommended release only. A value
+  that is neither `null` nor a SemVer string, or one newer than
+  `fman_version`, rejects the publication like any other invalid field;
 - `rollout`, an object of staged rollout schedules of MG features by feature
   name ([Staged rollouts](#staged-rollouts)). Optional: absent, or a feature
   absent from it, schedules nothing. MG and FA releases before 0.1.23 admit
@@ -471,7 +483,8 @@ Admission performs all of these checks before the set influences policy:
     and a `min_uptime_history_days` above 30, longer than the longest window;
 14. reject a `min_mg_version` that is neither `null` nor a SemVer string, or
     that has higher SemVer precedence than `fman_version`, which no MG could
-    run; and the same for `recommended_min_mg_version`;
+    run; and the same for `recommended_min_mg_version` and
+    `security_min_mg_version`;
 15. reject a `rollout` that is not an object, has more than 32 features, a
     feature name outside `[a-z0-9_]{1,64}` or a repeated one, or a schedule
     that is not 1 to 16 `[unix_secs, percent]` points with strictly

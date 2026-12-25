@@ -896,7 +896,7 @@ const mgOnboardingMirror = {
     checked_at: 1_760_000_000
   },
   badgeless_mg: true,
-  fman_version: { current: '0.1.0', latest: '0.2.0', update_required: true },
+  fman_version: { current: '0.1.0', latest: '0.2.0', update_required: true, security_update: true },
   stage: 'complete',
   runtime: 'ready'
 } satisfies OnboardingResponse;

@@ -192,6 +192,12 @@ To ask operators below a release to update without stopping their sales, set
 An MG below it sends its linked phone one notification. Omitted, nothing is
 recommended.
 
+When a release fixes a security problem operators must act on, also set
+`"security_min_mg_version": "0.2.0"` (no newer than `fman_version`). An MG
+below it tells its linked phone that a security update is due, reminds it once
+a day later, and says so on its dashboard. MGs that predate the field ignore
+it, so raise `recommended_min_mg_version` with it.
+
 MGs whose operators set a monthly data budget sell only the seats that
 budget covers, at the network data one seat uses. To change that figure from
 its default of 65, set for example `"seat_monthly_data_gb": 60`, in GB (10^9
