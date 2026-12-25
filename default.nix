@@ -1555,8 +1555,27 @@ let
     imagePkgs: bins:
     let
       fleetManagerEntrypoint = mkFleetManagerEntrypoint imagePkgs bins.fleetManager;
+      checkImageSize = pkgs.callPackage ./.config/release/check-image-size.nix { };
+      acceptedSizes = {
+        fleetManager = {
+          amd64 = 230;
+          arm64 = 240;
+        };
+        liquidityManager = {
+          amd64 = 175;
+          arm64 = 190;
+        };
+        cloudFmanTelemetry = {
+          amd64 = 108;
+          arm64 = 123;
+        };
+        pushGateway = {
+          amd64 = 91;
+          arm64 = 100;
+        };
+      };
     in
-    {
+    builtins.mapAttrs (name: checkImageSize acceptedSizes.${name}.${imagePkgs.go.GOARCH}) {
       fleetManager = mkFleetManagerContainerImage imagePkgs bins.fleetManager fleetManagerEntrypoint (
         mkFleetManagerEntrypointStable fleetManagerEntrypoint
       );
