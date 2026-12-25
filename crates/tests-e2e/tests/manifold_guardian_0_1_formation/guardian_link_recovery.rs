@@ -14,7 +14,7 @@ use fedi_decentralized_service_manifold_guardian::{
     ApproveSocialRecoveryRequest, DkgCompletionCallback, DkgCompletionCallbackInput,
     GUARDIAN_LINK_ALPN, GUARDIAN_LINK_MAX_RESPONSE_BYTES, GetSocialRecoveryVideoRequest,
     GuardianLinkError, GuardianLinkInvite, GuardianLinkService as _, GuardianLinkServiceClient,
-    LinkDeviceRequest, SocialRecoveryId,
+    LinkDeviceRequest, LinkDeviceWithoutHookRequest, SocialRecoveryId,
 };
 use fedi_iroh_rpc::RpcClient;
 use fedi_social_server::common::KIND as FEDI_SOCIAL_KIND;
@@ -43,13 +43,16 @@ pub(super) const MEMBER_APP_ANSWERS_ENV: &str = "MG_E2E_MEMBER_APP_ANSWERS";
 /// per request before Fedimint v0.13.1-fedi3.3.
 const VIDEO_BYTES: u32 = 1024 * 1024;
 
+/// The number of the phone another replaces.
+const REPLACED_PHONE: u8 = u8::MAX - 1;
+
 /// What the member backed up and gets back.
 const SEED_PHRASE: &str = "member seed phrase recovered through linked guardians";
 
 /// Back up and recover a member of the federation `member` joined, approving
 /// through phones linked to the first MGs at `locators`, as many as the
 /// module's threshold needs. Every MG runs with a push gateway at
-/// `callback_origin`, which a link's hook must sit under.
+/// `callback_origin`, which the hook of an older app's link must sit under.
 pub(super) async fn recover_member_through_linked_guardians(
     manifold_guardian_bin: &Path,
     temp: &Path,
@@ -111,16 +114,61 @@ pub(super) async fn recover_member_through_linked_guardians(
     let wire_id: SocialRecoveryId = recovery_id.0.to_string().parse()?;
 
     for (index, locator) in locators.iter().enumerate().take(needed) {
+        // MG 0's phone replaces one an older app linked with a push hook, MG 1
+        // keeps such a phone, and the others link a current app's phone.
+        let replaced = if index == 0 {
+            let phone = phone_endpoint(REPLACED_PHONE).await?;
+            let client = link_phone(
+                manifold_guardian_bin,
+                temp,
+                index,
+                locator,
+                Some(callback_origin),
+                &phone,
+            )
+            .await?;
+            Some((phone, client))
+        } else {
+            None
+        };
         let phone = phone_endpoint(u8::try_from(index)?).await?;
         let client = link_phone(
             manifold_guardian_bin,
             temp,
             index,
             locator,
-            callback_origin,
+            (index == 1).then_some(callback_origin),
             &phone,
         )
         .await?;
+        if let Some((old_phone, old_client)) = replaced {
+            // The key of the replaced phone neither reads nor approves, on
+            // its open connection or on a new one.
+            for client in [old_client, dial_guardian_link(&old_phone, locator).await?] {
+                let video = client
+                    .get_social_recovery_video(GetSocialRecoveryVideoRequest {
+                        version: ProtocolV1,
+                        recovery_id: wire_id,
+                    })
+                    .await;
+                anyhow::ensure!(
+                    video.as_ref().err() == Some(&GuardianLinkError::NotLinked),
+                    "MG {index} refuses the video to the replaced phone: {:?}",
+                    video.map(|response| response.video.len())
+                );
+                let approved = client
+                    .approve_social_recovery(ApproveSocialRecoveryRequest {
+                        version: ProtocolV1,
+                        recovery_id: wire_id,
+                    })
+                    .await;
+                anyhow::ensure!(
+                    approved.as_ref().err() == Some(&GuardianLinkError::NotLinked),
+                    "MG {index} refuses the replaced phone's approval: {approved:?}"
+                );
+            }
+            old_phone.close().await;
+        }
         let watched = client
             .get_social_recovery_video(GetSocialRecoveryVideoRequest {
                 version: ProtocolV1,
@@ -358,13 +406,14 @@ async fn dial_guardian_link(
 }
 
 /// Link `phone` to MG `index` the way the operator does: open an offer on the
-/// dashboard and scan its URI.
+/// dashboard and scan its URI. A current app names no hook; one that predates
+/// asking names a hook at `callback_origin`.
 async fn link_phone(
     manifold_guardian_bin: &Path,
     temp: &Path,
     index: usize,
     locator: &str,
-    callback_origin: &str,
+    callback_origin: Option<&str>,
     phone: &Endpoint,
 ) -> anyhow::Result<GuardianLinkServiceClient> {
     let data_dir = temp.join(format!("mg-{index}"));
@@ -384,18 +433,30 @@ async fn link_phone(
         "MG {index}'s offer names its own endpoint"
     );
     let client = dial_guardian_link(phone, locator).await?;
-    client
-        .link_device(LinkDeviceRequest {
-            version: ProtocolV1,
-            secret: invite.secret,
-            device_label: format!("Phone {index}"),
-            callback: DkgCompletionCallback::new(DkgCompletionCallbackInput {
-                callback_url: format!("{callback_origin}hooks/phone-{index}/token"),
-                idempotency_key: "unused".to_owned(),
-            })?,
-        })
-        .await
-        .map_err(|error| anyhow::anyhow!("MG {index} links the phone: {error:?}"))?;
+    let device_label = format!("Phone {index}");
+    match callback_origin {
+        Some(origin) => client
+            .link_device(LinkDeviceRequest {
+                version: ProtocolV1,
+                secret: invite.secret,
+                device_label,
+                callback: DkgCompletionCallback::new(DkgCompletionCallbackInput {
+                    callback_url: format!("{origin}hooks/phone-{index}/token"),
+                    idempotency_key: "unused".to_owned(),
+                })?,
+            })
+            .await
+            .map(drop),
+        None => client
+            .link_device_without_hook(LinkDeviceWithoutHookRequest {
+                version: ProtocolV1,
+                secret: invite.secret,
+                device_label,
+            })
+            .await
+            .map(drop),
+    }
+    .map_err(|error| anyhow::anyhow!("MG {index} links the phone: {error:?}"))?;
     let linked =
         manifold_guardian_admin(manifold_guardian_bin, &data_dir, &["guardian-link", "show"])
             .await?;

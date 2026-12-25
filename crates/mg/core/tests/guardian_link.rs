@@ -1278,6 +1278,23 @@ async fn only_the_endpoint_a_phone_linked_from_may_use_the_recovery_verbs() {
     h.fleet.shutdown().await;
 }
 
+/// A phone linked without a hook holds the same recovery authority, and the
+/// phone that replaces it takes all of it.
+#[tokio::test]
+async fn a_phone_linked_without_a_hook_holds_recovery_until_replaced_or_revoked() {
+    let h = harness(None).await;
+    let first = pull_link(&h, 1).await;
+    assert_eq!(recovery_answers(&first).await, AUTHORIZED);
+
+    let second = pull_link(&h, 2).await;
+    assert_eq!(recovery_answers(&first).await, NOT_LINKED);
+    assert_eq!(recovery_answers(&second).await, AUTHORIZED);
+
+    assert!(h.fleet.revoke_guardian_link().await.unwrap());
+    assert_eq!(recovery_answers(&second).await, NOT_LINKED);
+    h.fleet.shutdown().await;
+}
+
 /// Over Iroh, the device key is the endpoint the phone actually dialed from,
 /// which Iroh authenticated, not anything the request says.
 #[tokio::test]
