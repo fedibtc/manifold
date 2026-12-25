@@ -9,9 +9,9 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`1ab37adcf89f39364207dd27d243c20a5762258d` (branch `fedi-release/v0.13.1-fedi7`,
-release label `0.13.1-fedi7`). The machine-checked
-[`fedimint-metrics-v0.13.1-fedi7.tsv`](./fedimint-metrics-v0.13.1-fedi7.tsv)
+`4aec65615f5c5bdc3dae21a4603d79e6b3285e77` (branch `fedi-release/v0.13.1-fedi7`,
+release label `0.13.1-fedi7.1`). The machine-checked
+[`fedimint-metrics-v0.13.1-fedi7.1.tsv`](./fedimint-metrics-v0.13.1-fedi7.1.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or
 that source registration set drifts. Compared with fedi13, the fedi15 source
@@ -62,7 +62,9 @@ and the Iroh endpoint counters into the client library, so `iroh_endpoint_bytes_
 counts the process's API client endpoints (`client`, `client_v0`). It registers four more
 families per kind of endpoint: `iroh_relay_tasks_replaced_total`, which is admitted, and
 `iroh_endpoint_datagrams_total`, `iroh_endpoint_qad_bytes_total` and
-`iroh_endpoint_dns_lookups_total`, which are denied. The existing
+`iroh_endpoint_dns_lookups_total`, which are denied. 0.13.1-fedi7.1 stops
+disconnect watchers when the last connection pool handle drops. It registers
+no new metrics. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
@@ -78,7 +80,7 @@ register no Prometheus metric families of their own. "Including SPv2" and
 Cargo-selected `fedibtc/stability-pool` and `fedixyz/fedi` server sources, not
 that they can be omitted from future review.
 
-The bundled Fedimint release label is `0.13.1-fedi7`, while `fedimintd` emits its
+The bundled Fedimint release label is `0.13.1-fedi7.1`, while `fedimintd` emits its
 Cargo package version `0.13.1` in `app_start_ts{version=...}`. That
 reviewed baseline selects the current safe shapes; it is not a collector
 target-version requirement. The collector accepts bounded release metadata from

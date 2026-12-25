@@ -11,15 +11,15 @@
 # dependency closure rooted at its server package. Build and dev dependencies
 # are intentionally excluded: they do not link into the MG runtime image. Any unaccounted same-source
 # Cargo.lock edge fails the check rather than silently evading this boundary.
-release_tag	0.13.1-fedi7
-producer	fedimint	fedibtc/fedimint	fedi-release/v0.13.1-fedi7	1ab37adcf89f39364207dd27d243c20a5762258d
+release_tag	0.13.1-fedi7.1
+producer	fedimint	fedibtc/fedimint	fedi-release/v0.13.1-fedi7	4aec65615f5c5bdc3dae21a4603d79e6b3285e77
 producer	stability_pool	fedibtc/stability-pool	ba6bb803cb9a11eab937f9d211e68ba567489578	ba6bb803cb9a11eab937f9d211e68ba567489578
 package	stability_pool	fedi-stability-pool-common	crates/common
 package	stability_pool	fedi-stability-pool-server	crates/server
 producer	fedi_social	fedixyz/fedi	59e406974ccf7d0cd1d719a78e6cc46fd51870e6	59e406974ccf7d0cd1d719a78e6cc46fd51870e6
 package	fedi_social	fedi-social-common	crates/modules/fedi-social/common
 package	fedi_social	fedi-social-server	crates/modules/fedi-social/server
-revision	1ab37adcf89f39364207dd27d243c20a5762258d
+revision	4aec65615f5c5bdc3dae21a4603d79e6b3285e77
 metric_version	0.13.1
 metric	admit	app_start_ts	fedimint
 metric	admit	backup_counts	fedimint

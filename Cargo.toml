@@ -232,7 +232,7 @@ fedimint-walletv2-common = { version = ">=0.11.2, <0.14", default-features = fal
 fedi-social-server = { git = "https://github.com/fedixyz/fedi", rev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6" }
 # Bundled into the MG binary. Not on crates.io, so it names the same commit as
 # the patches below.
-fedimintd = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d", default-features = false }
+fedimintd = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77", default-features = false }
 iroh = "1.4.1"
 proc-macro-crate = "3"
 proc-macro2 = "1"
@@ -256,45 +256,45 @@ tokio = "1"
 # Workspace crates request Fedimint via source-neutral version requirements, so
 # this `[patch.crates-io]` block is what routes them to our fork.
 [patch.crates-io]
-fedimint-aead = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-api-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-bip39 = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-bitcoind = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-build = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-client-module = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-connectors = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-core = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-db-locked = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-derive-secret = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-eventlog = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-gateway-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-gateway-common = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-hkdf = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-ln-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-ln-common = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-lnv2-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-lnv2-common = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-logging = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-meta-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-meta-common = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-metrics = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-mint-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-mint-common = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-mintv2-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-mintv2-common = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-rocksdb = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-server = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-server-bitcoin-rpc = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-server-core = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-server-ui = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-tbs = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-tpe = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-util-error = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-wallet-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-wallet-common = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-walletv2-client = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
-fedimint-walletv2-common = { git = "https://github.com/fedibtc/fedimint", rev = "1ab37adcf89f39364207dd27d243c20a5762258d" }
+fedimint-aead = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-api-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-bip39 = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-bitcoind = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-build = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-client-module = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-connectors = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-core = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-db-locked = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-derive-secret = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-eventlog = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-gateway-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-gateway-common = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-hkdf = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-ln-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-ln-common = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-lnv2-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-lnv2-common = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-logging = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-meta-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-meta-common = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-metrics = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-mint-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-mint-common = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-mintv2-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-mintv2-common = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-rocksdb = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-server = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-server-bitcoin-rpc = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-server-core = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-server-ui = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-tbs = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-tpe = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-util-error = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-wallet-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-wallet-common = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-walletv2-client = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
+fedimint-walletv2-common = { git = "https://github.com/fedibtc/fedimint", rev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77" }
 librocksdb-sys = { git = "https://github.com/fedibtc/rust-rocksdb", rev = "3c839ba224380a1823d33167afe0f2a70649e891" }
 # Both iroh versions come from fedibtc/iroh. Their code is what Fedimint's own
 # `[patch.crates-io]` takes, where the comments say what it changes; move them
