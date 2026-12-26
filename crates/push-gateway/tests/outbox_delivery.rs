@@ -731,32 +731,33 @@ async fn transient_failure_retries_and_then_succeeds() {
 
 #[tokio::test]
 async fn retrying_row_waits_for_next_attempt_deadline_without_notify() {
-    let provider = ScriptedProvider::new(vec![
-        Err(PushProviderError::unavailable("provider_unavailable")),
-        Ok(()),
-    ]);
-    let harness = Harness::new(Arc::new(provider)).await;
+    let harness = Harness::new(Arc::new(ScriptedProvider::new(vec![Ok(())]))).await;
     register(&harness, "device-1", "token-1").await;
     let url = create_hook(&harness).await;
     assert_eq!(
         harness.json("POST", &url, json!({})).await.status,
         StatusCode::OK
     );
+    // Set the retry up before the worker starts. The first retry can be due
+    // milliseconds after a failure, too soon to move its deadline.
+    let deadline = unix_timestamp_for_test() + 2;
+    sqlx::query(
+        "UPDATE delivery_outbox SET status = 'retrying', attempts = 1, next_attempt_at = $1",
+    )
+    .bind(deadline)
+    .execute(harness.state.database().pool())
+    .await
+    .expect("turn the delivery into a retry due in the future");
 
     let worker = harness.state.start_delivery_worker();
-    harness.state.notify_delivery_worker();
-    wait_for_status(&harness, "retrying", 1).await;
-    let future_deadline = unix_timestamp_for_test() + 2;
-    sqlx::query("UPDATE delivery_outbox SET next_attempt_at = $1 WHERE status = 'retrying'")
-        .bind(future_deadline)
-        .execute(harness.state.database().pool())
-        .await
-        .expect("move retry deadline into the future");
-
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(outbox_count(&harness, "succeeded").await, 0);
     wait_for_status(&harness, "succeeded", 1).await;
     worker.shutdown().await;
+
+    let attempted_at: i64 = sqlx::query_scalar("SELECT last_attempt_at FROM delivery_outbox")
+        .fetch_one(harness.state.database().pool())
+        .await
+        .expect("read attempt time");
+    assert!(attempted_at >= deadline, "retried before its deadline");
 }
 
 #[tokio::test]
