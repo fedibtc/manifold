@@ -35,9 +35,9 @@
       },
       "branch": "fedi-release/v0.13.1-fedi7",
       "submodules": false,
-      "revision": "4aec65615f5c5bdc3dae21a4603d79e6b3285e77",
-      "url": "https://github.com/fedibtc/fedimint/archive/4aec65615f5c5bdc3dae21a4603d79e6b3285e77.tar.gz",
-      "hash": "sha256-+no3w/Ofphg7PRMLpvDbAtYzKbLlJ54dODcUeNQE8XI=",
+      "revision": "519296bad18a35c504e36997ba7c98f08850ece7",
+      "url": "https://github.com/fedibtc/fedimint/archive/519296bad18a35c504e36997ba7c98f08850ece7.tar.gz",
+      "hash": "sha256-rK4lPnia+rWcYt3tFMt81jbfDkNiy+Z8VV3SHSHVRnk=",
       "frozen": true
     },
     "flake-compat": {

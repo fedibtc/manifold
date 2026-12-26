@@ -251,7 +251,7 @@ let
     "Cargo.toml"
     "Cargo.lock"
     "crates"
-    "docs/telemetry/fedimint-metrics-v0.13.1-fedi7.1.tsv"
+    "docs/telemetry/fedimint-metrics-v0.13.1-fedi7.2.tsv"
     "docs/telemetry/fedimint-metrics-v0.11.1-fedi15-seat-scrape.txt"
     "operator-ui/packages/types/fixtures"
     "operator-ui/packages/types/src/generated"
@@ -897,11 +897,11 @@ let
   fleetManagerFedimintd = fedimint.packages.${system}.fedimintd;
 
   # A label for the commit in `fedimintSourceRev`. The fork has no tag of this name.
-  fedimintdRelease = "0.13.1-fedi7.1";
+  fedimintdRelease = "0.13.1-fedi7.2";
   fedimintSourceRef = "fedi-release/v0.13.1-fedi7";
   fedimintdDkgVersion = "0.12.0+fedi";
   fedimintdMetricVersion = "0.13.1";
-  fedimintSourceRev = "4aec65615f5c5bdc3dae21a4603d79e6b3285e77";
+  fedimintSourceRev = "519296bad18a35c504e36997ba7c98f08850ece7";
   stabilityPoolSourceRev = "ba6bb803cb9a11eab937f9d211e68ba567489578";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
@@ -1074,7 +1074,7 @@ let
       ''
         set -euo pipefail
 
-        manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi7.1.tsv}
+        manifest=${./docs/telemetry/fedimint-metrics-v0.13.1-fedi7.2.tsv}
         privacy_inventory=${./docs/telemetry/metrics-privacy-inventory.md}
         source=${fedimintSrc.outPath}
         stability_pool_source=${stabilityPoolSrc}
