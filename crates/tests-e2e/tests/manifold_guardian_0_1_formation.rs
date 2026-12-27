@@ -2811,12 +2811,26 @@ impl EcashPayoutSource<'_> {
         args.into_iter().map(str::to_owned).collect()
     }
 
-    async fn available(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<Option<u64>> {
-        Ok(self.wallet(bin, data_dir).await?["available_ecash_msat"].as_u64())
+    async fn available(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<u64> {
+        self.wallet(bin, data_dir).await?["available_ecash_msat"]
+            .as_u64()
+            .context("the wallet reports its available ecash")
     }
 
-    /// The source wallet's drain status as the admin socket reports it.
+    /// The source wallet's drain status as the admin socket reports it. The MG
+    /// reports no amounts while the wallet changes under the read: ask again.
     async fn wallet(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<serde_json::Value> {
+        for _ in 0..100 {
+            let wallet = self.read_wallet(bin, data_dir).await?;
+            if !wallet["available_ecash_msat"].is_null() {
+                return Ok(wallet);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        self.read_wallet(bin, data_dir).await
+    }
+
+    async fn read_wallet(&self, bin: &Path, data_dir: &Path) -> anyhow::Result<serde_json::Value> {
         Ok(match self {
             Self::GuardianFee { seat_id } => manifold_guardian_admin(
                 bin,
@@ -2861,10 +2875,11 @@ async fn exercise_ecash_payout(
 ) -> anyhow::Result<()> {
     let mg0_dir = temp.join("mg-0");
     let available = || source.available(manifold_guardian_bin, &mg0_dir);
-    let before = available()
-        .await?
-        .filter(|amount| *amount > 0)
-        .context("the capped Lightning payout leaves ecash behind")?;
+    let before = available().await?;
+    anyhow::ensure!(
+        before > 0,
+        "the capped Lightning payout leaves ecash behind"
+    );
     let respawn = |daemons: &mut Vec<Child>| -> anyhow::Result<()> {
         daemons.insert(
             0,
@@ -3014,7 +3029,7 @@ async fn exercise_ecash_payout(
     );
     // `reclaimed` means the notes are back: the balance shows them at once,
     // so a dashboard that rereads it on the answer is not left at zero.
-    let reclaimed = available().await?.unwrap_or_default();
+    let reclaimed = available().await?;
     anyhow::ensure!(
         0 < reclaimed && reclaimed <= before,
         "the reclaim must return the notes, less reissue fees: {reclaimed} of {before}"
@@ -5767,25 +5782,12 @@ async fn exercise_removed_payment_federation_sweeps(
         }
         None => {
             // The restored wallet pays its recovered balance out as one token.
-            let available = |listed: &serde_json::Value| {
-                listed["federations"]
-                    .as_array()
-                    .and_then(|federations| {
-                        federations
-                            .iter()
-                            .find(|federation| federation["federation_id"] == payment_federation_id)
-                    })
-                    .and_then(|federation| federation["wallet"]["available_ecash_msat"].as_u64())
+            let source = EcashPayoutSource::PaymentFederation {
+                federation_id: payment_federation_id,
             };
-            let before = available(
-                &manifold_guardian_admin(
-                    manifold_guardian_bin,
-                    &restored_dir,
-                    &["payment-federations", "list"],
-                )
-                .await?,
-            )
-            .context("the restored wallet lists its balance")?;
+            let before = source
+                .available(manifold_guardian_bin, &restored_dir)
+                .await?;
             let request_id = "former-payment-ecash-after-restore";
             manifold_guardian_admin_with_timeout(
                 manifold_guardian_bin,
@@ -5814,17 +5816,12 @@ async fn exercise_removed_payment_federation_sweeps(
                     && issued["job"]["operation"]["amount_msat"].as_u64() == Some(before),
                 "the restored MG must pay its whole {before} msat out as a token: {issued}"
             );
-            let after = available(
-                &manifold_guardian_admin(
-                    manifold_guardian_bin,
-                    &restored_dir,
-                    &["payment-federations", "list"],
-                )
-                .await?,
-            );
+            let after = source
+                .available(manifold_guardian_bin, &restored_dir)
+                .await?;
             anyhow::ensure!(
-                after == Some(0),
-                "the token must spend the balance: {after:?}"
+                after == 0,
+                "the token must spend the balance: {after} msat left"
             );
         }
     }
@@ -6250,10 +6247,11 @@ async fn wait_for_mg_balance(manifold_guardian_bin: &Path, data_dir: &Path) -> a
                 &["payment-federations", "list"],
             )
             .await?;
-            let balance = listed["federations"][0]["wallet"]["available_ecash_msat"]
-                .as_u64()
-                .context("payment-federations list reports available ecash")?;
-            if balance >= SEAT_PRICE_MSAT / 2 {
+            // None while the wallet changes under the read, as when it claims.
+            let balance = listed["federations"][0]["wallet"]["available_ecash_msat"].as_u64();
+            if let Some(balance) = balance
+                && balance >= SEAT_PRICE_MSAT / 2
+            {
                 return Ok(balance);
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
