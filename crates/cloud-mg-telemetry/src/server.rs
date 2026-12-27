@@ -44,6 +44,9 @@ use crate::{
 
 const REGISTRATION_PATH: &str = "/v1/telemetry/registrations";
 
+/// Below the 10 s scrape timeout of Prometheus, with room to render afterwards.
+const METRICS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[cfg(feature = "test-support")]
 /// Build the real registration router around a concrete explicit-test verifier.
 ///
@@ -123,7 +126,6 @@ fn test_registration_router(
             concurrency: std::num::NonZeroUsize::new(1).unwrap(),
             stale_after: std::time::Duration::from_secs(3600),
         },
-        metrics_scrape: Arc::new(tokio::sync::Semaphore::new(1)),
         metrics_generation: Arc::new(tokio::sync::Semaphore::new(1)),
         metrics_cache: Arc::new(tokio::sync::Mutex::new(None)),
         metrics_observability: MetricsObservability::default(),
@@ -146,7 +148,6 @@ struct AppState {
     source_budget_per_minute: u8,
     trusted_proxies: Arc<Vec<ipnet::IpNet>>,
     metrics: MetricsRuntimeConfig,
-    metrics_scrape: Arc<tokio::sync::Semaphore>,
     metrics_generation: Arc<tokio::sync::Semaphore>,
     metrics_cache: Arc<tokio::sync::Mutex<Option<MetricsCacheEntry>>>,
     metrics_observability: MetricsObservability,
@@ -293,7 +294,6 @@ pub async fn serve(args: Args) -> Result<(), Box<dyn Error>> {
         source_budget_per_minute: source_budget,
         trusted_proxies: Arc::new(args.trusted_proxies),
         metrics: metrics_runtime,
-        metrics_scrape: Arc::new(tokio::sync::Semaphore::new(1)),
         metrics_generation: Arc::new(tokio::sync::Semaphore::new(1)),
         metrics_cache: Arc::new(tokio::sync::Mutex::new(None)),
         metrics_observability,
@@ -773,14 +773,17 @@ async fn ready(State(state): State<AppState>) -> StatusCode {
 }
 
 async fn metrics(State(state): State<AppState>) -> Response {
-    metrics_at(state, unix_millis()).await
+    metrics_at(state, unix_millis).await
 }
 
-async fn metrics_at(state: AppState, now_ms: i64) -> Response {
-    let Ok(_permit) = state.metrics_scrape.clone().try_acquire_owned() else {
+/// Only one rendered body exists at a time. Prometheus replicas can scrape at the same moment, so
+/// a scrape waits up to [`METRICS_WAIT`] for the one before it instead of failing at once.
+async fn metrics_at(state: AppState, clock: impl Fn() -> i64) -> Response {
+    let deadline = tokio::time::Instant::now() + METRICS_WAIT;
+    let Ok(mut cache) = tokio::time::timeout_at(deadline, state.metrics_cache.lock()).await else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let mut cache = state.metrics_cache.lock().await;
+    let now_ms = clock();
     let freshness_bucket = now_ms / 30_000;
     let version = match state.store.metric_exposition_version(now_ms / 1000).await {
         Ok(version) => version,
@@ -807,9 +810,14 @@ async fn metrics_at(state: AppState, now_ms: i64) -> Response {
             .into_response();
     }
     *cache = None;
-    let Ok(generation) = state.metrics_generation.clone().try_acquire_owned() else {
+    let Ok(Ok(generation)) =
+        tokio::time::timeout_at(deadline, state.metrics_generation.clone().acquire_owned()).await
+    else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
+    // The store drops snapshots newer than `now_ms`, and one may have arrived during the wait.
+    let now_ms = clock();
+    let freshness_bucket = now_ms / 30_000;
     let stale_after_ms = i64::try_from(state.metrics.stale_after.as_millis()).unwrap_or(i64::MAX);
     let policy = MetricsPolicy;
     let MetricExpositionView {
@@ -1018,7 +1026,6 @@ mod tests {
                 concurrency: std::num::NonZeroUsize::new(1).unwrap(),
                 stale_after: std::time::Duration::from_secs(3600),
             },
-            metrics_scrape: Arc::new(tokio::sync::Semaphore::new(1)),
             metrics_generation: Arc::new(tokio::sync::Semaphore::new(1)),
             metrics_cache: Arc::new(tokio::sync::Mutex::new(None)),
             metrics_observability: MetricsObservability::default(),
@@ -1521,7 +1528,8 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let state = state(&directory).await;
-        let permit = state.metrics_scrape.clone().acquire_owned().await.unwrap();
+        let cache = state.metrics_cache.clone();
+        let rendering = cache.lock().await;
         let response = private_router(state)
             .oneshot(
                 Request::builder()
@@ -1532,7 +1540,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        drop(permit);
+        drop(rendering);
     }
 
     #[tokio::test]
@@ -1624,35 +1632,30 @@ mod tests {
             )
             .await
             .unwrap();
-        for quarantined in [true, false, true, false] {
-            if quarantined {
-                state.store.quarantine(&auth.signer).await.unwrap();
-            } else {
-                state.store.reactivate(&auth.signer).await.unwrap();
-            }
-            let blocked = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri("/metrics")
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
-        }
-        drop(slow_response);
-        let refreshed = app
-            .oneshot(
+        let scrape = || {
+            app.clone().oneshot(
                 Request::builder()
                     .uri("/metrics")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
-            .await
-            .unwrap();
+        };
+        state.store.quarantine(&auth.signer).await.unwrap();
+        let blocked = scrape().await.unwrap();
+        assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // The next scrape waits, and a change made during its wait is in its body.
+        let waiting = tokio::spawn(scrape());
+        while state.metrics_cache.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+        state.store.reactivate(&auth.signer).await.unwrap();
+        assert!(!waiting.is_finished());
+        drop(slow_response);
+        let refreshed = waiting.await.unwrap().unwrap();
         assert_eq!(refreshed.status(), StatusCode::OK);
+        let body = to_bytes(refreshed.into_body(), 1024 * 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains(&auth.signer));
     }
 
     #[tokio::test]
@@ -1682,12 +1685,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let active = metrics_at(state.clone(), observed_at * 1000).await;
+        let active = metrics_at(state.clone(), || observed_at * 1000).await;
         let active = to_bytes(active.into_body(), 1024 * 1024).await.unwrap();
         assert!(String::from_utf8_lossy(&active).contains(&signer));
         drop(active);
 
-        let expired = metrics_at(state, (observed_at + 1) * 1000).await;
+        let expired = metrics_at(state, || (observed_at + 1) * 1000).await;
         let expired = to_bytes(expired.into_body(), 1024 * 1024).await.unwrap();
         assert!(!String::from_utf8_lossy(&expired).contains(&signer));
     }

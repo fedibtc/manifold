@@ -427,8 +427,8 @@ Metrics persistence is capped globally at 128 MiB and 400,000 samples. A
 commit stores the snapshots that fit, refreshing already stored seats first,
 and leaves the other seats on their previous, aging snapshot. One
 immutable exposition generation may be live at a time; concurrent scrapes
-share it, while a changed revision gets HTTP 429 until slow readers release the
-old backing. Per-seat admitted text is capped at 2 MiB so JSON serialization stays
+share it, while a scrape of a changed revision waits up to 5 seconds for slow
+readers to release the old backing and then gets HTTP 429. Per-seat admitted text is capped at 2 MiB so JSON serialization stays
 within the 4 MiB durable row bound. A policy fingerprint covers the inventory
 revision and unconditional static method allowlist. MG, Fedimint, and build
 release metadata do not authorize targets or enable metric families; a

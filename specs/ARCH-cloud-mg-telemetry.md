@@ -204,8 +204,8 @@ strictly more than two configured polling intervals since the relevant
 successful observation or complete target poll. Exposition refreshes that derived state
 within 30 seconds. Responses for one revision share one immutable allocation.
 A revision cannot allocate its replacement until every response retaining the
-old backing has gone away; scrapes receive HTTP 429 during that bounded
-transition. Cache identity also includes the nearest active lease expiry, so a
+old backing has gone away; scrapes wait up to 5 seconds for that and then
+receive HTTP 429. Cache identity also includes the nearest active lease expiry, so a
 target without a snapshot disappears from health exposition at expiry.
 Each new cache generation reads its revision, nearest active lease expiry,
 eligible snapshots, and eligible target health from one transaction at one
