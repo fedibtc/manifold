@@ -9,9 +9,9 @@ boundaries retain only the compiled canonical core-method set or `unknown`.
 MG and the collector compile one default-deny source policy, so release review
 must inventory the actual `fedimintd` source before changing that policy. This baseline was
 read from Manifold's pinned `fedibtc/fedimint` source at
-`aaa45091e8b940b8903f0b24f92ebf0668d07437` (branch `fedi-release/v0.13.1-fedi7`,
-release label `0.13.1-fedi7.3`). The machine-checked
-[`fedimint-metrics-v0.13.1-fedi7.3.tsv`](./fedimint-metrics-v0.13.1-fedi7.3.tsv)
+`86d01162c0863243f4b20cfcaec9deb05fa78d9f` (branch `fedi-release/v0.13.1-fedi7`,
+release label `0.13.1-fedi7.4`). The machine-checked
+[`fedimint-metrics-v0.13.1-fedi7.4.tsv`](./fedimint-metrics-v0.13.1-fedi7.4.tsv)
 enumerates every registration in the complete pinned Fedimint Rust source and
 its admission disposition. It fails the Nix check when either the lock pin or
 that source registration set drifts. Compared with fedi13, the fedi15 source
@@ -66,7 +66,9 @@ families per kind of endpoint: `iroh_relay_tasks_replaced_total`, which is admit
 disconnect watchers when the last connection pool handle drops, and 0.13.1-fedi7.2 changes
 client code only: how a failed transaction is undone and tried again, how the mint and wallet
 clients spend notes and claim deposits, and the block explorer client. 0.13.1-fedi7.3 adds a
-switch to the wallet client. None of them registers new metrics. The existing
+switch to the wallet client. 0.13.1-fedi7.4 makes a guardian ask its Bitcoin node again when
+consensus is ahead of the last answer, takes a newer iroh 0.35 commit, and computes deposit
+addresses faster with the same result; the rest is client code. None of them registers new metrics. The existing
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
@@ -82,7 +84,7 @@ register no Prometheus metric families of their own. "Including SPv2" and
 Cargo-selected `fedibtc/stability-pool` and `fedixyz/fedi` server sources, not
 that they can be omitted from future review.
 
-The bundled Fedimint release label is `0.13.1-fedi7.3`, while `fedimintd` emits its
+The bundled Fedimint release label is `0.13.1-fedi7.4`, while `fedimintd` emits its
 Cargo package version `0.13.1` in `app_start_ts{version=...}`. That
 reviewed baseline selects the current safe shapes; it is not a collector
 target-version requirement. The collector accepts bounded release metadata from

@@ -27,10 +27,10 @@ the release-profile daemon.
 
 The bundled `fedimintd` is compiled into the daemon binary from the Fedimint
 source pinned in `npins/sources.json`, at commit
-[`aaa45091e8b9`](https://github.com/fedibtc/fedimint/tree/aaa45091e8b940b8903f0b24f92ebf0668d07437)
+[`86d01162c086`](https://github.com/fedibtc/fedimint/tree/86d01162c0863243f4b20cfcaec9deb05fa78d9f)
 of the Fedi fork branch `fedi-release/v0.13.1-fedi7`. It
 has no binary release. The pin records its exact source revision.
-The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi7.3`, while the typed DKG
+The image's `org.fedi.fedimintd.release` label is `0.13.1-fedi7.4`, while the typed DKG
 identity in `FEDIMINTD_VERSION_0_1` is `0.12.0+fedi`. To update the source pin, change
 the Fedimint entry in `npins/sources.json`, not this package. The
 `fleet-manager-cli-contract` / OCI-image checks fail if the source pin, DKG constant,
