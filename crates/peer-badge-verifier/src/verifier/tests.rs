@@ -142,8 +142,8 @@ struct FakeSource {
     revocations: Mutex<Vec<Event>>,
 }
 
-#[cfg_attr(target_family = "wasm", async_trait(?Send))]
-#[cfg_attr(not(target_family = "wasm"), async_trait)]
+#[cfg_attr(all(target_family = "wasm", not(target_os = "wasi")), async_trait(?Send))]
+#[cfg_attr(not(all(target_family = "wasm", not(target_os = "wasi"))), async_trait)]
 impl PeerBadgeEventSource for FakeSource {
     async fn fetch_issuer_authority_candidates(
         &self,
