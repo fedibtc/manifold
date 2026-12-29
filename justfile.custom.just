@@ -140,8 +140,9 @@ defe-serve:
 
 # Run the FULL test suite (unit + MG_E2E + FLIP_E2E) impurely against the
 # working tree: incremental target dir, no git snapshot, no commit required.
+[positional-arguments]
 test-e2e-local *ARGS:
-  ./scripts/test-e2e-local.sh {{ARGS}}
+  ./scripts/e2e_local.py "$@"
 
 # Check the proof models under `lean/` that back the `claims/` records.
 lean-check:
@@ -192,7 +193,7 @@ rust-coverage:
 #   just ci-docker cargoFmt clippy leanProofs
 #   just ci-docker tests        # needs Docker Desktop memory >= ~24 GiB
 ci-docker *TARGETS:
-  ./scripts/ci-in-docker.sh {{TARGETS}}
+  ./scripts/ci_in_docker.py {{TARGETS}}
 # Run an indexed persistent staging MG on Mutinynet with its loopback operator UI.
 staging-mg *ARGS:
   #!/usr/bin/env bash

@@ -3,7 +3,7 @@
 ## Scope and model
 
 Scope: `default.nix` and its pinned sources,
-`.config/release/{manifold-images.sh,build-oci-archive.py}`,
+`.config/release/{manifold_images.py,build-oci-archive.py}`,
 `crates/cloud-mg-telemetry/{Cargo.toml,src/**}`,
 `docs/telemetry/cloud-collector-testing.md`, and this claim and proof.
 
@@ -39,7 +39,7 @@ delivery, network policy, and deployment selection are outside the claim.
    public bind, private bind, data path, key-file path, metrics cadence, journal
    cadence, and `SSL_CERT_FILE`. No other
    environment entry or application-secret value can satisfy the equality.
-5. **[code] Configured publication route.** `manifold-images.sh` builds the
+5. **[code] Configured publication route.** `manifold_images.py` builds the
    release aggregate of each architecture, and `build-oci-archive.py` converts
    its cloud-collector member, `cloud-fman-telemetry-image`, with `skopeo copy
    docker-archive:` into `manifold-cloud-fman-telemetry.tar`, the layout meant for

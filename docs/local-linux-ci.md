@@ -1,7 +1,7 @@
 # Running the Linux CI locally (Docker)
 
-CI runs on Linux. On a macOS workstation you cannot build the `.#ci.*`
-derivations directly:
+CI runs on Linux. On a macOS workstation you cannot build the `ci.*` derivations
+of `default.nix` directly:
 
 - there is no native `x86_64-linux` / `aarch64-linux` builder configured, and
 - unless you are a Nix `trusted-user`, the `fedimint.cachix.org` binary cache is
@@ -27,12 +27,12 @@ just ci-docker cargoFmt clippy leanProofs
 just ci-docker tests
 ```
 
-Equivalently, `./scripts/ci-in-docker.sh <target> [...]`.
+Equivalently, `./scripts/ci_in_docker.py <target> [...]`.
 
-A target is any attribute under `.#ci.<system>`. List them with:
+A target is any attribute of `ci` in `default.nix`. List them with:
 
 ```bash
-nix eval .#ci --apply builtins.attrNames
+nix-instantiate --eval --strict -E 'builtins.attrNames (import ./default.nix { }).ci'
 ```
 
 Common targets: `cargoFmt`, `clippy`, `leanProofs`, `tests`,
@@ -63,19 +63,17 @@ default allocation.
 
 ## How it works
 
-- **`aarch64-linux` vs `x86_64-linux`.** The script picks the system that matches
-  the container's native arch (from `uname -m`) so there is no Rosetta emulation:
+- **`aarch64-linux` vs `x86_64-linux`.** Nix builds for the system of the
+  container, which Docker picks to match the machine, so there is no emulation:
   Apple Silicon → `aarch64-linux`, Intel → `x86_64-linux`. Override with
   `CI_SYSTEM=…`. Building an `x86_64-linux` derivation in an arm64 container fails
   with `platform mismatch`.
 - **Persistent caches.** Two named Docker volumes are created once and reused:
   `defe-nix` (`/nix`, the store + prebuilt closure) and `defe-home` (`/root`, the
-  flake and cargo caches). First run downloads the closure (~tens of GiB); later
+  caches of Nix). First run downloads the closure (~tens of GiB); later
   runs are fast.
-- **Substituters.** The container's `NIX_CONFIG` enables `cache.nixos.org` and
-  `fedimint.cachix.org` with their public keys. The flake's own `nixConfig`
-  substituter line is ignored as "untrusted" — that is expected and harmless
-  because the global config already enables the cache.
+- **Substituters.** The container's `NIX_CONFIG` enables `cache.nixos.org`,
+  `fedibtc-public.cachix.org` and `fedimint.cachix.org` with their public keys.
 
 ## Environment overrides
 
@@ -84,14 +82,14 @@ default allocation.
 | `MAXJOBS` | `2` | nix `--max-jobs` |
 | `CORES` | `6` | nix `--cores` |
 | `IMAGE` | `nixos/nix:latest` | container image |
-| `CI_SYSTEM` | autodetected | force `aarch64-linux` / `x86_64-linux` |
+| `CI_SYSTEM` | that of the container | force `aarch64-linux` / `x86_64-linux` |
 
 ## Troubleshooting
 
 - **Exit 137 / `signal: 9, SIGKILL` while compiling `fedimintd`** — OOM. Raise
   Docker memory (see above).
 - **`platform mismatch: Required x86_64-linux, Current aarch64-linux`** — you
-  asked for the wrong system; let the script autodetect or set `CI_SYSTEM`.
+  asked for the wrong system; unset `CI_SYSTEM`.
 - **`ignoring untrusted substituter 'https://fedimint.cachix.org'`** — only a
   problem on the *host*; inside the container we run as a trusted user, so this
   warning does not appear there.

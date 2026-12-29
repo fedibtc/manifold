@@ -17,9 +17,8 @@ needed). fa-cli is not in the image and is built from this checkout.
    within `--formation-timeout` with no DKG restart and no Iroh idle timeout
    in any MG log.
 2. Local regtest (defe bitcoind, local Iroh, coins mined locally):
-   - `stored-data`, the E2E test that scripts/test-mg-upgrade.sh runs: seats,
-     wallet and an unfinished payout of the previous release live on in the
-     new one;
+   - `stored-data`: seats, wallet and an unfinished payout of the previous
+     release live on in the new one;
    - the `release_upgrade_mixed_restart_and_payments_under_defe` E2E test:
      upgrade, partial-upgrade, mixed and restart, each with payments, one
      federation at a time.
@@ -32,11 +31,16 @@ Before these, always:
   and whether the previous one still starts afterwards.
 
 Prints one summary table and exits non-zero unless every row passed.
+
+With `--only-stored-data` it runs nothing but `stored-data`, and the images may be
+of any two releases, not only of this checkout's version.
 """
 import argparse, concurrent.futures as cf, hashlib, itertools, json, os, re, secrets, shutil, signal
-import socket, sqlite3, subprocess, sys, tarfile, tempfile, threading, time, tomllib
+import socket, sqlite3, subprocess, sys, tarfile, tempfile, threading, time
+import tomllib  # type: ignore[import-not-found]  # newer than the Python that pyproject.toml names
 import urllib.error, urllib.request
 from pathlib import Path
+from typing import Any
 
 IMAGE_REPO = "fedibtc/manifold-fman"
 ROOT = Path(__file__).resolve().parent.parent
@@ -114,7 +118,8 @@ def fetch_image(commit):
 def compare_images(new, previous, version):
     rows = {}
     for arch in ("amd64", "arm64"):
-        row = rows[f"image-{arch}"] = {"ok": False}
+        row: dict[str, Any] = {"ok": False}
+        rows[f"image-{arch}"] = row
         if arch not in new["arches"] or arch not in previous["arches"]:
             row["error"] = f"no {arch} in the {'previous' if arch in new['arches'] else 'new'} image"
             continue
@@ -154,7 +159,7 @@ def extract_image(commit, image, out):
                     if path == f"bin/{n}" and m.issym():
                         links[n] = m.linkname.lstrip("/")
                     elif m.isfile() and path.startswith("nix/store/") and path.endswith(f"/bin/{n}"):
-                        files[path] = t.extractfile(m).read()
+                        files[path] = t.extractfile(m).read()  # type: ignore[union-attr]  # it is a file
     for n in names:
         (out / n).write_bytes(files[links[n]])
         (out / n).chmod(0o755)
@@ -165,7 +170,8 @@ def extract_image(commit, image, out):
 
 class MG:
     def __init__(self, root, name, bins):
-        self.dir, self.log, self.bins, self.proc = root / name, root / f"{name}.log", bins, None
+        self.dir, self.log, self.bins = root / name, root / f"{name}.log", bins
+        self.proc: Any = None
         self.dir.mkdir(mode=0o700, parents=True)
         with LOCK:
             self.port_base = STAGING_PORT_BASE + next(PORTS) * 100
@@ -296,7 +302,7 @@ def in_place_update(new_bins, prev_bins, root):
 def staging_formation(args, bins, fa_cli, root):
     root.mkdir(parents=True)
     mgs = [MG(root, f"mg-{i}", bins) for i in range(args.guardians)]
-    row = {"formed": False}
+    row: dict[str, Any] = {"formed": False}
     try:
         for m in mgs:
             m.start()
@@ -350,7 +356,7 @@ def staging_formation(args, bins, fa_cli, root):
 
 
 def regtest(args, new_bins, prev_bins, work):
-    """Run the regtest E2E tests under defe, as scripts/test-mg-upgrade.sh does."""
+    """Run the regtest E2E tests under defe."""
     bin_dir = Path(json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"],
                                   cwd=ROOT))["target_directory"]) / "debug"
     run(["cargo", "build", "--locked", "-p", "defe", "-p", "mg-cli", "-p", "devmon", "--bin", "defe",
@@ -358,7 +364,12 @@ def regtest(args, new_bins, prev_bins, work):
     # The harness runs its test issuer from beside each MG binary.
     for bins in (new_bins, prev_bins):
         (bins / "manifold-test-issuer").symlink_to(bin_dir / "manifold-test-issuer")
-    tool = lambda name: shutil.which(name) or sys.exit(f"{name} not on PATH; run inside nix-shell")
+    # The monorepo's shell gives Manifold's Fedimint in variables; on PATH is fedi's.
+    tool = lambda name, var="": os.environ.get(var) or shutil.which(name) or sys.exit(
+        f"{name} not on PATH; run inside nix-shell")
+    fedimint_cli = tool("fedimint-cli", "MG_E2E_FEDIMINT_CLI_BIN")
+    gatewayd = tool("gatewayd", "FLIP_E2E_GATEWAYD_BIN")
+    gateway_cli = tool("gateway-cli", "FLIP_E2E_GATEWAY_CLI_BIN")
     env = os.environ | {
         "MG_E2E": "1", "MG_E2E_LOCAL_IROH": "1", "FMAN_E2E_LOCAL_IROH": "1", "MG_E2E_LOG_FILES": "1",
         # Local Iroh routes only; DHT bootstrap would wait on public DNS.
@@ -368,27 +379,29 @@ def regtest(args, new_bins, prev_bins, work):
         "MG_E2E_MANIFOLD_GUARDIAN_BIN": str(new_bins / "fleet-manager"),
         "MG_E2E_FA_CLI_BIN": str(bin_dir / "fa-cli"),
         "MG_E2E_MG_CLI_BIN": str(bin_dir / "fman-cli"),
-        "MG_E2E_FEDIMINT_CLI_BIN": tool("fedimint-cli"),
+        "MG_E2E_FEDIMINT_CLI_BIN": fedimint_cli,
         "MG_E2E_BITCOIN_CLI_BIN": tool("bitcoin-cli"),
-        "FLIP_E2E_GATEWAY_CLI_BIN": tool("gateway-cli"),
+        "FLIP_E2E_GATEWAY_CLI_BIN": gateway_cli,
     }
 
     def defe_test(test, out):
         with open(out, "w") as f:
             return subprocess.run(
-                [bin_dir / "defe", "--binary-path", bin_dir, "--gatewayd-bin", tool("gatewayd"),
-                 "--gateway-cli-bin", tool("gateway-cli"), "exec",
+                [bin_dir / "defe", "--binary-path", bin_dir, "--gatewayd-bin", gatewayd,
+                 "--gateway-cli-bin", gateway_cli, "exec",
                  "cargo", "test", "--locked", "-p", "tests-e2e", "--test", "manifold_guardian_0_1_formation",
                  test, "--", "--ignored", "--exact", "--nocapture"],
                 cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=3600)
 
-    rows = {}
+    rows: dict[str, dict[str, Any]] = {}
     out = work / "stored-data.log"
     p = defe_test(STORED_DATA_TEST, out)
     rows["stored-data"] = {"ok": p.returncode == 0 and "1 passed" in out.read_text(errors="replace")}
     if not rows["stored-data"]["ok"]:
         rows["stored-data"]["error"] = f"test exited {p.returncode}; see {out}"
     log(f"stored-data: {json.dumps(rows['stored-data'])}")
+    if args.only_stored_data:
+        return rows
     out = work / "regtest.log"
     p = defe_test(REGTEST_TEST, out)
     for line in out.read_text(errors="replace").splitlines():
@@ -411,8 +424,13 @@ def main():
     ap.add_argument("--formation-timeout", type=int, default=300)
     ap.add_argument("--skip-staging", action="store_true")
     ap.add_argument("--skip-regtest", action="store_true")
+    ap.add_argument("--only-stored-data", action="store_true")
     ap.add_argument("--work-dir", type=Path)
     args = ap.parse_args()
+    if args.only_stored_data:
+        if args.skip_regtest:
+            ap.error("--only-stored-data is a part of what --skip-regtest skips")
+        args.skip_staging = True
     for c in (args.new_commit, args.previous_commit):
         if not re.fullmatch(r"[0-9a-f]{40}", c):
             ap.error(f"not a full commit sha: {c}")
@@ -433,7 +451,7 @@ def main():
     pin = f"ghcr.io/{IMAGE_REPO}:{args.new_commit}@{new_image['digest']}"
     log(f"checking {pin}")
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-    rows = compare_images(new_image, prev_image, version)
+    rows = {} if args.only_stored_data else compare_images(new_image, prev_image, version)
     for name, row in rows.items():
         log(f"{name}: {json.dumps(row)}")
     new_bins = extract_image(args.new_commit, new_image, work / "new")
@@ -444,8 +462,9 @@ def main():
         fa_cli = Path(target["target_directory"]) / "debug" / "fa-cli"
 
     try:
-        rows["in-place"] = in_place_update(new_bins, prev_bins, work / "in-place")
-        log(f"in-place: {json.dumps(rows['in-place'])}")
+        if not args.only_stored_data:
+            rows["in-place"] = in_place_update(new_bins, prev_bins, work / "in-place")
+            log(f"in-place: {json.dumps(rows['in-place'])}")
         if not args.skip_staging:
             log(f"staging: {args.rounds} formations of {args.guardians} MGs")
             # One at a time: a 10-guardian federation's Iroh endpoints open
@@ -456,7 +475,7 @@ def main():
                 rows[name] = staging_formation(args, new_bins, fa_cli, work / name)
                 log(f"{name}: {json.dumps(rows[name])}")
         if not args.skip_regtest:
-            log("regtest: stored-data, upgrade, partial-upgrade, mixed, restart")
+            log("regtest: stored-data" + ("" if args.only_stored_data else ", upgrade, partial-upgrade, mixed, restart"))
             rows |= regtest(args, new_bins, prev_bins, work)
     finally:
         with LOCK:
@@ -469,8 +488,9 @@ def main():
     cols = ["version", "fedimint", "mb", "layers", "migrations", "warnings", "can_go_back", "formed", "form_s", "grant_retries", "dkg_restarts", "idle_timeouts", "session_s", "upgraded", "after_upgrade_s",
             "after_restart_s", "previous_release_mgs_behind", "deposit_s", "ecash_s", "withdraw_s",
             "withdrawn_sat", "error"]
-    print(f"\nMG release QA: new {args.new_commit[:12]}, previous {args.previous_commit[:12]}, "
-          f"{args.guardians} guardians per federation\nimage {pin}")
+    # stored-data has its own number of guardians.
+    size = "" if args.only_stored_data else f", {args.guardians} guardians per federation"
+    print(f"\nMG release QA: new {args.new_commit[:12]}, previous {args.previous_commit[:12]}{size}\nimage {pin}")
     print(f"{'check':<16} {'result':<6} details")
     for name, row in rows.items():
         details = " ".join(f"{c}={json.dumps(row[c])}" for c in cols if c in row)

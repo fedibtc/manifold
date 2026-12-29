@@ -44,9 +44,8 @@ Staging, with the real Iroh relays and no funds:
 
 Local regtest (defe bitcoind, local Iroh, coins mined locally).
 
-First `stored-data`, the test that `scripts/test-mg-upgrade.sh` runs, here
-without Docker: guardians of the previous image with formed seats, a wallet and
-an unfinished payout go on with the same data on the new image. Restoring a
+First `stored-data`: guardians of the previous image with formed seats, a wallet
+and an unfinished payout go on with the same data on the new image. Restoring a
 backup is not covered. If the release changes the backup format, test that
 separately.
 
@@ -84,7 +83,8 @@ The new and previous commits must differ.
 
 `--skip-staging` and `--skip-regtest` leave out one half. With both, only the
 image and `in-place` checks run, which takes about two minutes and builds
-nothing.
+nothing. `--only-stored-data` runs that one regtest test and nothing else, for
+images of any two releases.
 
 The script prints the image as `<commit>@<index digest>`. That digest must be
 the one the image build reported, and the one the stores pin.

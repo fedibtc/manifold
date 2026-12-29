@@ -109,11 +109,11 @@ tags are left over from an earlier workflow and no longer change. GHCR lets a ta
 be moved, so deployments pin and roll back to `<commit>@sha256:<index digest>`,
 with the digest from the successful build.
 
-The build is `.config/release/manifold-images.sh`, which you can run on an
+The build is `.config/release/manifold_images.py`, which you can run on an
 x86-64 Linux machine with Nix, Git and Python 3:
 
 ```bash
-.config/release/manifold-images.sh
+.config/release/manifold_images.py
 ```
 
 It writes one OCI layout per image to `out/release/manifold-images/` and

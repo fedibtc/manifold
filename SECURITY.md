@@ -45,7 +45,7 @@ No workflow in this repository publishes images or asks for `packages: write`,
 so neither a pull request nor a push publishes an image. Keep it that way.
 
 Fedi's CI builds the images without a registry credential: the build runs
-`.config/release/manifold-images.sh` and only writes files. A separate service
+`.config/release/manifold_images.py` and only writes files. A separate service
 that runs no repository code holds the registry credential. It checks the
 finished files and uploads them. The four `manifold-*` packages are public, so
 consumers pull them anonymously, with no read credential to distribute or leak.

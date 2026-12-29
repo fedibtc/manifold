@@ -37,7 +37,7 @@ explicit test-only feature and a Defe server. Run it through the bounded
 one-shot harness:
 
 ```console
-./scripts/test-e2e-local.sh -E 'binary(daemon_e2e)'
+./scripts/e2e_local.py -E 'binary(daemon_e2e)'
 ```
 
 The release packaging contracts are checked through Nix:

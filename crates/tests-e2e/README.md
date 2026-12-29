@@ -206,17 +206,18 @@ and replay without a second invoice, all guardians returning healthy, and
 preserved fee policy/account/history. These are release binaries with isolated
 development/regtest resources, not production data or platform-device tests.
 
-Run the last production 0.1.1 image against the proposed 0.1.2 image:
+Run the last production 0.1.1 image against the proposed 0.1.2 image, which is
+named first, in the dev shell:
 
 ```bash
-nix develop --command scripts/test-mg-upgrade.sh \
-  d87b6dd2d984b3f15bc214718debfcc9648654d8 \
-  395e3b6ab673b51f00a949644d641f6697ebdb13
+scripts/test-mg-release.py --only-stored-data \
+  395e3b6ab673b51f00a949644d641f6697ebdb13 \
+  d87b6dd2d984b3f15bc214718debfcc9648654d8
 ```
 
 The script reads public images, extracts their actual native executables, and
-runs the existing Defe harness locally. It needs Linux, Docker, and executable
-Nix runtime dependencies; it does not deploy or publish anything. The old
+runs the existing Defe harness locally. It needs x86-64 Linux and executable Nix
+runtime dependencies, but no Docker; it does not deploy or publish anything. The old
 formation uses the 0.11 guardian range. This expensive qualification is separate
 from routine SelfCI. A failed run is not upgrade approval; retain its test data
 and logs to diagnose the unsupported transition.
@@ -234,7 +235,7 @@ exactly the guardians that approved (`guardian_link_recovery.rs`). The ignored
 the previous release's executable in `MG_UPGRADE_FROM_BIN`: that release
 issues no code, and refuses to start on the database of an MG that issued
 one. It stays outside routine SelfCI; run it through
-`scripts/test-e2e-local.sh` with `--run-ignored only`.
+`scripts/e2e_local.py` with `--run-ignored only`.
 
 The ignored tests in `fedi_minimum_mixed_release.rs` also need
 `MG_UPGRADE_FROM_BIN`. Fedi's minimum fee is published while one guardian too

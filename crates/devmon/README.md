@@ -10,17 +10,17 @@ One command brings up a relay, some MG daemons advertising on it, and the dashbo
 
 ```bash
 cd crates/devmon           # from the repo root, inside `nix develop`
-./run-env.sh
+./run_env.py
 ```
 
-It prints the leased relay URL, each MG's log path, and the dashboard address (`http://127.0.0.1:7777` by default). The relay is leased from `defe`, not hand-rolled: the script re-execs itself under `defe exec defe-cli --request-relay`, which starts a defe server, leases a Nostr relay, and hands its URL to the MGs and the dashboard. `run-env.sh` selects the Development Manifold profile, supplies that relay plus the test setup-payment publisher through its `MANIFOLD_DEV_*` override contract, and onboards each fresh disposable MG as new through its local admin socket. The environment needs no `bitcoind`: a `fleet-manager` advertises without one and only starts its bundled `fedimintd` once a seat actually forms. That is enough to see real kind-37701 traffic, but it cannot run a formation. For that, use the `manifold_guardian_0_1_formation` E2E.
+It prints the leased relay URL, each MG's log path, and the dashboard address (`http://127.0.0.1:7777` by default). The relay is leased from `defe`, not hand-rolled: the script re-execs itself under `defe exec defe-cli --request-relay`, which starts a defe server, leases a Nostr relay, and hands its URL to the MGs and the dashboard. `run_env.py` selects the Development Manifold profile, supplies that relay plus the test setup-payment publisher through its `MANIFOLD_DEV_*` override contract, and onboards each fresh disposable MG as new through its local admin socket. The environment needs no `bitcoind`: a `fleet-manager` advertises without one and only starts its bundled `fedimintd` once a seat actually forms. That is enough to see real kind-37701 traffic, but it cannot run a formation. For that, use the `manifold_guardian_0_1_formation` E2E.
 
 Tunables, all optional environment variables:
 
 - `MG_COUNT` sets the number of MG daemons (default `3`).
 - `DASH_PORT` sets the dashboard port (default `7777`).
 
-For a busier demo: `MG_COUNT=5 ./run-env.sh`. Each MG publishes once on
+For a busier demo: `MG_COUNT=5 ./run_env.py`. Each MG publishes once on
 startup and then follows the production one-hour republish cadence.
 
 ## Pointing it at any relay

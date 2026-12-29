@@ -116,8 +116,14 @@ to restore direct paths for later ordinals.
 From the repository root:
 
 ```sh
-packages/fleet-manager/validate.sh
+packages/fleet-manager/test_entrypoint.py
+nix-build default.nix --no-out-link -A ci.fleetManagerCliContract \
+  -A ci.fleetManagerReleaseSync -A ci.fleetManagerOciImage
 ```
+
+The first checks what the entrypoint passes to the daemon. The others check that
+the daemon takes these flags, that the Fedimint release is named the same
+everywhere, and, on Linux only, the built image.
 
 To build and load the image locally:
 

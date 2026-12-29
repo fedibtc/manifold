@@ -6588,7 +6588,7 @@ struct NostrEnv<'a> {
     setup_payment_publisher: &'a str,
 }
 
-/// Set by `scripts/test-e2e-local.sh`: each spawned MG logs at INFO, as
+/// Set by `scripts/e2e_local.py`: each spawned MG logs at INFO, as
 /// production does, into `<data dir>.log`, appended across restarts. A failed
 /// test leaves the file in its temp dir. Without it, as in the Nix check whose
 /// sandbox is discarded, the MG logs ERROR only, to the test's own stderr.

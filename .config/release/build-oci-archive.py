@@ -39,7 +39,7 @@ def build(output, images, tmp):
     }))
 
     children = []
-    blobs = {}
+    blobs: dict[str, Path] = {}
     for arch, image in sorted(images.items()):
         layout = tmp / arch
         subprocess.run([
@@ -69,8 +69,14 @@ def build(output, images, tmp):
         # Docker reads. Put the image's own config back.
         manifest = read(child)
         with tarfile.open(image) as tar:
-            (entry,) = json.load(tar.extractfile("manifest.json"))
-            original = tar.extractfile(entry["Config"]).read()
+            def member(name):
+                file = tar.extractfile(name)
+                if file is None:
+                    raise ValueError(f"{image}: {name} is not a file")
+                return file.read()
+
+            (entry,) = json.loads(member("manifest.json"))
+            original = member(entry["Config"])
         config = json.loads(original)
         if config["rootfs"] != read(manifest["config"])["rootfs"]:
             raise ValueError(f"{image}: the config and the layers disagree")
