@@ -58,15 +58,15 @@ Two exclusions, both deliberate:
 `biome.json`) because the fixtures intentionally violate the rules.
 
 ```sh
-pnpm plugin:test   # runs both suites
+pnpm plugin:test   # check_plugins.py: both suites
 ```
 
-- `test-fixtures.sh` — `<name>.input.tsx` / `<name>.expected.tsx` pairs for the
+- `SiblingBlankLine` — `<name>.input.tsx` / `<name>.expected.tsx` pairs for the
   blank-line plugin (fix + idempotency, each in an isolated sandbox config, plus
   an inline CRLF case). Cases: basic siblings, self-closing siblings, fragments,
   nested trees, existing blank line (unchanged), child-before-parent-close
   (unchanged), inline text mixed with JSX (unchanged), CRLF line endings.
-- `test-screen-disposition.sh` — the disposition rule is about *where* it fires,
+- `ScreenQueryDisposition` — the disposition rule is about *where* it fires,
   so each case copies a fixture from `__fixtures__/screen-disposition/` to a
   different path in a sandbox carrying the real plugin entry and asserts the
   diagnostic count. Cases: a gated screen (1 hit, and the diagnostic must name

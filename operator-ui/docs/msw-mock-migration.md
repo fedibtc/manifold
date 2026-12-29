@@ -136,8 +136,8 @@ Forms are hand-rolled hooks over `useState` exposing `onXChange` callbacks
 
 ### 1.10 Migration risks identified
 
-1. Daemon-mode dev servers (`E2E_TARGET=daemon`, `dev/mg-stack/up.sh`,
-   `dev/flip-stack/up.sh`) run the *same* Vite dev server against a real backend.
+1. Daemon-mode dev servers (`E2E_TARGET=daemon`, `pnpm mg:live`,
+   `pnpm flip:live`) run the *same* Vite dev server against a real backend.
    If MSW starts there it will hijack live traffic. **Highest-consequence detail
    in the migration.**
 2. MG's session is a module-level boolean in express, so it survives an SPA
@@ -405,7 +405,7 @@ Changes required:
   Typecheck catches every miss.
 - `playwright.config.ts`: drop both mock `webServer` express entries; mg's
   readiness probe becomes the Vite URL.
-- Daemon `webServer` entries and `dev/{mg,flip}-stack/up.sh`: add
+- Daemon `webServer` entries and `dev/live_stack.py`: add
   `VITE_MOCKS=off`.
 
 **Payoff:** `workers: 1` exists only because express holds one shared world. MSW

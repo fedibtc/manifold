@@ -28,12 +28,12 @@ pnpm flip:live         # docker deps + FLIP daemon + UI on :5173 (foreground)
 pnpm flip:live:down    # stop daemon + docker deps (add --keep-data to keep volumes)
 ```
 
-`flip:live` ([up.sh](up.sh)) starts the docker deps, waits for gatewayd to go
+`flip:live` ([live_stack.py](../live_stack.py)) starts the docker deps, waits for gatewayd to go
 healthy, builds the daemon if its binary is missing, runs it (detached, on
 `:8173`/`:8174`), reclaims port 5173 from any leftover dev server, then runs the
 Vite dev server in the foreground with the proxy pointed at the real daemon.
 The daemon runs in its own session, so **Ctrl+C stops only the UI** — the daemon
-and docker keep running. `flip:live:down` ([down.sh](down.sh)) stops everything:
+and docker keep running. `flip:live:down` stops everything:
 the daemon, the UI, and the docker deps.
 
 Overridable env (defaults shown):
@@ -125,7 +125,7 @@ server (`localhost:8787`); override it with `FLIP_ADMIN_PROXY_TARGET`:
 
 ```bash
 cd operator-ui
-FLIP_ADMIN_PROXY_TARGET=http://127.0.0.1:8173 pnpm --filter liquidity-provider dev
+FLIP_ADMIN_PROXY_TARGET=http://127.0.0.1:8173 pnpm --filter flip dev
 ```
 
 Open http://localhost:5173 and enter the admin token

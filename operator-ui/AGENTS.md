@@ -45,7 +45,7 @@ Three config files sit at this root. They are separate layers, not duplicates.
 | File | Layer | Read by |
 |---|---|---|
 | `agent-toolkit.json` | lint + write guard | standards-hooks plugin, `eslint.config.mjs`, harness `src/config/load.ts` |
-| `harness.config.json` | interactive Claude Code | `.claude/hooks/*.sh`, `scripts/gate.sh`, `scripts/review.sh`, `scripts/ratchet.mjs` |
+| `harness.config.json` | interactive Claude Code | `scripts/claude_hook.py`, `scripts/gate.py`, `scripts/review.py`, `scripts/ratchet.mjs` |
 | `agent-harness.json` | headless pipeline | the `agent-harness` CLI |
 
 `agent-toolkit.json` is the **single source** for `protectedDirs`. Do not copy that
@@ -53,7 +53,7 @@ list anywhere else.
 
 ## Checks
 
-`scripts/harness-gate.sh <stage>` runs one stage; `all` runs them in order:
+`scripts/harness_gate.py <stage>` runs one stage; `all` runs them in order:
 
 `install · typecheck · lint · boundaries · style · structure · fallow · test`
 
@@ -64,4 +64,4 @@ git-ignored. Application source stays in `apps/` and `packages/`.
 
 - Pushing a branch, opening a PR, or any publish step.
 - Editing anything under `protectedDirs` — extend with a new file instead.
-- Changing a config layer above, or a hook in `.claude/hooks/`.
+- Changing a config layer above, or a hook in `scripts/claude_hook.py`.

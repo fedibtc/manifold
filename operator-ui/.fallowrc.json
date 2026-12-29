@@ -9,8 +9,8 @@
     "src/app/index.{ts,tsx}"
   ],
   "workspaces": {
-    // Explicit list: packages/biome-plugins is GritQL fixtures + a shell
-    // harness, not a JS package, so exclude it from `packages/*`.
+    // Explicit list: packages/biome-plugins is GritQL fixtures + a Python
+    // test, not a JS package, so exclude it from `packages/*`.
     "packages": [
       "packages/mock-fixtures",
       "packages/shared-ui",
@@ -20,12 +20,12 @@
     ]
   },
   "ignorePatterns": [
-    // GritQL rule fixtures, exercised by biome-plugins/test-fixtures.sh — not
+    // GritQL rule fixtures, exercised by biome-plugins/check_plugins.py — not
     // reachable from a JS entry point, so fallow would flag them as unused.
     "packages/biome-plugins/**",
     "**/__fixtures__/**",
     // Root CLI/harness tooling (the `style` gate + Claude Stop hook run
-    // check-styles.mjs via node; harness-gate.sh is shell). Invoked by path,
+    // check-styles.mjs via node; harness_gate.py is Python). Invoked by path,
     // never imported, so fallow would flag it as an unused file.
     "scripts/**",
     // Vendored quality-harness ESLint fragment (docs/coding-standards/harness).

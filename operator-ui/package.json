@@ -12,12 +12,12 @@
     "flip:fe": "pnpm --filter flip dev",
     "mg:fe": "pnpm --filter mg dev",
     "flip:be": "pnpm --filter flip-mock-server start",
-    "flip:live": "bash dev/flip-stack/up.sh",
+    "flip:live": "python3 dev/live_stack.py flip up",
     "flip:live:test": "E2E_TARGET=daemon FLIP_ADMIN_PROXY_TARGET=http://127.0.0.1:8173 FLIP_ADMIN_TOKEN=flip-local-admin-token playwright test",
-    "flip:live:down": "bash dev/flip-stack/down.sh",
+    "flip:live:down": "python3 dev/live_stack.py flip down",
     "mg:be": "pnpm --filter mg-mock-server start",
-    "mg:live": "bash dev/mg-stack/up.sh",
-    "mg:live:down": "bash dev/mg-stack/down.sh",
+    "mg:live": "python3 dev/live_stack.py mg up",
+    "mg:live:down": "python3 dev/live_stack.py mg down",
     "build": "pnpm -r --filter \"./apps/*\" build",
     "test": "pnpm -r test",
     "test:coverage": "pnpm -r test --coverage",
@@ -35,7 +35,7 @@
     "check": "biome check .",
     "fix": "biome check --write .",
     "ci": "biome ci .",
-    "plugin:test": "bash packages/biome-plugins/test-fixtures.sh && bash packages/biome-plugins/test-screen-disposition.sh"
+    "plugin:test": "python3 packages/biome-plugins/check_plugins.py"
   },
   "devDependencies": {
     "@babel/parser": "^8.0.4",

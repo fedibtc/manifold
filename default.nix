@@ -1720,6 +1720,7 @@ in
       pkgs.cargo-watch
       pkgs.nodejs_22
       pkgs.pnpm
+      pkgs.python3
       pkgs.cmake
       pkgs.lean4
       pkgs.nostr-rs-relay

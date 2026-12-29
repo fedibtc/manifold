@@ -352,7 +352,7 @@ test: {
 
 **Interfaces:**
 - Consumes: the `@live` tag convention and the existing live stack recipes
-  (`operator-ui/dev/flip-stack/`, `dev/mg-stack/up.sh`); defe for CI
+  (`operator-ui/dev/live_stack.py`); defe for CI
   daemons.
 
 - [ ] **Step 1: Add Firefox/WebKit projects** to both Playwright configs,

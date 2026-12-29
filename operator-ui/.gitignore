@@ -4,6 +4,7 @@ dist/
 .turbo/
 *.tsbuildinfo
 coverage/
+__pycache__/
 playwright-report/
 test-results/
 .DS_Store

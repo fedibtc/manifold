@@ -29,7 +29,7 @@
 - Vitest, `it("should …")`. Restore any overridden global (including fake timers) in an `afterEach`.
 - Run the gates locally before each commit:
   ```bash
-  bash operator-ui/scripts/harness-gate.sh typecheck && bash operator-ui/scripts/harness-gate.sh lint && bash operator-ui/scripts/harness-gate.sh style && bash operator-ui/scripts/harness-gate.sh structure && bash operator-ui/scripts/harness-gate.sh test
+  python3 operator-ui/scripts/harness_gate.py typecheck && python3 operator-ui/scripts/harness_gate.py lint && python3 operator-ui/scripts/harness_gate.py style && python3 operator-ui/scripts/harness_gate.py structure && python3 operator-ui/scripts/harness_gate.py test
   ```
 
 ---
@@ -1452,12 +1452,12 @@ In `BackupPage.module.css`:
 - [ ] **Step 4: Run every gate**
 
 ```bash
-bash operator-ui/scripts/harness-gate.sh typecheck
-bash operator-ui/scripts/harness-gate.sh lint
-bash operator-ui/scripts/harness-gate.sh style
-bash operator-ui/scripts/harness-gate.sh structure
-bash operator-ui/scripts/harness-gate.sh fallow
-bash operator-ui/scripts/harness-gate.sh test
+python3 operator-ui/scripts/harness_gate.py typecheck
+python3 operator-ui/scripts/harness_gate.py lint
+python3 operator-ui/scripts/harness_gate.py style
+python3 operator-ui/scripts/harness_gate.py structure
+python3 operator-ui/scripts/harness_gate.py fallow
+python3 operator-ui/scripts/harness_gate.py test
 ```
 
 Expected: all pass.

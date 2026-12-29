@@ -1,5 +1,5 @@
 {
-  "$comment": "HEADLESS layer config, read by the agent-harness CLI (agent-harness run / route). Gates shell out to scripts/harness-gate.sh, which reads no config. Protected paths are NOT declared here — src/config/load.ts reads them from agent-toolkit.json. Sibling configs: harness.config.json = interactive Claude Code hooks + shell gates; agent-toolkit.json = lint + write-guard policy.",
+  "$comment": "HEADLESS layer config, read by the agent-harness CLI (agent-harness run / route). Gates shell out to scripts/harness_gate.py, which reads no config. Protected paths are NOT declared here — src/config/load.ts reads them from agent-toolkit.json. Sibling configs: harness.config.json = interactive Claude Code hooks + shell gates; agent-toolkit.json = lint + write-guard policy.",
   "baseBranch": "master",
   "labels": {
     "trigger": "agent-ready",
@@ -13,18 +13,20 @@
     "maxAddedLines": 3500
   },
   "gates": [
-    "bash operator-ui/scripts/harness-gate.sh install",
-    "bash operator-ui/scripts/harness-gate.sh typecheck",
-    "bash operator-ui/scripts/harness-gate.sh lint",
-    "bash operator-ui/scripts/harness-gate.sh boundaries",
-    "bash operator-ui/scripts/harness-gate.sh style",
-    "bash operator-ui/scripts/harness-gate.sh structure",
-    "bash operator-ui/scripts/harness-gate.sh fallow",
-    "bash operator-ui/scripts/harness-gate.sh test"
+    "python3 operator-ui/scripts/harness_gate.py install",
+    "python3 operator-ui/scripts/harness_gate.py typecheck",
+    "python3 operator-ui/scripts/harness_gate.py lint",
+    "python3 operator-ui/scripts/harness_gate.py boundaries",
+    "python3 operator-ui/scripts/harness_gate.py style",
+    "python3 operator-ui/scripts/harness_gate.py structure",
+    "python3 operator-ui/scripts/harness_gate.py fallow",
+    "python3 operator-ui/scripts/harness_gate.py test"
   ],
   "qa": {
     "enabled": true,
-    "gates": [{ "kind": "playwright", "command": "bash operator-ui/scripts/harness-gate.sh test" }]
+    "gates": [
+      { "kind": "playwright", "command": "python3 operator-ui/scripts/harness_gate.py test" }
+    ]
   },
   "reviewers": {
     "always": ["standards", "spec"],

@@ -20,14 +20,13 @@ pnpm mg:live       # daemon + UI on :5174 (foreground)
 pnpm mg:live:down  # stop daemon + UI
 ```
 
-`mg:live` ([up.sh](up.sh)) builds the daemon if its binary is missing, writes
-a generated operator password to a gitignored state file, runs the daemon,
-onboards a fresh disposable data root as a new MG through its local admin
-socket, then waits for the detached password-auth HTTP adapter on `:8180`.
+`mg:live` ([live_stack.py](../live_stack.py)) builds the daemon if its binary is
+missing, writes the operator password to a gitignored state file, runs the
+daemon, then waits for its password-auth HTTP adapter on `:8180`.
 It reclaims port 5174 from any leftover dev server and runs the Vite dev server
 in the foreground with the proxy pointed at the real daemon. The daemon runs in
 its own session, so **Ctrl+C stops only the UI** — the daemon keeps running.
-`mg:live:down` ([down.sh](down.sh)) stops both.
+`mg:live:down` stops both.
 
 Overridable env (defaults shown):
 
@@ -40,7 +39,7 @@ MG_DATA_DIR=/tmp/mg-dev-data                     # daemon state dir
 The daemon PID and logs live in `.state/` (gitignored) — tail
 `dev/mg-stack/.state/daemon.log` if it won't come up.
 
-## Manual steps (what up.sh automates)
+## Manual steps (what `mg:live` automates)
 
 ```bash
 cargo build -p mg --bin fleet-manager
@@ -85,7 +84,7 @@ or remove action.
 **Setup is the first screen on a fresh data root.** The daemon serves the whole
 resumable onboarding workflow and dashboard on `:8180`
 ([`SPEC-operator-http`](../../../crates/mg/specs/SPEC-operator-http.md), *The
-onboarding phase*). `up.sh` does not bypass it through the Unix socket.
+onboarding phase*). `mg:live` does not bypass it through the Unix socket.
 
 This stack also does not stand up a target Fedimint federation or an FA client —
 those are exercised by the MG's own integration tests, not this UI stack.

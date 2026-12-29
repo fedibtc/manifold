@@ -28,7 +28,7 @@
 - **The recovery phrase is secret material.** It must not reach a component's props, a query cache, a mutation's retained variables, a log line, or an error message. The only places it may exist are the textarea's own state and the in-flight request body.
 - Run the gates locally before each commit:
   ```bash
-  bash operator-ui/scripts/harness-gate.sh typecheck && bash operator-ui/scripts/harness-gate.sh lint && bash operator-ui/scripts/harness-gate.sh style && bash operator-ui/scripts/harness-gate.sh structure && bash operator-ui/scripts/harness-gate.sh test
+  python3 operator-ui/scripts/harness_gate.py typecheck && python3 operator-ui/scripts/harness_gate.py lint && python3 operator-ui/scripts/harness_gate.py style && python3 operator-ui/scripts/harness_gate.py structure && python3 operator-ui/scripts/harness_gate.py test
   ```
 
 ---
@@ -1485,12 +1485,12 @@ call count.
 - [ ] **Step 6: Run every gate**
 
 ```bash
-bash operator-ui/scripts/harness-gate.sh typecheck
-bash operator-ui/scripts/harness-gate.sh lint
-bash operator-ui/scripts/harness-gate.sh style
-bash operator-ui/scripts/harness-gate.sh structure
-bash operator-ui/scripts/harness-gate.sh fallow
-bash operator-ui/scripts/harness-gate.sh test
+python3 operator-ui/scripts/harness_gate.py typecheck
+python3 operator-ui/scripts/harness_gate.py lint
+python3 operator-ui/scripts/harness_gate.py style
+python3 operator-ui/scripts/harness_gate.py structure
+python3 operator-ui/scripts/harness_gate.py fallow
+python3 operator-ui/scripts/harness_gate.py test
 ```
 
 Expected: all pass.
