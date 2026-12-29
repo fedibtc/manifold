@@ -113,6 +113,9 @@ zeroize = { opt-level = 3 }
 # Keep dependencies without debug information if the workspace profile is
 # changed to "line-tables-only" for more useful workspace panic traces.
 debug = false
+# The live tests' guardians spend most of their CPU time in dependencies: this
+# cuts it by 40%.
+opt-level = 1
 
 [profile.ci]
 debug = false
