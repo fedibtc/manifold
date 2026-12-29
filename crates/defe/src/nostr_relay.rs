@@ -230,9 +230,13 @@ impl StableNostrRelayAllocation {
         })
     }
 
+    /// One database connection makes the relay run its queries one at a time.
+    /// With more, `nostr-rs-relay` 0.9.0 can mistake an overlapping query for
+    /// a running WAL checkpoint and drop a subscription without sending EOSE
+    /// or CLOSED, which leaves the client waiting for its whole deadline.
     fn config_contents(&self) -> String {
         format!(
-            "[database]\ndata_directory = \"{}\"\n\n[network]\naddress = \"{NOSTR_RELAY_HOST}\"\nport = {}\n",
+            "[database]\ndata_directory = \"{}\"\nmin_conn = 1\nmax_conn = 1\n\n[network]\naddress = \"{NOSTR_RELAY_HOST}\"\nport = {}\n",
             toml_basic_string_path(&self.data_dir),
             self.port
         )

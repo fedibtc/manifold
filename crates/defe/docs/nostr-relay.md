@@ -57,11 +57,17 @@ Config template:
 ```toml
 [database]
 data_directory = "<data-dir>"
+min_conn = 1
+max_conn = 1
 
 [network]
 address = "127.0.0.1"
 port = <port>
 ```
+
+One database connection makes the relay run its queries one at a time. With
+more, `nostr-rs-relay` 0.9.0 can mistake an overlapping query for a running WAL
+checkpoint and drop a subscription without sending EOSE or CLOSED.
 
 
 ## Binary location
