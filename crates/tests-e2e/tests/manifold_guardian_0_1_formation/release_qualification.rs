@@ -178,7 +178,7 @@ async fn run_scenario(
         None,
     )
     .await;
-    let mut daemons: Vec<Option<Child>> = daemons.into_iter().map(Some).collect();
+    let mut daemons: Vec<Option<Guardian>> = daemons.into_iter().map(Some).collect();
     offer_free_seats(&candidate_bin, &temp, n).await?;
     let formed_at = std::time::Instant::now();
     let invite = form_federation_of_size(

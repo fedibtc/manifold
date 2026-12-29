@@ -412,7 +412,7 @@ struct StuckMgs<'a> {
 
 impl StuckMgs<'_> {
     /// Stop `daemons`, if any still run, and start every MG again.
-    async fn restart(&self, daemons: Vec<Child>) -> anyhow::Result<Vec<Child>> {
+    async fn restart(&self, daemons: Vec<Guardian>) -> anyhow::Result<Vec<Guardian>> {
         if !daemons.is_empty() {
             shutdown_daemons(daemons).await?;
         }
@@ -538,7 +538,7 @@ async fn restart_daemons(
     iroh_overrides: &str,
     nostr: NostrEnv<'_>,
     count: usize,
-) -> anyhow::Result<Vec<Child>> {
+) -> anyhow::Result<Vec<Guardian>> {
     let mut daemons = Vec::with_capacity(count);
     for index in 0..count {
         let mut daemon = spawn_manifold_guardian(

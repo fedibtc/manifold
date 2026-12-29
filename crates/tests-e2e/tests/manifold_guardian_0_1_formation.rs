@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::env;
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
@@ -751,14 +751,14 @@ async fn run_seat_runtime_measurement() -> anyhow::Result<()> {
 /// Wait `settle`, then sample every MG's direct children each 30 s for
 /// five minutes and append the per-MG means to `out`.
 async fn measure_seat_processes(
-    daemons: &[Child],
+    daemons: &[Guardian],
     runtime: &str,
     settle: Duration,
     out: &Path,
 ) -> anyhow::Result<()> {
     eprintln!("{runtime}: settling for {}s", settle.as_secs());
     tokio::time::sleep(settle).await;
-    let pids: Vec<u32> = daemons.iter().filter_map(Child::id).collect();
+    let pids: Vec<u32> = daemons.iter().filter_map(|daemon| daemon.id()).collect();
     let mut sums = vec![[0_f64; 7]; pids.len()];
     let samples = 10;
     for _ in 0..samples {
@@ -2209,7 +2209,7 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
     state_dir: &Path,
     iroh_overrides: &str,
     invite: &str,
-    daemons: &mut Vec<Child>,
+    daemons: &mut Vec<Guardian>,
     locators: &[String],
     nostr: NostrEnv<'_>,
     upgrade_to: Option<&Path>,
@@ -2871,7 +2871,7 @@ async fn exercise_ecash_payout(
     invite: &str,
     source: &EcashPayoutSource<'_>,
     mint: MintGeneration,
-    daemons: &mut Vec<Child>,
+    daemons: &mut Vec<Guardian>,
 ) -> anyhow::Result<()> {
     let mg0_dir = temp.join("mg-0");
     let available = || source.available(manifold_guardian_bin, &mg0_dir);
@@ -2880,7 +2880,7 @@ async fn exercise_ecash_payout(
         before > 0,
         "the capped Lightning payout leaves ecash behind"
     );
-    let respawn = |daemons: &mut Vec<Child>| -> anyhow::Result<()> {
+    let respawn = |daemons: &mut Vec<Guardian>| -> anyhow::Result<()> {
         daemons.insert(
             0,
             spawn_manifold_guardian(
@@ -5605,7 +5605,7 @@ async fn exercise_removed_payment_federation_sweeps(
     payment_federation_id: &str,
     payment_mint: MintGeneration,
     replacement_invite: &str,
-    daemons: &mut Vec<Child>,
+    daemons: &mut Vec<Guardian>,
 ) -> anyhow::Result<()> {
     // The gateway defe runs is LDK-backed, and Fedimint's gateway announces
     // itself to Lightning v1 modules only when LND-backed: a v1 payment
@@ -6454,7 +6454,7 @@ async fn start_daemons(
     guardian_count: usize,
     nostr: Option<NostrEnv<'_>>,
     push_gateway_origin: Option<&str>,
-) -> (Vec<Child>, Vec<String>) {
+) -> (Vec<Guardian>, Vec<String>) {
     start_daemons_from(
         &vec![manifold_guardian_bin; guardian_count],
         temp,
@@ -6479,7 +6479,7 @@ async fn start_daemons_from(
     iroh_overrides: Option<&str>,
     nostr: Option<NostrEnv<'_>>,
     push_gateway_origin: Option<&str>,
-) -> (Vec<Child>, Vec<String>) {
+) -> (Vec<Guardian>, Vec<String>) {
     let guardian_count = manifold_guardian_bins.len();
     let mut starting = Vec::with_capacity(guardian_count);
     for (index, manifold_guardian_bin) in manifold_guardian_bins.iter().copied().enumerate() {
@@ -6538,8 +6538,90 @@ fn mg_e2e_temp_dir() -> anyhow::Result<PathBuf> {
         .keep())
 }
 
-async fn shutdown_daemons(daemons: Vec<Child>) -> anyhow::Result<()> {
-    for daemon in &daemons {
+/// A spawned Manifold Guardian and where its stderr goes, if to a file.
+struct Guardian {
+    child: Child,
+    log: Option<PathBuf>,
+}
+
+impl std::ops::Deref for Guardian {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for Guardian {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
+impl Guardian {
+    /// Its log's name and what the log says about its end, in one short line:
+    /// CI's summary of a failed try keeps 6 lines and 1000 characters, and the
+    /// log itself is gone after the run.
+    fn last_words(&self) -> String {
+        const LOG_TAIL: u64 = 64 * 1024;
+
+        let Some(log) = &self.log else {
+            return "it logs to the test's stderr".to_owned();
+        };
+        let read_tail = || -> std::io::Result<(Vec<u8>, bool)> {
+            let mut file = std::fs::File::open(log)?;
+            let start = file.metadata()?.len().saturating_sub(LOG_TAIL);
+            file.seek(SeekFrom::Start(start))?;
+            let mut tail = Vec::new();
+            file.read_to_end(&mut tail)?;
+            Ok((tail, start > 0))
+        };
+        let (tail, is_cut) = match read_tail() {
+            Ok(tail) => tail,
+            Err(error) => return format!("{}: {error}", log.display()),
+        };
+        let tail = String::from_utf8_lossy(&tail);
+        let lines: Vec<&str> = tail
+            .lines()
+            .skip(usize::from(is_cut))
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        // A panic or a C++ library's abort message isn't a log line, which
+        // starts with the year. After a panic comes its backtrace.
+        let printed: Vec<&str> = lines
+            .iter()
+            .copied()
+            // CI's summary drops a line that has the hint for a backtrace.
+            .filter(|line| !line.starts_with("20") && !line.contains("RUST_BACKTRACE"))
+            .collect();
+        let start = printed
+            .iter()
+            .rposition(|line| line.contains("panicked at"))
+            .unwrap_or(printed.len().saturating_sub(3));
+        let mut words: Vec<String> = printed[start..]
+            .iter()
+            .take(3)
+            .map(|line| line.trim().chars().take(130).collect())
+            .collect();
+        // A log line starts with two times and two levels, the guardian's own
+        // and the seat's, so of the last one its end says the most.
+        if let Some(last) = lines.last().filter(|line| line.starts_with("20")) {
+            let excess = last.chars().count().saturating_sub(130);
+            words.push(last.chars().skip(excess).collect());
+        }
+        let name = log.file_name().unwrap_or_default().display();
+        format!("{name} ends with: {}", words.join(" / "))
+    }
+}
+
+async fn shutdown_daemons(mut daemons: Vec<Guardian>) -> anyhow::Result<()> {
+    for daemon in &mut daemons {
+        if let Some(status) = daemon.try_wait().context("check Manifold Guardian")? {
+            anyhow::bail!(
+                "Manifold Guardian was gone before its shutdown, {status}; {}",
+                daemon.last_words()
+            );
+        }
         let pid = daemon
             .id()
             .context("Manifold Guardian process is still running")?;
@@ -6557,13 +6639,20 @@ async fn shutdown_daemons(daemons: Vec<Child>) -> anyhow::Result<()> {
         match tokio::time::timeout(Duration::from_secs(15), daemon.wait()).await {
             Ok(status) => {
                 let status = status.context("reap Manifold Guardian")?;
-                anyhow::ensure!(status.success(), "Manifold Guardian exited with {status}");
+                anyhow::ensure!(
+                    status.success(),
+                    "Manifold Guardian exited with {status}; {}",
+                    daemon.last_words()
+                );
                 Ok(())
             }
             Err(_) => {
                 let _ = daemon.start_kill();
                 let _ = daemon.wait().await;
-                anyhow::bail!("Manifold Guardian did not stop within 15 seconds after SIGINT")
+                anyhow::bail!(
+                    "Manifold Guardian did not stop within 15 seconds after SIGINT; {}",
+                    daemon.last_words()
+                )
             }
         }
     }))
@@ -6594,14 +6683,14 @@ struct NostrEnv<'a> {
 /// sandbox is discarded, the MG logs ERROR only, to the test's own stderr.
 const MG_E2E_LOG_FILES_ENV: &str = "MG_E2E_LOG_FILES";
 
-fn manifold_guardian_log(data_dir: &Path) -> std::io::Result<Stdio> {
-    if let Some(parent) = data_dir.parent() {
+fn manifold_guardian_log(log: &Path) -> std::io::Result<Stdio> {
+    if let Some(parent) = log.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(data_dir.with_extension("log"))?;
+        .open(log)?;
     Ok(Stdio::from(file))
 }
 
@@ -6616,7 +6705,7 @@ fn spawn_manifold_guardian(
     iroh_overrides: Option<&str>,
     nostr: Option<NostrEnv<'_>>,
     push_gateway_origin: Option<&str>,
-) -> std::io::Result<Child> {
+) -> std::io::Result<Guardian> {
     spawn_routed_manifold_guardian(
         manifold_guardian_bin,
         data_dir,
@@ -6649,7 +6738,7 @@ fn spawn_routed_manifold_guardian(
     push_gateway_origin: Option<&str>,
     mg_endpoints: Option<&str>,
     endpoint_bind: Option<&str>,
-) -> std::io::Result<Child> {
+) -> std::io::Result<Guardian> {
     let mut command = Command::new(manifold_guardian_bin);
     if let Some(mg_endpoints) = mg_endpoints {
         command.env(MG_ENDPOINT_ADDRS_ENV, mg_endpoints);
@@ -6677,12 +6766,14 @@ fn spawn_routed_manifold_guardian(
         .kill_on_drop(true);
     // Seven fedimintd children emit tens of MiB at INFO, which would swamp
     // the test's own output, so INFO goes to a file or not at all.
-    if env::var_os(MG_E2E_LOG_FILES_ENV).is_some() || data_dir.join(INFO_LOG_FILE_ENABLE).is_file()
-    {
+    let has_log_file = env::var_os(MG_E2E_LOG_FILES_ENV).is_some()
+        || data_dir.join(INFO_LOG_FILE_ENABLE).is_file();
+    let log = has_log_file.then(|| data_dir.with_extension("log"));
+    if let Some(log) = &log {
         command
             .env("RUST_LOG", "info")
             .env("NO_COLOR", "1")
-            .stderr(manifold_guardian_log(data_dir)?);
+            .stderr(manifold_guardian_log(log)?);
     } else {
         command.env("RUST_LOG", "error").stderr(Stdio::inherit());
     }
@@ -6743,10 +6834,11 @@ fn spawn_routed_manifold_guardian(
             command.env(name, data_dir.join(PAYOUT_CRASH_SEAM_REACHED));
         }
     }
-    command.spawn()
+    let child = command.spawn()?;
+    Ok(Guardian { child, log })
 }
 
-async fn read_locator(daemon: &mut Child, index: usize) -> anyhow::Result<String> {
+async fn read_locator(daemon: &mut Guardian, index: usize) -> anyhow::Result<String> {
     let stdout = daemon
         .stdout
         .take()
