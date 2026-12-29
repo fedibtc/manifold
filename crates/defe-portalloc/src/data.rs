@@ -81,7 +81,7 @@ impl<'a> LockedRoot<'a> {
     }
 
     fn data_file_path(&self) -> PathBuf {
-        self.path.join("defe-portalloc.json")
+        self.path.join("fm-portalloc.json")
     }
 
     fn ensure_locked(&self) -> anyhow::Result<()> {
@@ -106,4 +106,19 @@ impl<'a> LockedRoot<'a> {
         self.ensure_locked()?;
         util::store_json_pretty_to_file(&self.data_file_path(), data)
     }
+}
+
+#[test]
+fn ranges_that_fedimint_reserved_are_skipped() {
+    let dir = std::env::temp_dir().join(format!("defe-portalloc-test-{}", std::process::id()));
+    let mut data_dir = DataDir::new(&dir).expect("open");
+    // As `fedimint-portalloc` writes it.
+    let state = r#"{"next": 20000, "keys": {"20000": {"size": 500, "expires": 99999999999}}}"#;
+    fs::write(dir.join("fm-portalloc.json"), state).expect("write");
+
+    let port = data_dir
+        .with_lock(|root| Ok(root.load_data()?.get_free_port_range(1)))
+        .expect("allocate");
+    fs::remove_dir_all(&dir).expect("remove");
+    assert!(port >= 20_500, "{port} is in Fedimint's range");
 }

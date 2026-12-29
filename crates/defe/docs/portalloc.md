@@ -18,8 +18,10 @@ Keep the same high-level design unless there is a clear reason to simplify.
 - Use an advisory file lock.
 - Store reservations in JSON.
 - Check that candidate ports can bind before reserving them.
-- Default to a cache directory.
-- Allow override through `DEV_DEFE_PORTALLOC_DATA_DIR`.
+- Share Fedimint's directory, lock and state file, so that `devimint` federations on
+  the same machine never get the same ports. Keep the format the same.
+- Default to Fedimint's cache directory, `fm-portalloc`.
+- Allow override through `DEV_DEFE_PORTALLOC_DATA_DIR`, then `FM_PORTALLOC_DATA_DIR`.
 
 
 ## Port range

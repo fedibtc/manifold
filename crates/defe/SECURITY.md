@@ -17,8 +17,9 @@
   for cooperative same-user development and CI, not a sandbox: descendants
   retain the mapped user's authority and can interfere with the composer.
   Linux pidfds and enabled unprivileged user namespaces are required.
-- All `defe` servers sharing an IPv4 loopback namespace must share one
-  `DEV_DEFE_PORTALLOC_DATA_DIR` or be externally serialized. Independent
+- All `defe` servers and `devimint` federations sharing an IPv4 loopback namespace
+  must share one port allocation directory, as they do by default, or be externally
+  serialized. Independent
   ledgers are safe only with isolated network namespaces; otherwise servers can
   reserve identical startup ports and reach the wrong same-user test process.
   Nix CI enforces this within one test derivation graph through Linux network

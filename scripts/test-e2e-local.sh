@@ -79,8 +79,6 @@ ESPLORA_BIN=$(require_on_path esplora)
 # Same env contract as the `.#ci.<system>.tests` check phase. Explicit paths
 # (rather than the tests' PATH fallback) so a missing binary fails loudly
 # with the variable name in the message.
-export DEV_DEFE_PORTALLOC_DATA_DIR="${DEV_DEFE_PORTALLOC_DATA_DIR:-${TMPDIR:-/tmp}/defe-portalloc}"
-mkdir -p "$DEV_DEFE_PORTALLOC_DATA_DIR"
 export MG_E2E=1
 # A local run keeps a failed test's temp dir, so the MGs it spawns log at
 # INFO into files there. The Nix check discards its sandbox and keeps ERROR

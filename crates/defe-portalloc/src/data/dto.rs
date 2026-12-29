@@ -8,7 +8,8 @@ use socket2::{Domain, Socket, Type};
 /// The lowest port number to try.
 const LOW: u16 = 10_000;
 
-/// The highest port number to try.
+/// The end of the ports to try. No range goes past it: from 32,768 on, the
+/// kernel gives ports to outgoing connections.
 const HIGH: u16 = 32_000;
 
 type UnixTimestamp = u64;
@@ -51,11 +52,12 @@ impl Default for RootData {
 impl RootData {
     /// Find and reserve a free port range.
     pub(crate) fn get_free_port_range(&mut self, range_size: u16) -> u16 {
+        assert!(range_size <= HIGH - LOW, "no room for {range_size} ports");
         self.reclaim();
 
         let mut base_port: u16 = self.next;
         'retry: loop {
-            if base_port > HIGH {
+            if base_port > HIGH - range_size {
                 self.reclaim();
                 base_port = LOW;
             }
@@ -151,6 +153,16 @@ fn port_of_closed_connection_is_not_free() {
 
     TcpListener::bind(addr).expect("std takes the port again");
     assert!(!is_free(addr.port()));
+}
+
+#[test]
+fn ranges_end_below_the_highest_port() {
+    let mut data = RootData {
+        next: HIGH - 100,
+        ..Default::default()
+    };
+    let base = data.get_free_port_range(607);
+    assert!(base < HIGH - 607, "{base} is too high");
 }
 
 #[test]
