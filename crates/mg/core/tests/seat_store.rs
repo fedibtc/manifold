@@ -208,44 +208,54 @@ async fn fence_fails_fedimintd_database_open() {
 /// A crash after any durable step, and another after any step of the
 /// recovery, leaves the marker's store holding the seat's data; a clean
 /// settle then finishes the migration.
-async fn crash_at_every_step(to: SeatStore, expected_steps: &[Step]) {
-    let pairs = seed(3);
-    let mut recovery_crashes = 0;
+async fn crash_at_every_step(to: SeatStore, expected_steps: &'static [Step]) {
+    // The crashes share nothing, and each opens many databases: run them at
+    // the same time.
+    let mut runs = tokio::task::JoinSet::new();
     for crash_at in 0..=expected_steps.len() {
-        let root = tempfile::tempdir().unwrap();
-        let seat = SeatStorage::new(&process(root.path()), SeatNo(3));
-        seed_per_seat(&seat, &pairs).await;
-        let (global, shared) = open_shared(root.path()).await;
-        if to == SeatStore::PerSeat {
-            seat.migrate(&shared, SeatStore::Shared).await.unwrap();
-        }
-        let (steps, crashed) = crash_run(&seat, &shared, crash_at, 3, Some(to)).await;
+        runs.spawn(crash_at_step(to, expected_steps, crash_at));
+    }
+    let recovery_crashes: usize = runs.join_all().await.into_iter().sum();
+    assert!(recovery_crashes > expected_steps.len());
+}
+
+/// Returns how many crashes of the recovery it went through.
+async fn crash_at_step(to: SeatStore, expected_steps: &[Step], crash_at: usize) -> usize {
+    let pairs = seed(3);
+    let root = tempfile::tempdir().unwrap();
+    let seat = SeatStorage::new(&process(root.path()), SeatNo(3));
+    seed_per_seat(&seat, &pairs).await;
+    let (global, shared) = open_shared(root.path()).await;
+    if to == SeatStore::PerSeat {
+        seat.migrate(&shared, SeatStore::Shared).await.unwrap();
+    }
+    let (steps, crashed) = crash_run(&seat, &shared, crash_at, 3, Some(to)).await;
+    if !crashed {
+        // Only past the last step does the run finish, and then it took
+        // exactly these steps.
+        assert_eq!(crash_at, expected_steps.len());
+        assert_eq!(steps, expected_steps);
+        assert_settled_on(&seat, &global, to, &pairs).await;
+        return 0;
+    }
+    assert_eq!(steps, expected_steps[..=crash_at]);
+    assert_authoritative_holds(&seat, &shared, &pairs).await;
+
+    // Crash again at every step of the recovery, which the next startup
+    // runs by asking for the same store again.
+    let mut recovery_crashes = 0;
+    loop {
+        let (_, crashed) = crash_run(&seat, &shared, recovery_crashes, 3, Some(to)).await;
         if !crashed {
-            // Only past the last step does the run finish, and then it took
-            // exactly these steps.
-            assert_eq!(crash_at, expected_steps.len());
-            assert_eq!(steps, expected_steps);
-            assert_settled_on(&seat, &global, to, &pairs).await;
             break;
         }
-        assert_eq!(steps, expected_steps[..=crash_at]);
+        recovery_crashes += 1;
         assert_authoritative_holds(&seat, &shared, &pairs).await;
-
-        // Crash again at every step of the recovery, which the next startup
-        // runs by asking for the same store again.
-        for recovery_crash in 0.. {
-            let (_, crashed) = crash_run(&seat, &shared, recovery_crash, 3, Some(to)).await;
-            if !crashed {
-                break;
-            }
-            recovery_crashes += 1;
-            assert_authoritative_holds(&seat, &shared, &pairs).await;
-        }
-        assert_settled_on(&seat, &global, to, &pairs).await;
-        let (steps, _) = crash_run(&seat, &shared, 0, 3, None).await;
-        assert_eq!(steps, [], "a settled seat takes no steps");
     }
-    assert!(recovery_crashes > expected_steps.len());
+    assert_settled_on(&seat, &global, to, &pairs).await;
+    let (steps, _) = crash_run(&seat, &shared, 0, 3, None).await;
+    assert_eq!(steps, [], "a settled seat takes no steps");
+    recovery_crashes
 }
 
 #[tokio::test(flavor = "multi_thread")]

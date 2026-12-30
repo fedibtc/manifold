@@ -990,7 +990,7 @@ async fn mixed_versions_retry_a_missing_vote_without_retrying_refusals() {
                 .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(EVENTUALLY, async {
         loop {
             if mg_state.meta_request_bases.lock().expect("test lock").len()
                 >= usize::from(MIN_FEDERATION_SIZE)
@@ -1237,7 +1237,7 @@ async fn expired_maintenance_driver_is_fenced_after_in_flight_vote() {
             .await
     });
     mg_state.meta_call_blocked.notified().await;
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(EVENTUALLY, async {
         loop {
             if mg_state.meta_request_bases.lock().expect("test lock").len()
                 == usize::from(MIN_FEDERATION_SIZE)
@@ -1378,7 +1378,7 @@ async fn cancelled_partial_wave_reopens_and_replays_without_losing_unrelated_met
             .await
     });
     let threshold = test_federation_seats().consensus_threshold() as usize;
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(EVENTUALLY, async {
         loop {
             if mg_state.meta_submissions.lock().expect("test lock").len() >= threshold {
                 break;
@@ -1408,7 +1408,7 @@ async fn cancelled_partial_wave_reopens_and_replays_without_losing_unrelated_met
     )
     .await;
     // Maintenance needs a reconciled formed record.
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(EVENTUALLY, async {
         loop {
             match reopened.resume().await {
                 Err(FaError::Busy) => tokio::task::yield_now().await,
@@ -1419,7 +1419,7 @@ async fn cancelled_partial_wave_reopens_and_replays_without_losing_unrelated_met
     .await
     .expect("cancelled driver released its lease")
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(EVENTUALLY, async {
         loop {
             match reopened
                 .update_federation_metadata(

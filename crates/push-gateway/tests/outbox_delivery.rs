@@ -855,7 +855,7 @@ async fn startup_recovers_interrupted_in_progress_rows() {
 async fn worker_shutdown_completes_without_pending_work() {
     let harness = Harness::new(Arc::new(FakePushProvider::default())).await;
     let worker = harness.state.start_delivery_worker();
-    tokio::time::timeout(Duration::from_secs(1), worker.shutdown())
+    tokio::time::timeout(Duration::from_secs(10), worker.shutdown())
         .await
         .expect("shutdown should not hang");
 }

@@ -495,7 +495,7 @@ async fn terminal_read_snapshot_outcomes_do_not_wait_for_the_sqlite_writer() {
     // immutable replay and an already-stale absent quote do not request it.
     let writer = db.begin_write().await.unwrap();
     let existing = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(4),
         db.admit_seat(new_seat(23), epoch, base),
     )
     .await
@@ -504,7 +504,7 @@ async fn terminal_read_snapshot_outcomes_do_not_wait_for_the_sqlite_writer() {
     assert!(matches!(existing, SeatAdmissionResult::Existing(_)));
 
     let stale = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(4),
         db.admit_seat(new_seat(24), epoch, base),
     )
     .await

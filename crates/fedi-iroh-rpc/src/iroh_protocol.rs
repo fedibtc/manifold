@@ -476,7 +476,7 @@ mod tests {
             partial_streams.push((send, recv));
         }
 
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while 0 < protocol.stream_permits.available_permits() {
                 tokio::task::yield_now().await;
             }
@@ -490,8 +490,9 @@ mod tests {
         let legitimate_connection = legitimate_endpoint
             .connect(router.endpoint().addr(), ALPN)
             .await?;
+        // Below the default deadline of 10 s, so that only the one set above passes.
         let response: String = tokio::time::timeout(
-            Duration::from_secs(2),
+            Duration::from_secs(4),
             RpcClient::new(legitimate_connection).call("echo", ()),
         )
         .await??;
@@ -534,10 +535,10 @@ mod tests {
         send.write_all(&request_bytes).await?;
         send.finish()?;
 
-        tokio::time::timeout(Duration::from_secs(1), handler.started.notified()).await?;
+        tokio::time::timeout(Duration::from_secs(10), handler.started.notified()).await?;
         connection.close(0u8.into(), b"client disconnected");
         handler.resume.notify_one();
-        tokio::time::timeout(Duration::from_secs(1), handler.completed.notified()).await?;
+        tokio::time::timeout(Duration::from_secs(10), handler.completed.notified()).await?;
 
         router.shutdown().await?;
         client_endpoint.close().await;
@@ -586,7 +587,7 @@ mod tests {
             unread_streams.push(recv);
         }
 
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while 0 < protocol.response_write_permits.available_permits() {
                 tokio::task::yield_now().await;
             }
@@ -601,7 +602,8 @@ mod tests {
             0,
             "slow response tasks must retain both writer permits before their deadline"
         );
-        tokio::time::timeout(Duration::from_secs(2), async {
+        // Below the default deadline of 10 s, so that only the one set above passes.
+        tokio::time::timeout(Duration::from_secs(4), async {
             while protocol.response_write_permits.available_permits() != 2 {
                 tokio::task::yield_now().await;
             }

@@ -153,6 +153,8 @@ pub(crate) struct Store {
     max_journals_per_target: u16,
     /// Bounds on creating targets; `None` keeps only the global target bound.
     new_target_limit: Option<NewTargetLimit>,
+    /// `MAX_METRIC_STATE_SAMPLES`; only tests lower it.
+    max_metric_state_samples: i64,
     data_dir: PathBuf,
     #[cfg(test)]
     commit_hook: Option<std::sync::Arc<TestCommitHook>>,
@@ -209,6 +211,14 @@ impl Store {
             source_per_hour: i64::from(source_per_hour.get()),
             free_after_seconds: i64::try_from(free_after.as_secs()).unwrap_or(i64::MAX),
         });
+        self
+    }
+
+    /// Lowers the sample cap, which takes seconds to fill in a debug build.
+    #[cfg(test)]
+    fn limit_metric_state_samples(mut self, samples: i64) -> Self {
+        assert_eq!(self.max_metric_state_samples, MAX_METRIC_STATE_SAMPLES);
+        self.max_metric_state_samples = samples;
         self
     }
 
@@ -385,6 +395,7 @@ impl Store {
             lease_seconds,
             max_journals_per_target,
             new_target_limit: None,
+            max_metric_state_samples: MAX_METRIC_STATE_SAMPLES,
             data_dir,
             #[cfg(test)]
             commit_hook: None,
@@ -1117,7 +1128,7 @@ impl Store {
                 .unwrap_or((0, 0));
             let next_bytes = stored_bytes - old_bytes + row_bytes;
             let next_samples = stored_samples - old_samples + sample_count;
-            if next_bytes > MAX_METRIC_STATE_BYTES || next_samples > MAX_METRIC_STATE_SAMPLES {
+            if next_bytes > MAX_METRIC_STATE_BYTES || next_samples > self.max_metric_state_samples {
                 saturated = true;
                 continue;
             }
@@ -1476,7 +1487,7 @@ impl Store {
                 rejected = rejected.saturating_add(1);
                 continue;
             };
-            if next_samples > MAX_METRIC_STATE_SAMPLES || next_bytes > MAX_METRIC_STATE_BYTES {
+            if next_samples > self.max_metric_state_samples || next_bytes > MAX_METRIC_STATE_BYTES {
                 rejected = rejected.saturating_add(1);
                 continue;
             }
@@ -1515,177 +1526,18 @@ impl Store {
         })
     }
 
-    /// Load and revalidate bounded snapshots before a private scrape can expose them.
+    /// The snapshots of [`Self::metric_exposition`].
     #[cfg(test)]
-
     pub(crate) async fn metric_snapshots(
         &self,
         policy: &MetricsPolicy,
-        now_seconds: i64,
+        now: i64,
         now_ms: i64,
     ) -> Result<LoadedMetricSnapshots, StoreError> {
-        sqlx::query(
-            "DELETE FROM metric_snapshots WHERE target_id IN
-             (SELECT target_id FROM targets WHERE status!='active' OR lease_until <= ?)",
-        )
-        .bind(now_seconds)
-        .execute(&self.pool)
-        .await?;
-        let rows = sqlx::query(
-            "WITH active_targets AS (
-                 SELECT target_id,fman_pubkey,fman_name FROM targets
-                 WHERE status='active' AND lease_until > ?
-                 ORDER BY fman_pubkey,target_id LIMIT ?
-             ), candidates AS (
-                  SELECT t.target_id,t.fman_pubkey,t.fman_name,s.guardian_seat_id,s.federation_id,
-                         typeof(s.samples_json) AS samples_type,
-                         length(CAST(s.samples_json AS BLOB)) AS stored_bytes
-                   FROM metric_snapshots s JOIN active_targets t ON t.target_id=s.target_id
-                 ORDER BY t.fman_pubkey,t.target_id,s.guardian_seat_id LIMIT ?
-             ), evaluated AS (
-                 SELECT *,
-                        SUM(
-                            CASE WHEN samples_type='blob' AND stored_bytes <= ? THEN stored_bytes
-                                 ELSE 0 END
-                        ) OVER (
-                            ORDER BY fman_pubkey,target_id,guardian_seat_id
-                        ) AS cumulative_bytes
-                 FROM candidates
-             ), accepted AS (
-                  SELECT target_id,fman_pubkey,fman_name,guardian_seat_id,federation_id
-                 FROM evaluated
-                 WHERE samples_type='blob' AND stored_bytes <= ? AND cumulative_bytes <= ?
-             ), summary AS (
-                 SELECT COUNT(*) AS rejected_resources FROM evaluated
-                 WHERE samples_type!='blob' OR stored_bytes > ? OR cumulative_bytes > ?
-             )
-            SELECT summary.rejected_resources,accepted.target_id IS NULL AS no_accepted,
-                     accepted.fman_pubkey,accepted.fman_name,accepted.guardian_seat_id,
-                     accepted.federation_id,
-                    s.observed_at_ms,s.samples_json
-             FROM summary LEFT JOIN accepted ON true
-             LEFT JOIN metric_snapshots s
-                 ON s.target_id=accepted.target_id
-                AND s.guardian_seat_id=accepted.guardian_seat_id
-             ORDER BY accepted.fman_pubkey,accepted.target_id,accepted.guardian_seat_id",
-        )
-        .bind(now_seconds)
-        .bind(MAX_TARGETS)
-        .bind(MAX_METRIC_SNAPSHOT_ROWS)
-        .bind(4 * 1024 * 1024)
-        .bind(4 * 1024 * 1024)
-        .bind(MAX_METRIC_STATE_BYTES)
-        .bind(4 * 1024 * 1024)
-        .bind(MAX_METRIC_STATE_BYTES)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut snapshots = Vec::new();
-        let mut rejected = rows
-            .first()
-            .and_then(|row| row.try_get::<i64, _>("rejected_resources").ok())
-            .and_then(|count| usize::try_from(count).ok())
-            .unwrap_or(usize::MAX);
-        let mut sample_count = 0i64;
-        let mut sample_bytes = 0i64;
-        for row in rows {
-            if row.try_get::<i64, _>("no_accepted").unwrap_or(0) != 0 {
-                continue;
-            }
-            let loaded = (|| {
-                Ok::<_, sqlx::Error>((
-                    row.try_get::<Option<String>, _>("fman_pubkey")?,
-                    row.try_get::<Option<String>, _>("fman_name")?,
-                    row.try_get::<Option<String>, _>("guardian_seat_id")?,
-                    row.try_get::<Option<String>, _>("federation_id")?,
-                    row.try_get::<Option<i64>, _>("observed_at_ms")?,
-                    row.try_get::<Option<Vec<u8>>, _>("samples_json")?,
-                ))
-            })();
-            let Ok((
-                Some(mg_id),
-                Some(mg_name),
-                Some(guardian_seat_id),
-                Some(federation_id),
-                Some(observed_at_ms),
-                Some(samples_json),
-            )) = loaded
-            else {
-                rejected = rejected.saturating_add(1);
-                continue;
-            };
-            if observed_at_ms < 0 || observed_at_ms > now_ms {
-                rejected = rejected.saturating_add(1);
-                continue;
-            }
-            if !canonical_federation_id(&federation_id) {
-                rejected = rejected.saturating_add(1);
-                continue;
-            }
-            let samples: Vec<String> = match serde_json::from_slice(&samples_json) {
-                Ok(samples) => samples,
-                Err(_) => {
-                    rejected = rejected.saturating_add(1);
-                    continue;
-                }
-            };
-            if policy
-                .revalidate_persisted(
-                    &samples,
-                    MetricsIdentity {
-                        mg_id: &mg_id,
-                        mg_name: &mg_name,
-                        guardian_seat_id: &guardian_seat_id,
-                        federation_id: &federation_id,
-                    },
-                )
-                .is_err()
-            {
-                rejected = rejected.saturating_add(1);
-                continue;
-            }
-            let row_samples = match i64::try_from(samples.len()) {
-                Ok(count) => count,
-                Err(_) => {
-                    rejected = rejected.saturating_add(1);
-                    continue;
-                }
-            };
-            let row_bytes = samples.iter().try_fold(0i64, |total, sample| {
-                total
-                    .checked_add(i64::try_from(sample.len()).ok()?)?
-                    .checked_add(1)
-            });
-            let Some(row_bytes) = row_bytes else {
-                rejected = rejected.saturating_add(1);
-                continue;
-            };
-            let Some(next_samples) = sample_count.checked_add(row_samples) else {
-                rejected = rejected.saturating_add(1);
-                continue;
-            };
-            let Some(next_bytes) = sample_bytes.checked_add(row_bytes) else {
-                rejected = rejected.saturating_add(1);
-                continue;
-            };
-            if next_samples > MAX_METRIC_STATE_SAMPLES || next_bytes > MAX_METRIC_STATE_BYTES {
-                rejected = rejected.saturating_add(1);
-                continue;
-            }
-            sample_count = next_samples;
-            sample_bytes = next_bytes;
-            snapshots.push(MetricsSnapshot {
-                mg_id,
-                mg_name,
-                guardian_seat_id,
-                federation_id,
-                observed_at_ms,
-                samples,
-            });
-        }
-        Ok(LoadedMetricSnapshots {
-            snapshots,
-            rejected,
-        })
+        Ok(self
+            .metric_exposition(policy, now, now_ms, 0)
+            .await?
+            .snapshots)
     }
 
     /// Report remote freshness without coupling it to process readiness.
@@ -3644,7 +3496,7 @@ mod tests {
     #[tokio::test]
     async fn persisted_snapshot_load_enforces_the_aggregate_sample_cap() {
         let directory = tempfile::tempdir().unwrap();
-        let store = store(&directory).await;
+        let store = store(&directory).await.limit_metric_state_samples(30_000);
         store
             .reserve_auth(&auth("metrics", 100), 100)
             .await
@@ -3658,25 +3510,24 @@ mod tests {
             .await
             .unwrap();
         // Each peer snapshot holds 10,000 samples; one more than fits.
-        let seats = MAX_METRIC_STATE_SAMPLES / 10_000 + 1;
-        for index in 0..seats {
+        for index in 0..4 {
             let seat = format!("seat-{index:02}");
             insert_snapshot(&store, &seat, 100_000, &stored_peer_samples(&seat)).await;
         }
+        let load = async |store: &Store| {
+            let loaded = store
+                .metric_snapshots(&metrics_policy(), 101, 101_000)
+                .await
+                .unwrap();
+            let samples: usize = loaded.snapshots.iter().map(|s| s.samples.len()).sum();
+            (samples, loaded.rejected)
+        };
+        assert_eq!(load(&store).await, (30_000, 1));
 
-        let loaded = store
-            .metric_snapshots(&metrics_policy(), 101, 101_000)
-            .await
-            .unwrap();
-        assert_eq!(
-            loaded
-                .snapshots
-                .iter()
-                .map(|snapshot| snapshot.samples.len())
-                .sum::<usize>(),
-            usize::try_from(MAX_METRIC_STATE_SAMPLES).unwrap()
-        );
-        assert_eq!(loaded.rejected, 1);
+        // One sample less, and the third snapshot no longer fits.
+        let mut lower = store;
+        lower.max_metric_state_samples -= 1;
+        assert_eq!(load(&lower).await, (20_000, 2));
     }
 
     /// Renders the private exposition through the production store view.
@@ -4003,7 +3854,10 @@ mod tests {
     #[tokio::test]
     async fn saturated_commit_refreshes_existing_seats_and_skips_what_does_not_fit() {
         let directory = tempfile::tempdir().unwrap();
-        let store = store(&directory).await;
+        let sample_cap = 40_000;
+        let store = store(&directory)
+            .await
+            .limit_metric_state_samples(sample_cap);
         store
             .reserve_auth(&auth("metrics", 100), 100)
             .await
@@ -4027,7 +3881,7 @@ mod tests {
             .unwrap()
             .unwrap();
         // Fill the store to 10,000 samples below the cap, plus seat "aa" with 2.
-        let full_seats = MAX_METRIC_STATE_SAMPLES / 10_000 - 1;
+        let full_seats = sample_cap / 10_000 - 1;
         let mut listed = running(&["aa", "new"]).unwrap();
         for index in 0..full_seats {
             let seat = format!("seat-{index:02}");
@@ -4085,10 +3939,10 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .unwrap();
-        assert!(total <= MAX_METRIC_STATE_SAMPLES);
+        assert!(total <= sample_cap);
 
         // A same-size refresh of a stored seat always fits, even near the cap.
-        assert!(MAX_METRIC_STATE_SAMPLES - total < 6_000);
+        assert!(sample_cap - total < 6_000);
         assert_eq!(
             store
                 .commit_metrics(

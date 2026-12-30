@@ -265,7 +265,13 @@ impl Db {
             // to external parties — signed commitments already sent to an
             // FA, and monotone counter updates that make refusals permanent —
             // and must survive power loss (ARCH-manifold-guardian-storage).
-            .synchronous(SqliteSynchronous::Full)
+            // Unit tests lose no power, and their thousands of commits would
+            // wait for a busy disk.
+            .synchronous(if cfg!(test) {
+                SqliteSynchronous::Off
+            } else {
+                SqliteSynchronous::Full
+            })
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new().connect_with(options).await?;
 

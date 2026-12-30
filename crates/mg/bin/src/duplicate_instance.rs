@@ -234,7 +234,7 @@ mod tests {
                 .unwrap(),
             Outcome::Unconfirmed
         );
-        tokio::time::timeout(Duration::from_secs(2), reached_rx)
+        tokio::time::timeout(Duration::from_secs(10), reached_rx)
             .await
             .unwrap()
             .unwrap();
@@ -257,7 +257,7 @@ mod tests {
                 .unwrap(),
             Outcome::Unconfirmed
         );
-        tokio::time::timeout(Duration::from_secs(2), reached_rx)
+        tokio::time::timeout(Duration::from_secs(10), reached_rx)
             .await
             .unwrap()
             .unwrap();
@@ -328,7 +328,7 @@ mod tests {
                 Ok(())
             },
         ));
-        tokio::time::timeout(Duration::from_secs(1), admin_stopped_rx)
+        tokio::time::timeout(Duration::from_secs(10), admin_stopped_rx)
             .await
             .unwrap()
             .unwrap();

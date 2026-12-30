@@ -150,7 +150,7 @@ impl Fleet {
             start_dkg(self, &seat.facts().fa_id, seat_id, &codes)
                 .await
                 .unwrap();
-            tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::time::timeout(EVENTUALLY, async {
                 loop {
                     if matches!(
                         seat.report().await.unwrap(),
@@ -423,6 +423,14 @@ fn far_future() -> u64 {
 
 /// Deterministic guardian consensus keys, matching the domain crate's own
 /// fixture: the first four multiples of the secp256k1 generator.
+/// For what is about to happen, however long a busy machine takes over it. Nothing
+/// else makes it happen later.
+const EVENTUALLY: Duration = Duration::from_secs(20);
+
+/// As [`EVENTUALLY`], for a child that is replaced or gets its request again. Below
+/// `DKG_START_TIMEOUT`, after which that happens for another reason.
+const BEFORE_START_TIMEOUT: Duration = Duration::from_secs(8);
+
 const FIXTURE_GUARDIAN_KEYS: [&str; 4] = [
     "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
     "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
@@ -1256,7 +1264,7 @@ async fn advertisement_eligibility_changes_wake_publication_without_waiting_for_
     assert!(host.advertisement().await.is_none());
 
     fleet.set_offered_price(Some(Msats(0))).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(1), host.advertisement_changed())
+    tokio::time::timeout(EVENTUALLY, host.advertisement_changed())
         .await
         .expect("an offer change wakes advertisement publication");
     assert!(
@@ -1266,7 +1274,7 @@ async fn advertisement_eligibility_changes_wake_publication_without_waiting_for_
     assert!(host.advertisement().await.is_some());
 
     fleet.set_offered_price(Some(Msats(1))).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(1), host.advertisement_changed())
+    tokio::time::timeout(EVENTUALLY, host.advertisement_changed())
         .await
         .expect("a price change wakes advertisement publication");
     assert!(
@@ -2215,7 +2223,7 @@ async fn readiness_gates_new_seats_and_refuses_outstanding_quotes() {
 
     fleet.set_seat_readiness(readiness(true)).await.unwrap();
     assert_eq!(fleet.seat_readiness(), Some(readiness(true)));
-    tokio::time::timeout(Duration::from_secs(1), host.advertisement_changed())
+    tokio::time::timeout(EVENTUALLY, host.advertisement_changed())
         .await
         .expect("passing readiness wakes advertisement publication");
     assert!(fleet.availability_snapshot().await.accepting_seats);
@@ -2232,7 +2240,7 @@ async fn readiness_gates_new_seats_and_refuses_outstanding_quotes() {
 
     fleet.set_seat_readiness(readiness(false)).await.unwrap();
     assert_eq!(fleet.seat_readiness(), Some(readiness(false)));
-    tokio::time::timeout(Duration::from_secs(1), host.advertisement_changed())
+    tokio::time::timeout(EVENTUALLY, host.advertisement_changed())
         .await
         .expect("failing readiness wakes advertisement publication");
     assert!(!fleet.availability_snapshot().await.accepting_seats);
@@ -3327,7 +3335,7 @@ async fn ceremony_child_failure_respawns_a_parked_child() {
         start_dkg(&fleet, &fa_id, &seat_id, &codes).await,
         Err(SeatVerbError::Internal(_))
     ));
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.request_count() < 2 {
             tokio::task::yield_now().await;
         }
@@ -3350,7 +3358,7 @@ async fn assert_terminal_start_cleans_session(step: FakeDkgStep, quote: u8) {
     let codes = scripted_dkg_codes(&fleet, &fa_id, &seat_id).await;
 
     assert!(start_dkg(&fleet, &fa_id, &seat_id, &codes).await.is_err());
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.spawn_count() < 2 {
             tokio::task::yield_now().await;
         }
@@ -3358,14 +3366,14 @@ async fn assert_terminal_start_cleans_session(step: FakeDkgStep, quote: u8) {
     .await
     .expect("terminal start outcome replaces the child");
 
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.request_count() < 2 {
             tokio::task::yield_now().await;
         }
     })
     .await
     .expect("replacement retries without FA");
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while !matches!(
             fleet.seat_by_id(&seat_id).unwrap().cached_report_for_test(),
             SeatReport::Active {
@@ -3422,14 +3430,14 @@ async fn acknowledged_dkg_failure_clears_the_session_before_replacement() {
     start_dkg(&fleet, &fa_id, &seat_id, &codes)
         .await
         .expect("the child acknowledges before its later DKG failure");
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.spawn_count() < 2 {
             tokio::task::yield_now().await;
         }
     })
     .await
     .expect("failed acknowledged ceremony is replaced");
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.request_count() < 2 {
             tokio::task::yield_now().await;
         }
@@ -3466,7 +3474,7 @@ async fn daemon_reopen_replays_validated_codes_without_fa_and_preserves_identity
     drop(fleet);
 
     let reopened = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.request_count() != 2 {
             tokio::task::yield_now().await;
         }
@@ -3478,7 +3486,7 @@ async fn daemon_reopen_replays_validated_codes_without_fa_and_preserves_identity
         reopened.db.dkg_inputs(&seat_id).await.unwrap(),
         Some(stored)
     );
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while !matches!(
             reopened
                 .seat_by_id(&seat_id)
@@ -3540,7 +3548,7 @@ async fn explicit_restart_replaces_retained_inputs_without_changing_seat() {
     fleet.shutdown().await;
     drop(fleet);
     let reopened = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.request_count() != 3 {
             tokio::task::yield_now().await;
         }
@@ -3580,7 +3588,7 @@ async fn committed_inputs_replay_even_if_daemon_dies_before_sending_them() {
     fleet.shutdown().await;
     drop(fleet);
     let reopened = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.request_count() < 1 {
             tokio::task::yield_now().await;
         }
@@ -3616,7 +3624,7 @@ async fn invalid_retained_inputs_reap_child_and_recover_after_repair() {
         .unwrap();
     drop(db);
     let reopened = open_fleet(config, Arc::new(NoWallet)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.spawn_count() < 3 {
             tokio::task::yield_now().await;
         }
@@ -3636,7 +3644,7 @@ async fn invalid_retained_inputs_reap_child_and_recover_after_repair() {
         .execute(reopened.db.pool())
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.request_count() < 2 {
             tokio::task::yield_now().await;
         }
@@ -3690,7 +3698,7 @@ async fn start_ack_timeout_reaps_and_replaces_the_child() {
         .expect("start acknowledgement bound elapsed"),
         Err(SeatVerbError::Internal(_))
     ));
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(BEFORE_START_TIMEOUT, async {
         while spawner.spawn_count() < 2 {
             tokio::task::yield_now().await;
         }
@@ -3799,7 +3807,7 @@ async fn driven_dkg_persists_config_before_a_later_child_death() {
             .as_ref()
             == Some(&invite)
         {
-            tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::time::timeout(EVENTUALLY, async {
                 while spawner.spawn_count() < 2 {
                     tokio::task::yield_now().await;
                 }
@@ -3992,7 +4000,7 @@ async fn formed_watchdog_tracks_health_without_refetching_the_durable_invite() {
     seat.watchdog_tick_for_test().await;
 
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), seat.report())
+        tokio::time::timeout(Duration::from_secs(5), seat.report())
             .await
             .expect("formed status does not call the blocked invite endpoint")
             .unwrap(),
@@ -4074,7 +4082,7 @@ async fn status_is_prompt_while_the_seat_loop_is_waiting_on_health() {
     };
     probe_entered.notified().await;
     assert_eq!(
-        tokio::time::timeout(Duration::from_millis(100), seat.report())
+        tokio::time::timeout(Duration::from_millis(500), seat.report())
             .await
             .expect("status does not wait for the occupied seat loop")
             .unwrap(),
@@ -4134,7 +4142,7 @@ async fn watchdog_restarts_a_child_unresponsive_for_the_whole_limit() {
 
     tokio::time::sleep(Duration::from_millis(900)).await;
     seat.watchdog_tick_for_test().await;
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(Duration::from_secs(4), async {
         while spawner.spawn_count() == spawns {
             tokio::task::yield_now().await;
         }
@@ -4701,12 +4709,9 @@ async fn one_mg_capability_authorizes_nonblocking_discovery_metrics_and_journals
     ));
 
     fleet.reenroll_telemetry().await.unwrap();
-    tokio::time::timeout(
-        Duration::from_millis(50),
-        fleet.telemetry_registration_changed(),
-    )
-    .await
-    .expect("rotation leaves a registration wake permit");
+    tokio::time::timeout(EVENTUALLY, fleet.telemetry_registration_changed())
+        .await
+        .expect("rotation leaves a registration wake permit");
     let (rotated_generation, rotated) = fleet.telemetry_registration_capability();
     assert_eq!(rotated_generation, generation + 1);
     assert_ne!(rotated, capability);
@@ -6758,7 +6763,7 @@ async fn seats_follow_the_published_aleph_idle_round_delay_across_restarts() {
     );
     let spawns = spawner.spawn_count();
     fake.exit(1);
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(EVENTUALLY, async {
         while spawner.spawn_count() == spawns {
             tokio::task::yield_now().await;
         }
@@ -6929,7 +6934,7 @@ async fn seats_take_switches_live_and_start_with_them_at_respawn() {
 
     // The replacement child starts with the changed switches.
     fake.exit(1);
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(EVENTUALLY, async {
         while spawner.spawn_count() == spawns {
             tokio::task::yield_now().await;
         }

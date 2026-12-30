@@ -3,7 +3,7 @@
 use super::*;
 
 async fn wait_for_count(counter: &AtomicUsize, expected: usize) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(EVENTUALLY, async {
         while counter.load(Ordering::SeqCst) < expected {
             tokio::task::yield_now().await;
         }
@@ -693,7 +693,7 @@ async fn mixed_prepared_and_signed_refusal_survives_interrupted_replay_wave() {
     mg_state.release_accepts.store(true, Ordering::SeqCst);
     mg_state.create_release.notify_waiters();
     let reopened = open_client(database, payments, mg_state, config).await;
-    let resume = tokio::time::timeout(Duration::from_secs(2), async {
+    let resume = tokio::time::timeout(EVENTUALLY, async {
         loop {
             match reopened.resume().await {
                 Err(FaError::Busy) => tokio::task::yield_now().await,

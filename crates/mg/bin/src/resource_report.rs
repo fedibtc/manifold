@@ -431,22 +431,20 @@ mod tests {
     #[test]
     fn counts_cpu_time_of_every_thread() {
         let ticks = super::clock_ticks_per_second().expect("Linux has a clock tick rate");
-        let cpu_us = || {
-            let stat = std::fs::read_to_string("/proc/self/stat").expect("procfs");
+        let cpu_us = move |stat: &str| {
+            let stat = std::fs::read_to_string(stat).expect("procfs");
             ProcessCpu::parse(&stat)
                 .and_then(|cpu| cpu.micros(ticks))
                 .expect("valid stat")
         };
-        let before = cpu_us();
+        let before = cpu_us("/proc/self/stat");
         // Burn CPU only on threads that exit before the second sample. A
         // reading of the main thread alone would not grow.
         let workers: Vec<_> = (0..2)
             .map(|_| {
-                std::thread::spawn(|| {
-                    let start = std::time::Instant::now();
-                    while start.elapsed() < std::time::Duration::from_millis(300) {
-                        std::hint::black_box(0u64);
-                    }
+                std::thread::spawn(move || {
+                    // CPU time, not real time: a busy machine gives a thread little.
+                    while cpu_us("/proc/thread-self/stat") < 100_000 {}
                 })
             })
             .collect();
@@ -454,8 +452,8 @@ mod tests {
             worker.join().expect("worker thread");
         }
         assert!(
-            cpu_us() - before >= 100_000,
-            "two exited threads burned up to 600 ms of CPU"
+            cpu_us("/proc/self/stat") - before >= 150_000,
+            "two exited threads burned 100 ms of CPU each"
         );
     }
 

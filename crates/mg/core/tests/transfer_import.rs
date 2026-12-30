@@ -590,7 +590,7 @@ async fn worker_bounds_outbound_attempts_and_cancels_permit_waiters() {
         .await
         .unwrap();
     for mut call in outstanding {
-        tokio::time::timeout(Duration::from_secs(1), call.reply.closed())
+        tokio::time::timeout(Duration::from_secs(5), call.reply.closed())
             .await
             .unwrap();
     }

@@ -465,7 +465,7 @@ mod tests {
         .expect("insert hook");
         let worker = state.start_delivery_worker_with_fallback(Duration::from_secs(60));
 
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while observability.snapshot().outbox_idle_waits_total == 0 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }

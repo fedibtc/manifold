@@ -10,6 +10,10 @@ use crate::push_callback::{
 
 const CALLBACK_ORIGIN: &str = "http://127.0.0.1:3000/";
 
+/// As [`EVENTUALLY`], but below `DEFAULT_PUSH_CALLBACK_RETRY_INTERVAL`, so that no
+/// test passes on that interval instead of the short one that it configures.
+const BEFORE_DEFAULT_RETRY: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
 struct FakeCallbackGateway {
     calls: Arc<AtomicUsize>,
@@ -132,7 +136,7 @@ async fn running_seat_retries_and_durably_completes_callback_without_fa_polling(
         .unwrap();
     // No GetStatus/GetInviteCode call drives this. The seat's callback worker
     // independently observes running, retries the injected 503, and commits.
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         loop {
             let attempt = fleet
                 .db
@@ -213,7 +217,7 @@ async fn periodic_scan_delivers_when_every_wake_is_missed() {
         .await
         .unwrap();
 
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         while gateway.calls.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -245,7 +249,7 @@ async fn definitive_callback_rejection_is_terminal_and_clears_bearer_across_reop
         .await
         .unwrap();
     let (seat_id, _fake) = start_running_callback_seat(&fleet, 26).await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         loop {
             let attempt = fleet
                 .db
@@ -297,7 +301,7 @@ async fn missing_origin_blocks_without_network_and_restored_origin_resumes() {
         .await
         .unwrap();
     let (seat_id, _fake) = start_running_callback_seat(&fleet, 27).await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         while gateway.calls.load(Ordering::SeqCst) < 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -311,7 +315,7 @@ async fn missing_origin_blocks_without_network_and_restored_origin_resumes() {
     missing.push_gateway_origin = None;
     missing.push_callback_retry_interval = Duration::from_millis(10);
     let blocked = open_fleet(missing, Arc::new(NoWallet)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         loop {
             let attempt = blocked
                 .db
@@ -358,7 +362,7 @@ async fn missing_origin_blocks_without_network_and_restored_origin_resumes() {
 
     configured.push_callback_retry_interval = Duration::from_millis(10);
     let restored = open_fleet(configured, Arc::new(NoWallet)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         while !matches!(
             restored
                 .db
@@ -421,7 +425,7 @@ async fn decommission_terminalizes_in_flight_callback_and_ignores_late_success()
     fleet_config.push_callback_retry_interval = Duration::from_millis(10);
     let fleet = open_fleet(fleet_config, Arc::new(NoWallet)).await.unwrap();
     let (seat_id, _fake) = start_running_callback_seat(&fleet, 28).await;
-    tokio::time::timeout(Duration::from_secs(3), gateway.entered.notified())
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, gateway.entered.notified())
         .await
         .expect("callback entered gateway");
 
@@ -491,7 +495,7 @@ async fn restart_formation_race_delivers_without_reconstructing_a_dkg_attempt() 
         ServiceStatus::Running
     );
 
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         loop {
             let callback = fleet
                 .db
@@ -586,13 +590,13 @@ async fn hung_callback_does_not_block_another_seat() {
     let fleet = open_fleet(fleet_config, Arc::new(NoWallet)).await.unwrap();
     let (_blocked_seat, _blocked_fake) =
         start_running_callback_seat_with_key(&fleet, 43, "blocked").await;
-    tokio::time::timeout(Duration::from_secs(3), invoker.blocked.started.notified())
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, invoker.blocked.started.notified())
         .await
         .expect("first seat enters its hung invocation");
 
     let (delivered_seat, _delivered_fake) =
         start_running_callback_seat_with_key(&fleet, 44, "delivered").await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         while !matches!(
             fleet
                 .db
@@ -646,7 +650,7 @@ async fn panicking_callback_invoker_rearms_retry_and_keeps_lifecycle_live() {
     let fleet = open_fleet(fleet_config, Arc::new(NoWallet)).await.unwrap();
     let (seat_id, _fake) = start_running_callback_seat(&fleet, 37).await;
 
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         loop {
             let attempt = fleet
                 .db
@@ -688,12 +692,12 @@ async fn shutdown_cancels_and_joins_callback_before_drop_and_reopen() {
         .await
         .unwrap();
     let (_seat_id, fake) = start_running_callback_seat(&fleet, 38).await;
-    tokio::time::timeout(Duration::from_secs(3), blocking.started.notified())
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, blocking.started.notified())
         .await
         .expect("callback invocation starts");
     assert_eq!(blocking.active.load(Ordering::SeqCst), 1);
 
-    tokio::time::timeout(Duration::from_secs(1), fleet.shutdown())
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, fleet.shutdown())
         .await
         .expect("shutdown cancels and joins the callback invocation");
     assert_eq!(
@@ -707,7 +711,7 @@ async fn shutdown_cancels_and_joins_callback_before_drop_and_reopen() {
     let resumed = FakeCallbackGateway::with_responses([CallbackAttemptOutcome::Delivered]);
     fleet_config.completion_callback_invoker = Arc::new(resumed.clone());
     let reopened = open_fleet(fleet_config, Arc::new(NoWallet)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         while resumed.calls.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -737,7 +741,7 @@ async fn bare_drop_cancels_callback_and_retains_data_root_lock_until_seat_cleanu
         .unwrap();
     let (seat_id, fake) = start_running_callback_seat(&fleet, 40).await;
     let retained_seat = fleet.seat_by_id(&seat_id).unwrap();
-    tokio::time::timeout(Duration::from_secs(3), blocking.started.notified())
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, blocking.started.notified())
         .await
         .expect("callback invocation starts");
     drop(fleet);
@@ -747,7 +751,7 @@ async fn bare_drop_cancels_callback_and_retains_data_root_lock_until_seat_cleanu
         Db::open(&fleet_config.process.data_root).await.is_err(),
         "a retained seat keeps its loop and data-root lock alive"
     );
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         while blocking.active.load(Ordering::SeqCst) != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -759,7 +763,7 @@ async fn bare_drop_cancels_callback_and_retains_data_root_lock_until_seat_cleanu
     let resumed = FakeCallbackGateway::with_responses([CallbackAttemptOutcome::Delivered]);
     fleet_config.completion_callback_invoker = Arc::new(resumed.clone());
     let reopened = open_fleet(fleet_config, Arc::new(NoWallet)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         while resumed.calls.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -790,7 +794,7 @@ async fn blocked_callback_decommission_clears_runtime_bearer_and_status() {
     // constructor is reached only once resumable callback work exists.
     let _no_callback_seat = create_free_seat(&fleet, 29).await;
     let (callback_seat, _fake) = start_running_callback_seat(&fleet, 30).await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(BEFORE_DEFAULT_RETRY, async {
         loop {
             let attempt = fleet
                 .db

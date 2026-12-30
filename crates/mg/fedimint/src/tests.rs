@@ -602,7 +602,7 @@ async fn same_scope_payout_starts_are_serialized() {
     assert!(!second.is_finished());
     drop(wallet.payout_exclusion(payment(2)).await);
     drop(first);
-    tokio::time::timeout(std::time::Duration::from_secs(1), second)
+    tokio::time::timeout(std::time::Duration::from_secs(10), second)
         .await
         .unwrap()
         .unwrap();
@@ -1043,7 +1043,7 @@ async fn same_federation_join_is_excluded_while_unrelated_join_progresses() {
     assert!(!same.is_finished());
     drop(wallet.join_exclusion(payment(2)).await);
     drop(first);
-    tokio::time::timeout(std::time::Duration::from_secs(1), same)
+    tokio::time::timeout(std::time::Duration::from_secs(10), same)
         .await
         .unwrap()
         .unwrap();

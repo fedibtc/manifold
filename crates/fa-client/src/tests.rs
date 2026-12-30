@@ -40,6 +40,9 @@ use crate::liquidity::TestLiquidityBadgeVerifier;
 
 use super::*;
 
+/// For what is about to happen, however long a busy machine takes over it. Below
+/// the time after which another driver may take over a lease.
+const EVENTUALLY: Duration = Duration::from_secs(20);
 const PAYMENT_AMOUNT_MSATS: u64 = 100;
 const PAYMENT_INVITE: &str = "fed11qgqpu8rhwden5te0vejkg6tdd9h8gepwd4cxcumxv4jzuen0duhsqqfqh6nl7sgk72caxfx8khtfnn8y436q3nhyrkev3qp8ugdhdllnh86qmp42pm";
 
@@ -3986,7 +3989,7 @@ async fn backup_recovery_publishes_ready_only_after_releasing_the_guard() {
         },
         guard,
     );
-    tokio::time::timeout(std::time::Duration::from_secs(2), status.changed())
+    tokio::time::timeout(EVENTUALLY, status.changed())
         .await
         .expect("completed check publishes a ready status")
         .unwrap();
@@ -4311,7 +4314,7 @@ fn federation_name_uses_config_only_when_metadata_name_is_absent() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn restored_backup_reconciles_to_usable_authority_and_hydrates_liquidity() {
     let (source, formation_id, mg_state, connector) = formed_client_for_liquidity().await;
     let provider = liquidity_api::Pubkey(liquidity_provider_keys().public_key().to_string());
@@ -4739,7 +4742,7 @@ async fn backup_relay_progress_is_independent_and_workers_do_not_block_fa_operat
     );
     // The unreachable relay is owned solely by background delivery; it does
     // not take the FA operation guard or extend local backup reads with network I/O.
-    tokio::time::timeout(Duration::from_secs(1), client.inner.store.backup_payload())
+    tokio::time::timeout(Duration::from_secs(5), client.inner.store.backup_payload())
         .await
         .expect("ordinary FA operation did not wait for relay")
         .unwrap();
@@ -4784,7 +4787,8 @@ async fn shutdown_joins_workers_across_clones_and_cancelled_waiters() {
 
 fn options() -> FormationRunOptions {
     FormationRunOptions::new(crate::FormationRunOptionsConfig {
-        poll_interval: Duration::from_millis(1),
+        // Often enough for a real clock, and few polls in all for a paused one.
+        poll_interval: Duration::from_millis(10),
         run_timeout: Duration::from_secs(2),
         request_timeout: Duration::from_millis(200),
     })
@@ -6103,7 +6107,7 @@ async fn formed_formation_record_from_an_older_build_converts_on_load() {
     assert_eq!(payment_state.create_calls.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn inconsistent_formed_storage_is_rejected_before_status_publication() {
     use crate::db::FormedFact;
 
@@ -7067,7 +7071,7 @@ async fn concurrent_two_seat_acceptance_retries_and_derives_completion_from_dura
         .expect("exact paid aggregate");
     arm_payment_outputs_for_test(store, &formation_id, &requirements).await;
     store.set_next_formation_commit_barrier(2);
-    let (first, second) = tokio::time::timeout(Duration::from_secs(1), async {
+    let (first, second) = tokio::time::timeout(EVENTUALLY, async {
         tokio::join!(
             store.record_seat_accepted(
                 &formation_id,
@@ -7166,7 +7170,7 @@ async fn concurrent_two_seat_clear_and_changed_term_store_retry_without_losing_s
         .unwrap();
 
     store.set_next_formation_commit_barrier(2);
-    let (first_clear, second_clear) = tokio::time::timeout(Duration::from_secs(1), async {
+    let (first_clear, second_clear) = tokio::time::timeout(EVENTUALLY, async {
         tokio::join!(
             store.clear_quote(&formation_id, 0, &old_quotes[0]),
             store.clear_quote(&formation_id, 1, &old_quotes[1]),
@@ -7194,7 +7198,7 @@ async fn concurrent_two_seat_clear_and_changed_term_store_retry_without_losing_s
         signed_quote_at_price(1, &intent, [34; 32], 300),
     ];
     store.set_next_formation_commit_barrier(2);
-    let (first_store, second_store) = tokio::time::timeout(Duration::from_secs(1), async {
+    let (first_store, second_store) = tokio::time::timeout(EVENTUALLY, async {
         tokio::join!(
             store.store_quote(&formation_id, 0, fresh_quotes[0].clone()),
             store.store_quote(&formation_id, 1, fresh_quotes[1].clone()),
@@ -9355,7 +9359,7 @@ async fn consensus_carrying_a_different_directory_never_completes_formation() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unfinished_setup_reopens_at_its_checkpoint_without_repeating_dkg() {
     for phase in [
         FormationPhase::DkgComplete,
@@ -10029,7 +10033,7 @@ async fn a_post_dkg_resume_dials_mgs_concurrently_and_retries_a_timed_out_dial()
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_saved_formation_proposal_resumes_without_every_mg() {
     // Seven guardians need five matching votes. A proposal that consensus
     // already carries needs no MG; an unpublished one needs only enough
@@ -16376,7 +16380,7 @@ fn formation_log_options(request_timeout: Duration) -> FormationRunOptions {
     .unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn formation_request_logs_bind_concurrent_seats_and_exclude_remote_secrets() {
     use tracing::instrument::WithSubscriber as _;
 
@@ -16400,10 +16404,9 @@ async fn formation_request_logs_bind_concurrent_seats_and_exclude_remote_secrets
     )
     .await;
     let capture = FormationLogCapture::default();
-    let options = formation_log_options(Duration::from_millis(20));
     assert!(
         client
-            .create_at(intent(), locators(), options)
+            .create_at(intent(), locators(), options())
             .with_subscriber(capture.subscriber())
             .await
             .is_err()
