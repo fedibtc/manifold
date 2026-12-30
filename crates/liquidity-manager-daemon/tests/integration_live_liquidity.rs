@@ -16,6 +16,7 @@ const GATEWAY_TARGET_MODULE_KINDS: &[&str] = &["wallet", "mint", "ln"];
 const STABILITY_TARGET_MODULE_KINDS: &[&str] =
     &["wallet", "mint", "ln", STABILITY_POOL_MODULE_KIND];
 
+use std::io::Write as _;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -76,6 +77,23 @@ const TOP_UP_BTC: f64 = 1.0;
 const ONE_ALLOCATION_BTC: f64 = 0.015;
 const FEDIMINT_FINALITY_BLOCKS: u32 = 11;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long an allocation may take to reach its first wallet operation.
+///
+/// Most of it is thought to be the search for the target federation's first
+/// walletv2 deposit address. Only one index in 65,536 gives a valid address, and
+/// the client tries them one by one on one thread. The federation's keys are new
+/// in every run, so the length of the search is luck: about 5 s of CPU on
+/// average, 7 to 14 s of time on a busy machine. If the average is 14 s, one
+/// search in 70 takes over 60 s and one in 5,000 over 120 s. nextest ends the
+/// whole test at 180 s, so a hang still fails here first, with the allocation's
+/// state.
+const FIRST_WALLET_OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A file that collects how long these waits took, one line each. CI's
+/// `watch_hangs.py` sets it and prints them, because nextest hides the output
+/// of tests that pass.
+const WALLET_OPERATION_WAITS_FILE_ENV: &str = "FLIP_E2E_WAITS_FILE";
 
 fn init_logging() {
     let _ = tracing_subscriber::fmt()
@@ -3236,24 +3254,94 @@ async fn wait_for_active_wallet_operations(
     admin_url: &str,
     federation_id: &str,
 ) -> anyhow::Result<()> {
-    // Gateway registration and funding can exceed 12 seconds on shared runners.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while tokio::time::Instant::now() < deadline {
+    wait_for_wallet_operation(
+        http,
+        admin_url,
+        federation_id,
+        "an active wallet operation",
+        |allocation| {
+            let operations = allocation["allocation"]["wallet_operations"]
+                .as_array()
+                .context("allocation wallet operations")?;
+            Ok(operations
+                .iter()
+                .find(|operation| {
+                    matches!(
+                        operation["status"].as_str(),
+                        Some("pending" | "broadcast" | "confirmed")
+                    )
+                })
+                .cloned())
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Waits until `find` returns a wallet operation of the allocation.
+///
+/// Fails as soon as an item of the allocation has stopped, because no operation
+/// follows then.
+async fn wait_for_wallet_operation(
+    http: &Client,
+    admin_url: &str,
+    federation_id: &str,
+    wanted: &str,
+    find: impl Fn(&Value) -> anyhow::Result<Option<Value>>,
+) -> anyhow::Result<Value> {
+    let started = tokio::time::Instant::now();
+    loop {
         let allocation = get_admin_allocation(http, admin_url, federation_id).await?;
-        let operations = allocation["allocation"]["wallet_operations"]
+        if let Some(operation) = find(&allocation)? {
+            record_wallet_operation_wait(started.elapsed())?;
+            return Ok(operation);
+        }
+        let items = allocation["allocation"]["status"]["item_statuses"]
             .as_array()
-            .context("allocation wallet operations")?;
-        if operations.iter().any(|operation| {
+            .context("allocation item statuses")?;
+        if let Some(item) = items.iter().find(|item| {
             matches!(
-                operation["status"].as_str(),
-                Some("pending" | "broadcast" | "confirmed")
+                item["status"].as_str(),
+                Some("failed" | "cancelled" | "action_required")
             )
         }) {
-            return Ok(());
+            anyhow::bail!("allocation item stopped before {wanted}: {item}");
+        }
+        if started.elapsed() >= FIRST_WALLET_OPERATION_TIMEOUT {
+            let has_operation = allocation["allocation"]["wallet_operations"]
+                .as_array()
+                .is_some_and(|operations| !operations.is_empty());
+            let step = if has_operation {
+                "a wallet operation exists, but not in the wanted state"
+            } else {
+                "no wallet operation yet, so probably still attaching to the federation or \
+                 searching for its first valid deposit address"
+            };
+            anyhow::bail!(
+                "timed out after {FIRST_WALLET_OPERATION_TIMEOUT:?} waiting for {wanted} \
+                 ({step}): {allocation}"
+            );
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
-    anyhow::bail!("allocation did not create active wallet operations before restart")
+}
+
+fn record_wallet_operation_wait(waited: Duration) -> anyhow::Result<()> {
+    let thread = std::thread::current();
+    let line = format!(
+        "{:.1}s {}\n",
+        waited.as_secs_f64(),
+        thread.name().unwrap_or("?")
+    );
+    eprint!("first wallet operation after {line}");
+    if let Some(path) = std::env::var_os(WALLET_OPERATION_WAITS_FILE_ENV) {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?
+            .write_all(line.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn allocation_wallet_operations_completed(allocation: &Value) -> anyhow::Result<bool> {
@@ -3293,32 +3381,22 @@ async fn wait_for_gateway_funding_operation(
     statuses: &[&str],
     require_txid: bool,
 ) -> anyhow::Result<Value> {
-    // A cold allocation attaches the gateway to the target federation and waits
-    // for walletv2's first valid deposit address before it can broadcast; that
-    // alone has taken over 17 seconds on shared runners.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while tokio::time::Instant::now() < deadline {
-        let allocation = get_admin_allocation(http, admin_url, federation_id).await?;
-        let operations = gateway_funding_operations(&allocation)?;
+    let wanted = format!("a gateway funding operation in {statuses:?}");
+    wait_for_wallet_operation(http, admin_url, federation_id, &wanted, |allocation| {
+        let operations = gateway_funding_operations(allocation)?;
         ensure!(
             operations.len() <= 1,
             "expected at most one gateway funding operation: {allocation}"
         );
-        if let Some(operation) = operations.into_iter().next() {
+        Ok(operations.into_iter().find(|operation| {
             let status_matches = operation["status"]
                 .as_str()
                 .is_some_and(|status| statuses.contains(&status));
             let txid_matches = !require_txid || operation["txid"].as_str().is_some();
-            if status_matches && txid_matches {
-                return Ok(operation);
-            }
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-    anyhow::bail!(
-        "gateway funding operation did not reach {:?} for {federation_id}",
-        statuses
-    )
+            status_matches && txid_matches
+        }))
+    })
+    .await
 }
 
 fn gateway_funding_operations(allocation: &Value) -> anyhow::Result<Vec<Value>> {
