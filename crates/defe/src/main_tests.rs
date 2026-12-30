@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +14,7 @@ use defe_api::{
     ResourceHandleId, ResourceLease, RestartMode,
 };
 
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 use super::*;
 
@@ -120,13 +121,21 @@ async fn environment_shutdown_waits_for_composer_cleanup_and_preserves_status() 
     let cleaned = root.join("cleaned");
     let mut child = Command::new("sh")
         .arg("-c")
-        .arg("trap 'printf cleaned >\"$CLEANED\"; exit 0' TERM; while :; do sleep 1; done")
+        .arg("trap 'printf cleaned >\"$CLEANED\"; exit 0' TERM; echo ready; while :; do sleep 1; done")
         .env("CLEANED", &cleaned)
+        .stdout(Stdio::piped())
         .spawn()
         .expect("spawn signal-aware test composer");
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Before its trap is set, the signal would kill the shell without cleanup.
+    let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut line = String::new();
+    stdout
+        .read_line(&mut line)
+        .await
+        .expect("read from composer");
+    assert_eq!(line, "ready\n");
     shutdown_tx.send(true).expect("request parent shutdown");
     let status = wait_for_exec_child(&mut child, shutdown_rx, Some(Path::new("/unused")))
         .await
