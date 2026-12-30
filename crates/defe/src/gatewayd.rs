@@ -119,7 +119,8 @@ impl GatewaydDriver {
             .env("RUST_LOG", "info")
             .env("FM_GATEWAY_LIGHTNING_MODULE_MODE", "LNv1")
             .env("FM_GATEWAY_METRICS_LISTEN_ADDR", format!("127.0.0.1:{}", stable.metrics_port))
-            .env("FM_GATEWAY_BCRYPT_PASSWORD_HASH", "$2b$12$Etlumnzi/VJ0Ky0Dqoe55eCbvDXItj94thfhvu2o423ox7os.6XfC")
+            // Of cost 4, so that the tests use less CPU.
+            .env("FM_GATEWAY_BCRYPT_PASSWORD_HASH", "$2b$04$uFYZYpyOWhJHAhdAZy.hQ.0GZKKIJZ2PHuleS3ktfbHyFcVU.YeHG")
             .env("FM_GATEWAY_SKIP_SETUP", "true")
             .env("FM_BITCOIND_URL", &stable.bitcoind.rpc_url)
             .env("FM_BITCOIND_USERNAME", &stable.bitcoind.rpc_username)
