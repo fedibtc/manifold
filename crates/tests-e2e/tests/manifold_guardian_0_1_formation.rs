@@ -43,6 +43,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 
+use session_counts::{in_same_session, session_counts};
+
 #[path = "manifold_guardian_0_1_formation/code_based_formation.rs"]
 mod code_based_formation;
 #[path = "manifold_guardian_0_1_formation/code_based_replacement.rs"]
@@ -59,6 +61,8 @@ mod guardian_transfer;
 mod release_qualification;
 #[path = "manifold_guardian_0_1_formation/restart_dkg.rs"]
 mod restart_dkg;
+#[path = "manifold_guardian_0_1_formation/session_counts.rs"]
+mod session_counts;
 #[path = "manifold_guardian_0_1_formation/setup_payment_join_retry.rs"]
 mod setup_payment_join_retry;
 #[path = "manifold_guardian_0_1_formation/shared_seat_store.rs"]
@@ -599,36 +603,11 @@ async fn wait_for_every_guardian_in_session(
     let mut last = String::from("no session counts read");
     tokio::time::timeout(Duration::from_secs(300), async {
         loop {
-            let mut counts = Vec::with_capacity(guardian_count);
-            for peer in 0..guardian_count {
-                let peer = peer.to_string();
-                match fedimint_cli
-                    .run_json(
-                        &["dev", "api", "--peer-id", &peer, "session_count"],
-                        FEDIMINT_CLI_META_TIMEOUT,
-                    )
-                    .await
-                {
-                    Ok(value) => counts.push(
-                        value
-                            .as_u64()
-                            .or_else(|| value.get("value").and_then(serde_json::Value::as_u64))
-                            .unwrap_or_default(),
-                    ),
-                    Err(error) => {
-                        last = format!("peer {peer}: {error:#}");
-                        break;
-                    }
-                }
+            let counts = session_counts(fedimint_cli, guardian_count).await;
+            if counts.iter().all(Option::is_some) && in_same_session(&counts) {
+                return;
             }
-            if counts.len() == guardian_count {
-                let max = counts.iter().copied().max().unwrap_or_default();
-                let min = counts.iter().copied().min().unwrap_or_default();
-                if min > 0 && min + 1 >= max {
-                    return;
-                }
-                last = format!("session counts {counts:?}");
-            }
+            last = format!("session counts {counts:?}");
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     })

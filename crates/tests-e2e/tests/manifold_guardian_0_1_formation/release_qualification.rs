@@ -19,7 +19,6 @@
 //! covered. The FA then changes the guardian fee, and every MG must report
 //! the new rate. Each check prints one `release-qa-row` JSON line.
 
-use super::shared_seat_store::session_counts;
 use super::*;
 
 const RELEASE_GUARDIANS_ENV: &str = "MG_RELEASE_GUARDIANS";

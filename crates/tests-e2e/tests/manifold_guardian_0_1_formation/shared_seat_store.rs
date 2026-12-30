@@ -440,12 +440,13 @@ async fn wait_for_federations(clients: &[FedimintCli<'_>], one_down: bool) -> an
             let mut down = Vec::with_capacity(clients.len());
             let mut synced = true;
             let mut seen = Vec::with_capacity(clients.len());
-            for client in clients {
-                let counts = session_counts(client, STUCK_MGS).await;
-                let answering: Vec<u64> = counts.iter().copied().flatten().collect();
-                let max = answering.iter().copied().max().unwrap_or_default();
-                let min = answering.iter().copied().min().unwrap_or_default();
-                synced &= min > 0 && min + 1 >= max;
+            let answers = join_all(
+                clients
+                    .iter()
+                    .map(|client| session_counts(client, STUCK_MGS)),
+            );
+            for counts in answers.await {
+                synced &= in_same_session(&counts);
                 down.push(counts.iter().filter(|count| count.is_none()).count());
                 seen.push(counts);
             }
@@ -462,33 +463,6 @@ async fn wait_for_federations(clients: &[FedimintCli<'_>], one_down: bool) -> an
     })
     .await
     .map_err(|_| anyhow::anyhow!("federations did not settle (one_down: {one_down}): {last}"))
-}
-
-/// Each guardian's session count, or None if it does not answer.
-pub(super) async fn session_counts(
-    client: &FedimintCli<'_>,
-    guardian_count: usize,
-) -> Vec<Option<u64>> {
-    let mut counts = Vec::with_capacity(guardian_count);
-    for peer in 0..guardian_count {
-        let peer = peer.to_string();
-        counts.push(
-            client
-                .run_json(
-                    &["dev", "api", "--peer-id", &peer, "session_count"],
-                    FEDIMINT_CLI_META_TIMEOUT,
-                )
-                .await
-                .ok()
-                .map(|value| {
-                    value
-                        .as_u64()
-                        .or_else(|| value.get("value").and_then(serde_json::Value::as_u64))
-                        .unwrap_or_default()
-                }),
-        );
-    }
-    counts
 }
 
 /// Wait until `log`, from byte `start` on, holds `needle`.
