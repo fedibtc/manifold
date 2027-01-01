@@ -72,7 +72,7 @@ addresses faster with the same result; the rest is client code. None of them reg
 `iroh_api_request_response_code_total` registration (`method`, `code`, `type`
 labels) remains outside the current minimum telemetry surface. This
 telemetry stack includes the Fedi SPv2 server source at
-`fedibtc/stability-pool@ba6bb803cb9a11eab937f9d211e68ba567489578` and the
+`fedibtc/stability-pool@054f89101ec6d75360e1b6cc82a1e9fd83617c8f` and the
 fedi-social server source at
 `fedixyz/fedi@59e406974ccf7d0cd1d719a78e6cc46fd51870e6`. Re-run the inventory
 against the exact combined integration tip whenever any pin or the attached

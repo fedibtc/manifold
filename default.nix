@@ -902,7 +902,7 @@ let
   fedimintdDkgVersion = "0.12.0+fedi";
   fedimintdMetricVersion = "0.13.1";
   fedimintSourceRev = "86d01162c0863243f4b20cfcaec9deb05fa78d9f";
-  stabilityPoolSourceRev = "ba6bb803cb9a11eab937f9d211e68ba567489578";
+  stabilityPoolSourceRev = "054f89101ec6d75360e1b6cc82a1e9fd83617c8f";
   fediSourceRev = "59e406974ccf7d0cd1d719a78e6cc46fd51870e6";
 
   mkFleetManagerEntrypoint =

@@ -242,9 +242,9 @@ proc-macro2 = "1"
 quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-stability-pool-client = { git = "https://github.com/fedibtc/stability-pool", rev = "ba6bb803cb9a11eab937f9d211e68ba567489578", package = "fedi-stability-pool-client" }
-stability-pool-common = { git = "https://github.com/fedibtc/stability-pool", rev = "ba6bb803cb9a11eab937f9d211e68ba567489578", package = "fedi-stability-pool-common" }
-stability-pool-server = { git = "https://github.com/fedibtc/stability-pool", rev = "ba6bb803cb9a11eab937f9d211e68ba567489578", package = "fedi-stability-pool-server", features = [
+stability-pool-client = { git = "https://github.com/fedibtc/stability-pool", rev = "054f89101ec6d75360e1b6cc82a1e9fd83617c8f", package = "fedi-stability-pool-client" }
+stability-pool-common = { git = "https://github.com/fedibtc/stability-pool", rev = "054f89101ec6d75360e1b6cc82a1e9fd83617c8f", package = "fedi-stability-pool-common" }
+stability-pool-server = { git = "https://github.com/fedibtc/stability-pool", rev = "054f89101ec6d75360e1b6cc82a1e9fd83617c8f", package = "fedi-stability-pool-server", features = [
   "btc-balance-config-version",
 ] }
 strum = { version = "0.26", features = ["derive"] }
