@@ -1340,9 +1340,9 @@ async fn advertisement_reports_the_compared_uptime_scores() {
     fleet.shutdown().await;
 }
 
-/// The `seat capacity` records of the safe journal in `directory`, oldest
+/// The records with this message of the safe journal in `directory`, oldest
 /// first.
-fn journaled_seat_capacity(directory: &std::path::Path) -> Vec<serde_json::Value> {
+fn journaled(directory: &std::path::Path, message: &str) -> Vec<serde_json::Value> {
     let mut segments = std::fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -1361,7 +1361,7 @@ fn journaled_seat_capacity(directory: &std::path::Path) -> Vec<serde_json::Value
                 .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
                 .collect::<Vec<_>>()
         })
-        .filter(|record| record["fields"]["message"] == SEAT_CAPACITY_EVENT)
+        .filter(|record| record["fields"]["message"] == message)
         .collect()
 }
 
@@ -1487,7 +1487,7 @@ async fn advertisement_cycle_shares_seat_capacity() {
     // Dropping the subscriber flushes the journal.
     drop(guard);
 
-    let records = journaled_seat_capacity(journal.path());
+    let records = journaled(journal.path(), SEAT_CAPACITY_EVENT);
     for record in &records {
         // The collector keeps only records whose timestamp parses as RFC 3339.
         humantime::parse_rfc3339(record["timestamp"].as_str().unwrap()).unwrap();
@@ -3410,6 +3410,12 @@ async fn every_terminal_start_outcome_leaves_a_clean_retry_slot() {
 
 #[tokio::test]
 async fn acknowledged_dkg_failure_clears_the_session_before_replacement() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let journal = TempDir::new().unwrap();
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(safe_tracing::layer(journal.path()).unwrap()),
+    );
     let temp = TempDir::new().unwrap();
     let mut config = config(&temp, 1, reserved_port_base(1)).await;
     config.respawn.initial_backoff = Duration::from_millis(10);
@@ -3445,6 +3451,23 @@ async fn acknowledged_dkg_failure_clears_the_session_before_replacement() {
     .await
     .expect("replacement retries without FA");
     fleet.shutdown().await;
+    // Dropping the subscriber flushes the journal.
+    drop(guard);
+
+    let failures = journaled(journal.path(), "driven DKG failure was observed");
+    let [failure] = failures.as_slice() else {
+        panic!("expected one journaled DKG failure: {failures:?}");
+    };
+    assert_eq!(
+        failure["fields"],
+        serde_json::json!({
+            "message": "driven DKG failure was observed",
+            "safe_to_share": true,
+            "seat_id": seat_id.to_string(),
+            "stage": "dkg_failed",
+        }),
+        "the child's own reason stays local"
+    );
 }
 
 #[tokio::test]

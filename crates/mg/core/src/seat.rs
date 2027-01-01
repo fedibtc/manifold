@@ -1928,7 +1928,17 @@ impl SeatLoop {
                 );
             }
             DrivenDkgEvent::ParamsRejected { .. } => {}
-            DrivenDkgEvent::DkgFailed { reason: _ } => {}
+            DrivenDkgEvent::DkgFailed { reason: _ } => {
+                // The child is stopped right after this report, which can lose
+                // the last events of its own journal, written in the
+                // background. The MG keeps running and records the failure.
+                tracing::warn!(
+                    safe_to_share = true,
+                    seat_id = %self.facts.seat_id,
+                    stage = "dkg_failed",
+                    "driven DKG failure was observed"
+                );
+            }
             DrivenDkgEvent::ConsensusStarted => {}
         }
         Ok(())

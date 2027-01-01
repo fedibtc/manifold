@@ -228,7 +228,9 @@ segment before creating its replacement; a write failure disables the
 non-critical sink while its worker continues draining the bounded queue and
 retaining the lock. Startup removes segments over the current configured limit.
 It never truncates: an incomplete crash tail gets a newline, and the telemetry
-reader passes over the resulting malformed line (`ARCH-cloud-mg-telemetry`). The seat journal is retained across DKG restart and terminal
+reader passes over the resulting malformed line (`ARCH-cloud-mg-telemetry`).
+Stopping a child loses the events still in its queue, so the MG also journals
+the DKG failure that makes it stop one. The seat journal is retained across DKG restart and terminal
 decommission with the other on-disk seat data. The standard
 `tracing_subscriber` JSON formatter writes the event fields and its normal
 timestamp, level, and target metadata with current span and span-list output
