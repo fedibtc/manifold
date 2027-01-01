@@ -6273,6 +6273,50 @@ fn test_driver_run<'a>(
     )
 }
 
+/// The lease of a killed client, with the durations of a real run: 15 seconds
+/// of run timeout and the default grace of 60.
+#[tokio::test]
+async fn a_killed_clients_lease_keeps_a_second_client_out_until_it_ends() {
+    let now = Arc::new(AtomicU64::new(1_000));
+    let clock = {
+        let now = now.clone();
+        Arc::new(move || now.load(Ordering::SeqCst)) as Arc<dyn Fn() -> u64 + Send + Sync>
+    };
+    let store = db::FaStore::new_with_lease_clock(MemDatabase::new().into_database(), clock);
+    let options = FormationRunOptions::new(crate::FormationRunOptionsConfig {
+        run_timeout: Duration::from_secs(15),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(options.lease_duration(), Duration::from_secs(75));
+    assert_eq!(options.lease_renewal_duration(), Duration::from_secs(75));
+    let acquire =
+        || store.acquire_driver_lease(options.lease_duration(), options.lease_renewal_duration());
+
+    // A killed process never runs the destructor that releases its lease.
+    std::mem::forget(acquire().await.unwrap());
+
+    now.store(1_074, Ordering::SeqCst);
+    assert!(matches!(acquire().await, Err(FaError::Busy)));
+    now.store(1_075, Ordering::SeqCst);
+    let second = acquire().await.unwrap();
+    second.renew().await.unwrap();
+}
+
+#[test]
+fn a_test_lease_grace_changes_both_lease_durations() {
+    let options = FormationRunOptions::new(crate::FormationRunOptionsConfig {
+        run_timeout: Duration::from_secs(40),
+        request_timeout: Duration::from_secs(10),
+        ..Default::default()
+    })
+    .unwrap()
+    .with_test_lease_grace(Duration::from_secs(5))
+    .unwrap();
+    assert_eq!(options.lease_duration(), Duration::from_secs(45));
+    assert_eq!(options.lease_renewal_duration(), Duration::from_secs(15));
+}
+
 #[tokio::test]
 async fn stalled_driver_is_fenced_after_lease_takeover() {
     let database = MemDatabase::new().into_database();

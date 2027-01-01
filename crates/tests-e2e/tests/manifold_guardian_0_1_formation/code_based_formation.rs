@@ -438,7 +438,7 @@ async fn run_previous_release_codes(previous_bin: &Path) -> anyhow::Result<()> {
         1,
         port_base,
         Some(&overrides),
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -468,7 +468,7 @@ async fn run_previous_release_codes(previous_bin: &Path) -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         port_base + MG_PORT_STRIDE,
         Some(&overrides),
-        Some(nostr),
+        nostr,
         None,
     )?;
     let started = read_locator(&mut downgraded, 1).await;

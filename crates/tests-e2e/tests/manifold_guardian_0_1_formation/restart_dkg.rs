@@ -38,11 +38,11 @@ async fn run_restart() -> anyhow::Result<()> {
         port_base,
         Some(&overrides),
         GUARDIAN_COUNT,
-        Some(NostrEnv {
+        NostrEnv {
             relay_urls: &relay.url,
             holder_relay_url: Some(&relay.url),
             setup_payment_publisher: &publisher,
-        }),
+        },
         None,
     )
     .await;

@@ -173,7 +173,7 @@ async fn run_scenario(
         1,
         port_base,
         Some(&overrides),
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -228,7 +228,7 @@ async fn run_scenario(
                 &bitcoind.rpc_password,
                 port_base + u16::try_from(index)? * MG_PORT_STRIDE,
                 Some(&overrides),
-                Some(nostr),
+                nostr,
                 None,
             )?;
             // A restarted MG listens on new addresses.

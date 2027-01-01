@@ -171,7 +171,6 @@ fn seat_verb_error_kind(error: &SeatVerbError) -> &'static str {
 }
 
 const HEALTHY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(60);
-const UNHEALTHY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
 const WATCHDOG_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Operator-facing durable facts of one seat (admin `seats list`).
@@ -1216,7 +1215,7 @@ impl SeatLoop {
         let interval = if health == SeatHealth::Healthy {
             HEALTHY_WATCHDOG_INTERVAL
         } else {
-            UNHEALTHY_WATCHDOG_INTERVAL
+            self.policy.unavailable_probe_interval
         };
         self.set_watchdog_health(health == SeatHealth::Healthy, failure_kind);
         self.watchdog_at = Some(tokio::time::Instant::now() + interval);

@@ -92,6 +92,9 @@ pub struct RespawnPolicy {
     /// long is killed and respawned. The API is local, so a long outage means
     /// the child is wedged rather than its peers being unreachable.
     pub unresponsive_restart_after: Duration,
+    /// Time between the end of a failed watchdog probe and the next one, so
+    /// at most how long a recovered child still counts as unavailable.
+    pub unavailable_probe_interval: Duration,
 }
 
 impl Default for RespawnPolicy {
@@ -101,6 +104,7 @@ impl Default for RespawnPolicy {
             max_backoff: Duration::from_secs(60),
             backoff_reset_after: Duration::from_secs(60),
             unresponsive_restart_after: Duration::from_secs(15 * 60),
+            unavailable_probe_interval: Duration::from_secs(5),
         }
     }
 }

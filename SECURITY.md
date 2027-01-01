@@ -71,8 +71,20 @@ marker after a native payout commit and then deliberately stops making
 progress before the MG database link. `MG_E2E_LEGACY_MODULES`, honored only
 alongside it too, names a file whose presence makes the MG form federations
 with Fedimint's v1 mint, Lightning, and wallet modules, as the payment
-federations an MG joins may have. Never set any of these variables in a
-production Manifold Guardian process.
+federations an MG joins may have. `MG_E2E_LOCAL_IROH` itself also shortens
+three waits of the MG: the watchdog probes an unavailable seat every 0.5
+seconds instead of 5, a failed completion callback is first retried after 3
+seconds instead of 15, and the setup-payment policy is read every 2 seconds
+instead of 15 minutes. Never set any of these variables in a production
+Manifold Guardian process.
+
+`fa-cli` has two more seams, honored only alongside `MG_E2E_LOCAL_IROH`.
+`MG_E2E_LEASE_GRACE_SECS` replaces the 60 seconds that the driver lease of
+`create` outlives its run. That lease keeps two clients from driving one paid
+formation at once, so `fa-client` itself reads no environment variable, and
+every other consumer keeps the 60 seconds. `MG_E2E_STOPPED_MG` names the
+endpoint id of an MG that the test stopped, and ends a dial to that MG after 3
+seconds; dials to other MGs keep their full time.
 
 The MG uses the effective feature policy (37710, or the legacy 37707
 projection) to decide whether to start a guardian transfer; production defaults

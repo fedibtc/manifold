@@ -87,7 +87,7 @@ async fn run_mixed_release(previous_bin: &Path) -> anyhow::Result<()> {
         1,
         port_base,
         Some(&overrides),
-        Some(nostr),
+        nostr,
         None,
     )
     .await;

@@ -63,7 +63,7 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
         port_base,
         Some(&overrides),
         GUARDIAN_COUNT,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -151,7 +151,7 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
             &bitcoind.rpc_password,
             destination_base,
             Some(&moved_overrides),
-            Some(nostr),
+            nostr,
             None,
             Some(&destination_routes),
             Some(&destination_endpoint),
@@ -166,7 +166,7 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
             &bitcoind.rpc_password,
             source_base,
             Some(&moved_overrides),
-            Some(nostr),
+            nostr,
             None,
             None,
             Some(&source_endpoint),
@@ -218,13 +218,16 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
     let started = tokio::time::timeout(Duration::from_secs(180), async {
         loop {
             match fa
-                .run(&["replace", "--seat-index", "0", "--max-msats", "0"])
+                .run_with_stopped_mg(
+                    &source_id.to_string(),
+                    &["replace", "--seat-index", "0", "--max-msats", "0"],
+                )
                 .await
             {
                 Ok(started) => return started,
                 Err(error) => eprintln!("guardian not replaceable yet: {error:#}"),
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     })
     .await
@@ -356,7 +359,7 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
             &bitcoind.rpc_password,
             port_base + u16::try_from(*index)? * MG_PORT_STRIDE,
             Some(&moved_overrides),
-            Some(nostr),
+            nostr,
             None,
         )?;
         locators[*index] = read_locator(&mut daemon, *index).await?;
@@ -428,7 +431,13 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
     .await?;
     progress("metadata updated through the moved guardian");
 
-    // A new fa-cli run checks the federation after the move, on its own.
+    // A new fa-cli run checks the federation after the move, on its own. The
+    // MGs that stay have new addresses since their restart.
+    let mg_endpoints = mg_endpoint_addrs(&locators);
+    let fa = TransferCli {
+        mg_endpoints: &mg_endpoints,
+        ..fa
+    };
     let check = fa.fa_cli(&["replacement-candidates"]).await?;
     anyhow::ensure!(
         check["federation_id"] == federation_id.to_string() && check["candidates"].is_array(),
@@ -456,7 +465,7 @@ async fn run_guardian_transfer() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         destination_base,
         Some(&moved_overrides),
-        Some(nostr),
+        nostr,
         None,
     )?;
     retry_manifold_guardian_admin(
@@ -572,6 +581,18 @@ impl TransferCli<'_> {
         self.fa_cli(&transfer).await
     }
 
+    /// [`Self::run`] while the MG with endpoint id `stopped_mg` is stopped:
+    /// fa-cli gives up on dialing that one MG after a few seconds.
+    pub(super) async fn run_with_stopped_mg(
+        &self,
+        stopped_mg: &str,
+        args: &[&str],
+    ) -> anyhow::Result<serde_json::Value> {
+        let mut command = self.command(&["transfer", "--run-timeout-secs", "60"]);
+        command.args(args).env("MG_E2E_STOPPED_MG", stopped_mg);
+        fa_cli_json(command, &format!("fa-cli transfer {}", args.join(" "))).await
+    }
+
     pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(self.bin);
         command
@@ -594,14 +615,13 @@ impl TransferCli<'_> {
     }
 
     pub(super) async fn fa_cli(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
-        let output = run_expect_success(
-            self.command(args),
-            &format!("fa-cli {}", args.join(" ")),
-            Duration::from_secs(90),
-        )
-        .await?;
-        serde_json::from_str(output.trim()).context("parse fa-cli JSON")
+        fa_cli_json(self.command(args), &format!("fa-cli {}", args.join(" "))).await
     }
+}
+
+async fn fa_cli_json(command: Command, what: &str) -> anyhow::Result<serde_json::Value> {
+    let output = run_expect_success(command, what, Duration::from_secs(90)).await?;
+    serde_json::from_str(output.trim()).context("parse fa-cli JSON")
 }
 
 /// The index of the MG among the federation's that holds `seat_id`.

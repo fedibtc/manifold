@@ -59,7 +59,7 @@ async fn run_join_retry() -> anyhow::Result<()> {
         port_base,
         Some(&overrides),
         GUARDIAN_COUNT,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -99,7 +99,7 @@ async fn run_join_retry() -> anyhow::Result<()> {
         port_base + u16::try_from(GUARDIAN_COUNT)? * MG_PORT_STRIDE,
         Some(&overrides),
         1,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -193,7 +193,7 @@ async fn run_join_retry() -> anyhow::Result<()> {
             &bitcoind.rpc_password,
             port_base + u16::try_from(index)? * MG_PORT_STRIDE,
             Some(&overrides),
-            Some(nostr),
+            nostr,
             None,
         )?;
         read_locator(&mut daemon, index).await?;

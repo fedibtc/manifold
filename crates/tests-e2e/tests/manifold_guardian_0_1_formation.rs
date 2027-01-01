@@ -111,6 +111,8 @@ const CODE_GUARDIAN_COUNT: usize = 4;
 /// seat blocks and, in the transfer tests, its pinned endpoint.
 const MG_PORT_STRIDE: u16 = 100;
 const PAID_GUARDIAN_COUNT: usize = 7;
+/// Pause between two looks at a state that a test waits for.
+const POLL_INTERVAL: Duration = Duration::from_millis(300);
 const LOCATOR_TIMEOUT: Duration = Duration::from_secs(5);
 /// One fa-cli formation run. Its DKG alone took 8 to 40 s, 24 s median, on 16
 /// CPUs shared with the rest of the local suite. A 60 s bound left little
@@ -272,11 +274,11 @@ async fn run_manifold_guardian_formation() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(NostrEnv {
+        NostrEnv {
             relay_urls: &nostr_relay.url,
             holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
-        }),
+        },
         None,
     )
     .await;
@@ -441,11 +443,11 @@ async fn run_single_process_formation() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(NostrEnv {
+        NostrEnv {
             relay_urls: &nostr_relay.url,
             holder_relay_url: Some(&nostr_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
-        }),
+        },
         None,
     )
     .await;
@@ -676,7 +678,7 @@ async fn run_seat_runtime_measurement() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         MEASURE_MGS,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -909,11 +911,11 @@ async fn run_formation_from_guardian_codes() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         CODE_GUARDIAN_COUNT,
-        Some(NostrEnv {
+        NostrEnv {
             relay_urls: &nostr_relay.url,
             holder_relay_url: None,
             setup_payment_publisher: &setup_payment_publisher,
-        }),
+        },
         Some(callbacks.origin()),
     )
     .await;
@@ -1156,11 +1158,11 @@ async fn run_multi_relay_liveness() -> anyhow::Result<()> {
         port_base,
         None,
         1,
-        Some(NostrEnv {
+        NostrEnv {
             relay_urls: &relay_urls,
             holder_relay_url: Some(&live_relay.url),
             setup_payment_publisher: &setup_payment_publisher,
-        }),
+        },
         None,
     )
     .await;
@@ -1266,7 +1268,7 @@ async fn run_formed_fleet_restore() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -1348,7 +1350,7 @@ async fn run_formed_fleet_restore() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         port_base,
         Some(&iroh_overrides),
-        Some(nostr),
+        nostr,
         None,
     )?;
     let mnemonic_file_arg = mnemonic_file.display().to_string();
@@ -1498,7 +1500,7 @@ async fn run_diverged_hosts_restore() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -1533,7 +1535,7 @@ async fn run_diverged_hosts_restore() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         port_base + u16::try_from(GUARDIAN_COUNT).unwrap() * MG_PORT_STRIDE,
         Some(&iroh_overrides),
-        Some(nostr),
+        nostr,
         None,
     )?;
     let b_restore = retry_manifold_guardian_admin(
@@ -1598,7 +1600,7 @@ async fn run_diverged_hosts_restore() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         port_base + u16::try_from(GUARDIAN_COUNT + 1).unwrap() * MG_PORT_STRIDE,
         Some(&iroh_overrides),
-        Some(nostr),
+        nostr,
         None,
     )?;
     let c_restore = retry_manifold_guardian_admin(
@@ -1697,6 +1699,11 @@ async fn run_real_seat_lifecycle() -> anyhow::Result<()> {
     let state_dir = temp.join("fi-state");
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
+    let nostr = NostrEnv {
+        relay_urls: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
+        setup_payment_publisher: &setup_payment_publisher,
+    };
     let (mut daemons, locators) = start_daemons(
         &manifold_guardian_bin,
         &temp,
@@ -1705,11 +1712,7 @@ async fn run_real_seat_lifecycle() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(NostrEnv {
-            relay_urls: &nostr_relay.url,
-            holder_relay_url: Some(&nostr_relay.url),
-            setup_payment_publisher: &setup_payment_publisher,
-        }),
+        nostr,
         None,
     )
     .await;
@@ -1797,7 +1800,7 @@ async fn run_real_seat_lifecycle() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         port_base,
         Some(&iroh_overrides),
-        None,
+        nostr,
         None,
     )?;
     read_locator(&mut daemon, 0).await?;
@@ -1852,7 +1855,7 @@ async fn run_real_seat_lifecycle() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         port_base,
         Some(&iroh_overrides),
-        None,
+        nostr,
         None,
     )?;
     read_locator(&mut daemon, 0).await?;
@@ -2009,7 +2012,7 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -2088,7 +2091,7 @@ async fn run_real_post_formation_operations(upgrade_from: Option<&Path>) -> anyh
             &temp,
             port_base,
             &iroh_overrides,
-            Some(nostr),
+            nostr,
             &invite,
             &EcashPayoutSource::GuardianFee { seat_id },
             MintGeneration::V2,
@@ -2516,7 +2519,7 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
                 &bitcoind.rpc_password,
                 port_base + u16::try_from(index)? * MG_PORT_STRIDE,
                 Some(iroh_overrides),
-                Some(nostr),
+                nostr,
                 None,
             )?;
             let locator = read_locator(&mut daemon, index).await?;
@@ -2599,7 +2602,7 @@ async fn exercise_real_guardian_fee_remittance_and_payout_recovery(
             &bitcoind.rpc_password,
             port_base,
             Some(iroh_overrides),
-            Some(nostr),
+            nostr,
             None,
         )?;
         let mut restarted_locators = locators.to_vec();
@@ -2846,7 +2849,7 @@ async fn exercise_ecash_payout(
     temp: &Path,
     port_base: u16,
     iroh_overrides: &str,
-    nostr: Option<NostrEnv<'_>>,
+    nostr: NostrEnv<'_>,
     invite: &str,
     source: &EcashPayoutSource<'_>,
     mint: MintGeneration,
@@ -3911,7 +3914,7 @@ async fn fund_gateway_federation_wallet(
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     })
     .await
@@ -3956,7 +3959,7 @@ async fn fund_gateway_federation_wallet(
             if funded {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     })
     .await
@@ -4145,6 +4148,11 @@ async fn run_fa_crash_recovery() -> anyhow::Result<()> {
     let temp = mg_e2e_temp_dir()?;
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
     let iroh_overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
+    let nostr = NostrEnv {
+        relay_urls: &nostr_relay.url,
+        holder_relay_url: Some(&nostr_relay.url),
+        setup_payment_publisher: &setup_payment_publisher,
+    };
     let (mut daemons, locators) = start_daemons(
         &manifold_guardian_bin,
         &temp,
@@ -4153,11 +4161,7 @@ async fn run_fa_crash_recovery() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(NostrEnv {
-            relay_urls: &nostr_relay.url,
-            holder_relay_url: Some(&nostr_relay.url),
-            setup_payment_publisher: &setup_payment_publisher,
-        }),
+        nostr,
         Some(callback_server.origin()),
     )
     .await;
@@ -4191,13 +4195,15 @@ async fn run_fa_crash_recovery() -> anyhow::Result<()> {
         .arg(GUARDIAN_COUNT.to_string())
         .arg("--poll-interval-secs")
         .arg("1")
-        // The durable lease horizon is this invocation timeout plus 60s.
+        // The durable lease horizon is this invocation timeout plus the
+        // grace below, which is 60s outside of this test.
         .arg("--poll-timeout-secs")
         .arg("15")
         .arg("--completion-callback-url-file")
         .arg(&callback_url_file)
         .arg("--completion-callback-idempotency-key")
         .arg("fa-crash-recovery")
+        .env("MG_E2E_LEASE_GRACE_SECS", "5")
         .env("MG_E2E_LOCAL_IROH", "1")
         .env(MG_ENDPOINT_ADDRS_ENV, &mg_endpoints)
         .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", &iroh_overrides)
@@ -4266,8 +4272,8 @@ async fn run_fa_crash_recovery() -> anyhow::Result<()> {
     );
 
     // The killed invocation cannot release its lease. The kill follows lease
-    // acquisition, so waiting from here covers the full 15s + 60s horizon.
-    tokio::time::sleep(Duration::from_secs(76)).await;
+    // acquisition, so waiting from here covers the full 15s + 5s horizon.
+    tokio::time::sleep(Duration::from_secs(21)).await;
     let mut resume = Command::new(&fa_cli_bin);
     resume
         .arg("--state-dir")
@@ -4321,7 +4327,7 @@ async fn run_fa_crash_recovery() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         port_base,
         Some(&iroh_overrides),
-        None,
+        nostr,
         Some(callback_server.origin()),
     )?;
     read_locator(&mut daemon0, 0).await?;
@@ -5024,7 +5030,7 @@ async fn run_paid_formation(payment_mint: MintGeneration) -> anyhow::Result<()> 
         port_base,
         Some(&iroh_overrides),
         PAID_GUARDIAN_COUNT,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -5173,7 +5179,7 @@ async fn run_paid_formation(payment_mint: MintGeneration) -> anyhow::Result<()> 
                 if block_count.as_u64().is_some_and(|count| count >= 1) {
                     break;
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(POLL_INTERVAL).await;
             }
             // Read the event log position before creating the address, so the wait
             // below sees the receive that this address produces.
@@ -5657,7 +5663,7 @@ async fn exercise_removed_payment_federation_sweeps(
         &bitcoind.rpc_password,
         port_base,
         Some(iroh_overrides),
-        Some(nostr),
+        nostr,
         None,
     )?;
     read_locator(&mut restarted, 0).await?;
@@ -5686,7 +5692,7 @@ async fn exercise_removed_payment_federation_sweeps(
         temp,
         port_base,
         iroh_overrides,
-        Some(nostr),
+        nostr,
         payment_invite,
         &EcashPayoutSource::PaymentFederation {
             federation_id: payment_federation_id,
@@ -5718,7 +5724,7 @@ async fn exercise_removed_payment_federation_sweeps(
         &bitcoind.rpc_password,
         port_base + MG_PORT_STRIDE,
         Some(iroh_overrides),
-        Some(nostr),
+        nostr,
         None,
     )?;
     let mnemonic_file_arg = mnemonic_file.display().to_string();
@@ -5852,7 +5858,7 @@ async fn wait_for_former_payment_federation(
                 return Ok::<_, anyhow::Error>(());
             }
             last = listed;
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     })
     .await;
@@ -6278,7 +6284,7 @@ async fn wait_for_gateway_connect(
             Ok(_) => return Ok(()),
             Err(error) if tokio::time::Instant::now() < deadline => {
                 let _ = error;
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(POLL_INTERVAL).await;
             }
             Err(error) => return Err(error.context("wait for gateway Lightning readiness")),
         }
@@ -6431,7 +6437,7 @@ async fn start_daemons(
     first_port_base: u16,
     iroh_overrides: Option<&str>,
     guardian_count: usize,
-    nostr: Option<NostrEnv<'_>>,
+    nostr: NostrEnv<'_>,
     push_gateway_origin: Option<&str>,
 ) -> (Vec<Guardian>, Vec<String>) {
     start_daemons_from(
@@ -6456,7 +6462,7 @@ async fn start_daemons_from(
     max_seats: u32,
     first_port_base: u16,
     iroh_overrides: Option<&str>,
-    nostr: Option<NostrEnv<'_>>,
+    nostr: NostrEnv<'_>,
     push_gateway_origin: Option<&str>,
 ) -> (Vec<Guardian>, Vec<String>) {
     let guardian_count = manifold_guardian_bins.len();
@@ -6487,13 +6493,8 @@ async fn start_daemons_from(
             // A Manifold Guardian has no identity until it is onboarded, so it waits
             // on its admin socket instead of serving RPC. This is the operator's
             // first act, and the deployment's.
-            onboard_new_manifold_guardian(
-                manifold_guardian_bin,
-                &data_dir,
-                max_seats,
-                nostr.expect("formation tests supply an isolated Nostr relay"),
-            )
-            .await?;
+            onboard_new_manifold_guardian(manifold_guardian_bin, &data_dir, max_seats, nostr)
+                .await?;
             let locator = read_locator(&mut daemon, index).await?;
             eprintln!("fleet-manager {index} printed locator");
             Ok::<_, anyhow::Error>((daemon, locator))
@@ -6682,7 +6683,7 @@ fn spawn_manifold_guardian(
     bitcoind_password: &str,
     first_port_base: u16,
     iroh_overrides: Option<&str>,
-    nostr: Option<NostrEnv<'_>>,
+    nostr: NostrEnv<'_>,
     push_gateway_origin: Option<&str>,
 ) -> std::io::Result<Guardian> {
     spawn_routed_manifold_guardian(
@@ -6713,7 +6714,7 @@ fn spawn_routed_manifold_guardian(
     bitcoind_password: &str,
     first_port_base: u16,
     iroh_overrides: Option<&str>,
-    nostr: Option<NostrEnv<'_>>,
+    nostr: NostrEnv<'_>,
     push_gateway_origin: Option<&str>,
     mg_endpoints: Option<&str>,
     endpoint_bind: Option<&str>,
@@ -6775,17 +6776,16 @@ fn spawn_routed_manifold_guardian(
             .env("FM_IROH_CONNECT_OVERRIDES_PLAIN", overrides)
             .env("FM_IROH_CONNECT_OVERRIDES", legacy_overrides);
     }
-    if let Some(nostr) = nostr {
-        command
-            .env(
-                fedi_decentralized_manifold_environment::DEV_NOSTR_RELAYS_ENV,
-                nostr.relay_urls,
-            )
-            .env(
-                fedi_decentralized_manifold_environment::DEV_SETUP_PAYMENT_PUBLISHER_ENV,
-                nostr.setup_payment_publisher,
-            );
-    }
+    // Without these, the MG would use the public relays of its environment.
+    command
+        .env(
+            fedi_decentralized_manifold_environment::DEV_NOSTR_RELAYS_ENV,
+            nostr.relay_urls,
+        )
+        .env(
+            fedi_decentralized_manifold_environment::DEV_SETUP_PAYMENT_PUBLISHER_ENV,
+            nostr.setup_payment_publisher,
+        );
     if let Some(origin) = push_gateway_origin {
         command.env(
             fedi_decentralized_manifold_environment::DEV_PUSH_GATEWAY_ORIGIN_ENV,
@@ -7185,7 +7185,7 @@ async fn wait_for_accepted_payment_federation(
                     .map(ToOwned::to_owned)
                     .context("payment federation listing carries an id");
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     })
     .await

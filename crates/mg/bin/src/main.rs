@@ -229,6 +229,10 @@ enum AdminHttpAuthArg {
 /// count, and with it its memory, only ratcheted up under client load. Work
 /// beyond the bound queues until a thread is free.
 const MAX_BLOCKING_THREADS: usize = 16;
+/// Watchdog and callback retry pace under `MG_E2E_LOCAL_IROH`, where a test
+/// waits for each of them.
+const LOCAL_E2E_UNAVAILABLE_PROBE_INTERVAL: Duration = Duration::from_millis(500);
+const LOCAL_E2E_PUSH_CALLBACK_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
 fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
@@ -584,6 +588,12 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         }
     });
 
+    let mut respawn = RespawnPolicy::default();
+    let mut push_callback_retry_interval = DEFAULT_PUSH_CALLBACK_RETRY_INTERVAL;
+    if local_e2e {
+        respawn.unavailable_probe_interval = LOCAL_E2E_UNAVAILABLE_PROBE_INTERVAL;
+        push_callback_retry_interval = LOCAL_E2E_PUSH_CALLBACK_RETRY_INTERVAL;
+    }
     // Reuse the one service endpoint for outbound transfer pulls. It is bound
     // only after the duplicate-instance veto and before fleet workers start.
     let endpoint_builder = if local_e2e {
@@ -673,10 +683,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                 guardian_verification_fee_account: manifold_environment
                     .guardian_verification_fee_account()
                     .cloned(),
-                respawn: RespawnPolicy::default(),
+                respawn,
                 backup_scan_interval: mg_core::backup_worker::DEFAULT_SCAN_INTERVAL,
                 push_gateway_origin,
-                push_callback_retry_interval: DEFAULT_PUSH_CALLBACK_RETRY_INTERVAL,
+                push_callback_retry_interval,
                 completion_callback_invoker: Arc::new(PushGatewayCallbackInvoker::new()),
                 process_spawner: SeatProcessSpawner::Bundled,
                 process: process.clone(),

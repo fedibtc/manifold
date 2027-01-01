@@ -155,6 +155,10 @@ pub enum InvalidFormationRunOptions {
     },
 }
 
+/// How long a driver lease outlives the run or request it covers. After a
+/// crash, the lease keeps a second client out for this much longer.
+const LEASE_GRACE: Duration = Duration::from_secs(60);
+
 /// Timing bounds for one formation driver/API invocation.
 #[derive(Clone, Copy, Debug)]
 pub struct FormationRunOptions {
@@ -216,26 +220,45 @@ impl FormationRunOptions {
                 return Err(InvalidFormationRunOptions::NonIntegral { field: name });
             }
         }
-        let lease_duration = config
-            .run_timeout
-            .checked_add(Duration::from_secs(60))
-            .ok_or(InvalidFormationRunOptions::LeaseOverflow)?;
-        let lease_renewal_duration = config
-            .request_timeout
-            .min(config.run_timeout)
-            .checked_add(Duration::from_secs(60))
-            .ok_or(InvalidFormationRunOptions::LeaseOverflow)?;
         let now = Instant::now();
         for (name, duration) in timings {
             now.checked_add(duration)
                 .ok_or(InvalidFormationRunOptions::DeadlineOverflow { field: name })?;
         }
-        Ok(Self {
+        Self {
             poll_interval: config.poll_interval,
             run_timeout: config.run_timeout,
             request_timeout: config.request_timeout,
-            lease_duration,
-            lease_renewal_duration,
+            lease_duration: Duration::ZERO,
+            lease_renewal_duration: Duration::ZERO,
+        }
+        .with_lease_grace(LEASE_GRACE)
+    }
+
+    /// Replace the 60 seconds that a driver lease outlives its run, so that a
+    /// test of crash recovery need not wait them out.
+    ///
+    /// For tests only. The lease keeps two clients from driving one paid
+    /// formation at once, and a consumer with real funds must keep the
+    /// default.
+    pub fn with_test_lease_grace(
+        self,
+        grace: Duration,
+    ) -> Result<Self, InvalidFormationRunOptions> {
+        self.with_lease_grace(grace)
+    }
+
+    /// Derive both lease durations from one grace, so that they always fit.
+    fn with_lease_grace(self, grace: Duration) -> Result<Self, InvalidFormationRunOptions> {
+        let with_grace = |covered: Duration| {
+            covered
+                .checked_add(grace)
+                .ok_or(InvalidFormationRunOptions::LeaseOverflow)
+        };
+        Ok(Self {
+            lease_duration: with_grace(self.run_timeout)?,
+            lease_renewal_duration: with_grace(self.request_timeout.min(self.run_timeout))?,
+            ..self
         })
     }
 

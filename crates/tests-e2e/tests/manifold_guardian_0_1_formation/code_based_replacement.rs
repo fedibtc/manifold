@@ -67,7 +67,7 @@ async fn run_code_based_replacement() -> anyhow::Result<()> {
         port_base,
         Some(&overrides),
         CODE_GUARDIAN_COUNT,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -175,7 +175,7 @@ async fn run_code_based_replacement() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         destination_base,
         Some(&moved_overrides),
-        Some(nostr),
+        nostr,
         None,
         Some(&destination_routes),
         Some(&destination_endpoint),
@@ -220,19 +220,22 @@ async fn run_code_based_replacement() -> anyhow::Result<()> {
     let started = tokio::time::timeout(Duration::from_secs(180), async {
         loop {
             match fa
-                .run(&[
-                    "replace-from-code",
-                    "--seat-index",
-                    "0",
-                    "--guardian-code",
-                    &destination_code,
-                ])
+                .run_with_stopped_mg(
+                    &source_id.to_string(),
+                    &[
+                        "replace-from-code",
+                        "--seat-index",
+                        "0",
+                        "--guardian-code",
+                        &destination_code,
+                    ],
+                )
                 .await
             {
                 Ok(started) => return started,
                 Err(error) => eprintln!("guardian not replaceable yet: {error:#}"),
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     })
     .await
@@ -271,7 +274,7 @@ async fn run_code_based_replacement() -> anyhow::Result<()> {
         &bitcoind.rpc_password,
         source_base,
         Some(&moved_overrides),
-        Some(nostr),
+        nostr,
         None,
         None,
         Some(&source_endpoint),
@@ -342,7 +345,7 @@ async fn run_code_based_replacement() -> anyhow::Result<()> {
             &bitcoind.rpc_password,
             port_base + u16::try_from(*index)? * MG_PORT_STRIDE,
             Some(&moved_overrides),
-            Some(nostr),
+            nostr,
             None,
         )?;
         locators[*index] = read_locator(&mut daemon, *index).await?;

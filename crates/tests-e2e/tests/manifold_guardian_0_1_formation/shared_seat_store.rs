@@ -72,7 +72,7 @@ async fn run_shared_store_round_trip() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         GUARDIAN_COUNT,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -253,7 +253,7 @@ async fn run_stuck_seat() -> anyhow::Result<()> {
         port_base,
         Some(&iroh_overrides),
         STUCK_MGS,
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -523,7 +523,7 @@ async fn restart_daemons(
             &bitcoind.rpc_password,
             port_base + u16::try_from(index)? * MG_PORT_STRIDE,
             Some(iroh_overrides),
-            Some(nostr),
+            nostr,
             None,
         )?;
         read_locator(&mut daemon, index).await?;

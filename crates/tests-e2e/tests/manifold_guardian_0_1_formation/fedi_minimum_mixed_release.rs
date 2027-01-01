@@ -106,7 +106,7 @@ async fn run_mixed_release(previous_bin: &Path, n: usize, low_ppm: u32) -> anyho
         1,
         port_base,
         Some(&overrides),
-        Some(nostr),
+        nostr,
         None,
     )
     .await;
@@ -198,7 +198,7 @@ async fn run_mixed_release(previous_bin: &Path, n: usize, low_ppm: u32) -> anyho
         &bitcoind.rpc_password,
         port_base + u16::try_from(last_to_upgrade)? * MG_PORT_STRIDE,
         Some(&overrides),
-        Some(nostr),
+        nostr,
         None,
     )?;
     locators[last_to_upgrade] = read_locator(&mut upgraded, last_to_upgrade).await?;

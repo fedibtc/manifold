@@ -1017,11 +1017,17 @@ async fn execute(args: AppArgs) -> anyhow::Result<()> {
                     .map_err(anyhow::Error::from)
                 })
                 .transpose()?;
-            let options = FormationRunOptions::new(fa_client::FormationRunOptionsConfig {
+            let mut options = FormationRunOptions::new(fa_client::FormationRunOptionsConfig {
                 poll_interval: Duration::from_secs(create.poll_interval_secs),
                 run_timeout: Duration::from_secs(create.poll_timeout_secs),
                 ..Default::default()
             })?;
+            if let Some(grace) = local_e2e_env(MG_E2E_LEASE_GRACE_SECS_ENV) {
+                let grace = grace
+                    .parse()
+                    .with_context(|| format!("parse {MG_E2E_LEASE_GRACE_SECS_ENV}"))?;
+                options = options.with_test_lease_grace(Duration::from_secs(grace))?;
+            }
             let fa_fee_account_provider =
                 CliFaFeeAccountProvider::from_file(Some(&create.fa_spv2_account_file))?;
             Some(CreatePreflight {
@@ -2082,6 +2088,21 @@ async fn connect_environment_registry(
 
 const REGISTRY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Test-only: seconds that the driver lease of `create` outlives its run, in
+/// place of fa-client's 60.
+const MG_E2E_LEASE_GRACE_SECS_ENV: &str = "MG_E2E_LEASE_GRACE_SECS";
+/// Test-only: endpoint id of an MG that the test stopped. Nothing answers a
+/// dial to it, so it ends after [`STOPPED_MG_DIAL_TIMEOUT`]. Dials to every
+/// other MG keep their full time.
+const MG_E2E_STOPPED_MG_ENV: &str = "MG_E2E_STOPPED_MG";
+const STOPPED_MG_DIAL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Read a test-only variable, which counts only alongside `MG_E2E_LOCAL_IROH`.
+fn local_e2e_env(name: &str) -> Option<String> {
+    std::env::var_os("MG_E2E_LOCAL_IROH")?;
+    std::env::var(name).ok()
+}
+
 async fn bind_iroh_endpoint() -> anyhow::Result<Endpoint> {
     if std::env::var_os("MG_E2E_LOCAL_IROH").is_none() {
         return Ok(Endpoint::bind(presets::N0).await?);
@@ -2298,9 +2319,17 @@ impl ManifoldGuardianConnector for CliMgConnector {
             .endpoint
             .as_ref()
             .ok_or_else(|| ManifoldGuardianConnectorError::new("MG transport is not configured"))?;
-        endpoint
-            .connect(locator.endpoint_addr.clone(), MANIFOLD_GUARDIAN_ALPN)
-            .await
+        let dial = endpoint.connect(locator.endpoint_addr.clone(), MANIFOLD_GUARDIAN_ALPN);
+        let stopped = local_e2e_env(MG_E2E_STOPPED_MG_ENV)
+            .is_some_and(|stopped| stopped == locator.endpoint_addr.id.to_string());
+        let dialed = if stopped {
+            tokio::time::timeout(STOPPED_MG_DIAL_TIMEOUT, dial)
+                .await
+                .map_err(|error| ManifoldGuardianConnectorError::new(error.to_string()))?
+        } else {
+            dial.await
+        };
+        dialed
             .map(ManifoldGuardianServiceClient::new)
             .map_err(|error| ManifoldGuardianConnectorError::new(error.to_string()))
     }

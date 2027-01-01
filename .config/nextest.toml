@@ -57,12 +57,16 @@ filter = 'package(tests-e2e) | binary(daemon_e2e) | binary(defe_e2e) | binary(in
 slow-timeout = { period = "180s", terminate-after = 1 }
 test-group = "live-daemons"
 
-# Order of the live tests. Without it, one of the longest formation tests (90 to
-# 160 s) starts last and runs alone for minutes. They come right after the
-# shorter live tests, then the other formation tests.
+# Order of the live tests: the shorter live tests of other binaries first, then
+# the formation tests from long to short, so that no long one starts last and runs
+# alone. First those of 90 to 130 s, then those of 50 to 90 s, then the rest.
 [[profile.default.overrides]]
-filter = 'test(=shared_seat_store::manifold_guardian_0_1_starts_a_seat_whose_move_back_fails_under_defe) | test(=fa_client_resumes_real_dkg_after_sigkill_under_defe) | test(=guardian_transfer::fa_moves_a_formed_guardian_to_a_new_mg_under_defe) | test(=manifold_guardian_0_1_paid_formation_settles_real_ecash_under_defe) | test(=manifold_guardian_0_1_paid_formation_through_a_v1_payment_federation_under_defe) | test(=code_based_replacement::fa_replaces_a_guardian_of_a_code_based_federation_from_a_code_under_defe)'
+filter = 'test(=shared_seat_store::manifold_guardian_0_1_starts_a_seat_whose_move_back_fails_under_defe) | test(=guardian_transfer::fa_moves_a_formed_guardian_to_a_new_mg_under_defe) | test(=manifold_guardian_0_1_paid_formation_settles_real_ecash_under_defe) | test(=manifold_guardian_0_1_paid_formation_through_a_v1_payment_federation_under_defe)'
 priority = -10
+
+[[profile.default.overrides]]
+filter = 'test(=setup_payment_join_retry::mg_joins_setup_payment_federation_after_failed_first_join_under_defe) | test(=shared_seat_store::manifold_guardian_0_1_moves_seats_into_the_shared_store_and_back_under_defe) | test(=mg_remits_collects_and_recovers_guardian_fee_payout_under_defe) | test(=code_based_replacement::fa_replaces_a_guardian_of_a_code_based_federation_from_a_code_under_defe)'
+priority = -15
 
 # It needs two free places among the live tests, which it has at the start.
 [[profile.default.overrides]]

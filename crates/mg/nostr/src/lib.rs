@@ -78,7 +78,7 @@ const REPUBLISH_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// silence Nostr for half an hour over a relay that was briefly down at start.
 const CONNECT_RETRY_INTERVAL: Duration = Duration::from_secs(15);
 const SETUP_PAYMENT_POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
-const LOCAL_E2E_SETUP_PAYMENT_POLL_INTERVAL: Duration = Duration::from_secs(15);
+const LOCAL_E2E_SETUP_PAYMENT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Both the relay-side filter limit and the local cap on one fetch: at most
 /// one candidate replaces the retained event per refresh, so this only needs
 /// enough headroom for a relay serving stale duplicates alongside it.
