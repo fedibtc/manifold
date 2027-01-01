@@ -28,6 +28,11 @@ async fn run_restart() -> anyhow::Result<()> {
             .public_key()
             .to_string();
     let temp = mg_e2e_temp_dir()?;
+    let mg_dir = |index| temp.join(format!("mg-{index}"));
+    for index in 0..GUARDIAN_COUNT {
+        std::fs::create_dir_all(mg_dir(index))?;
+        std::fs::write(mg_dir(index).join(INFO_LOG_FILE_ENABLE), b"")?;
+    }
     let port_base = reserve_mg_port_grid(GUARDIAN_COUNT)?;
     let overrides = local_iroh_overrides_for_grid(port_base, 1, GUARDIAN_COUNT);
     let (daemons, locators) = start_daemons(
@@ -137,12 +142,12 @@ async fn run_restart() -> anyhow::Result<()> {
         )? >= 2,
         "resume must start the replacement child"
     );
+    // Read from the logs: the MG kills a child as soon as it reports the
+    // failure, which can lose the last events of the child's own journal.
     let mut protocol_failed = false;
     for index in 0..GUARDIAN_COUNT {
-        protocol_failed |= journal_contains(
-            &temp.join(format!("mg-{index}/seats/0/safe-events")),
-            "distributed key generation failed",
-        )?;
+        protocol_failed |= std::fs::read_to_string(mg_dir(index).with_extension("log"))?
+            .contains("G1 distributed key generation failed");
     }
     anyhow::ensure!(
         protocol_failed,
